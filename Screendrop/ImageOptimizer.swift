@@ -431,6 +431,12 @@ nonisolated struct ImageOptimizer: Sendable {
         try await run("cjpeg", arguments + ["-outfile", made.path, pixels.url.path], log: log)
     }
 
+    /// The file's format as ImageIO reads it from the contents, as the optimizer decides it: a `.jpe` is a JPEG too,
+    /// and a PNG named `.jpg` is a PNG. Reads the file's header.
+    static func format(of url: URL) -> UTType? {
+        CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceGetType($0) as String? }.flatMap { UTType($0) }
+    }
+
     /// Whether the file's pixels have been through a lossy encoder already: a JPEG, HEIF or AVIF, or a WebP whose
     /// image is VP8 (VP8L is WebP's lossless kind).
     private static func isLossy(_ url: URL, type: UTType?) -> Bool {

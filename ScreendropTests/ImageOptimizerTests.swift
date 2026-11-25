@@ -2324,6 +2324,19 @@ private func isLossyWebP(_ url: URL) throws -> Bool {
         #expect(try pixels(at: png.url) == pixels(at: screenshot))
     }
 
+    /// Sol, confirmation 2: the Library chose its JPEG path by extension, so a `.jpe` import, which macOS calls
+    /// public.jpeg, never got Optimize's re-encode. The format comes from the contents.
+    @Test func theFormatComesFromTheContentsNotTheExtension() throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let picture = Sample.screenshot(width: 64, height: 48, seed: 55)
+        let jpe = try bench.file("Photo.jpe", picture, as: .jpeg, quality: 0.9)
+        let misnamed = try bench.file("Shot.jpg", picture, as: .png)
+        #expect(ImageOptimizer.format(of: jpe)?.conforms(to: .jpeg) == true)
+        #expect(ImageOptimizer.format(of: misnamed)?.conforms(to: .png) == true)
+        #expect(ImageOptimizer.format(of: bench.folder.appending(path: "missing.jpg")) == nil)
+    }
+
     @Test func optimizeKeepsAPNGsPixels() async throws {
         let bench = try Bench()
         defer { bench.remove() }

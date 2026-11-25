@@ -35,7 +35,7 @@ enum CaptureOptimizer {
         guard whileEditing || !CaptureLibraryOpenEditors.isEditing(url) else {
             return .failed("Close the capture's editor before optimizing it.")
         }
-        guard case .smaller(let quality) = target, ["jpg", "jpeg"].contains(url.pathExtension.lowercased()) else {
+        guard case .smaller(let quality) = target, ImageOptimizer.format(of: url)?.conforms(to: .jpeg) == true else {
             guard !OptimizedMark.isCurrent(url) else { return .alreadyOptimized }
             guard let result = try? await ImageOptimizer.shared.optimize(url, to: target, effort: effort) else { return .failed("Optimizing was stopped.") }
             return finishInPlace(result, at: url, effort: effort, whileEditing: whileEditing)
@@ -108,10 +108,15 @@ enum CaptureOptimizer {
         }
     }
 
+    /// PNG or JPEG by the file's contents, as the optimizer reads it, not by its extension: a `.jpe` is a JPEG.
+    private static func isPNGOrJPEG(_ url: URL) -> Bool {
+        ImageOptimizer.format(of: url).map { $0.conforms(to: .png) || $0.conforms(to: .jpeg) } ?? false
+    }
+
     /// Settings › Optimize › Optimize before sharing to Cloud: the smaller file to upload, or nil to upload
     /// the capture as it is (switched off, not a PNG or JPEG, already optimized, or nothing smaller came out).
     static func forCloud(_ url: URL) async -> ImageOptimizationResult? {
-        guard OptimizePreferences.beforeCloud, ["png", "jpg", "jpeg"].contains(url.pathExtension.lowercased()),
+        guard OptimizePreferences.beforeCloud, isPNGOrJPEG(url),
               !OptimizedMark.isCurrent(url),
               let result = try? await ImageOptimizer.shared.optimize(url, effort: OptimizePreferences.quietEffort) else { return nil }
         guard result.outcome == .optimized else {
@@ -134,7 +139,7 @@ enum CaptureOptimizer {
         afterEditing[key]?.cancel()
         afterEditing[key] = nil
         guard OptimizePreferences.newCaptures, ScreenshotHistoryStore.shared.isHistoryURL(key),
-              ["png", "jpg", "jpeg"].contains(key.pathExtension.lowercased()) else { return }
+              isPNGOrJPEG(key) else { return }
         afterEditing[key] = Task(priority: .utility) {
             try? await Task.sleep(for: closed ? .seconds(2) : editingIdle)
             guard !Task.isCancelled else { return }
@@ -168,7 +173,7 @@ enum CaptureOptimizer {
         let pass = newCaptures.request(url.standardizedFileURL)
         let effort = OptimizePreferences.quietEffort
         return { copied in
-            guard ["png", "jpg", "jpeg"].contains(url.pathExtension.lowercased()) else { return nil }
+            guard isPNGOrJPEG(url) else { return nil }
             var installed: CopyCandidate?
             if let (outcome, used) = await pass?(), case .optimized(let result) = outcome {
                 installed = (url, ImageOptimizationResult.saving(from: result.originalByteCount, to: result.resultByteCount),

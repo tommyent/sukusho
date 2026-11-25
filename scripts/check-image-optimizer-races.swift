@@ -140,6 +140,20 @@ extension OptimizerBenchmark {
         fromShown.discard()
         fromA.discard()
         print("library-photo swapped photo: re-encoded from the file shown, not the original slot;", describe(at35))
+
+        // Sol, confirmation 2: a `.jpe` import is a JPEG by its contents, so Optimize re-encodes it.
+        let jpe = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Photo.jpe")
+        try FileManager.default.copyItem(at: input, to: jpe)
+        let imported = store.importScreenshot(from: jpe)
+        precondition(store.isHistoryURL(imported) && imported.pathExtension == "jpe")
+        let importedMarked = try await waitForMark(imported, seconds: 30)
+        precondition(importedMarked)
+        let jpeOutcome = await optimize(imported)
+        guard case .optimized(let jpeResult) = jpeOutcome, jpeResult.isReencoded,
+              bytes(ScreenshotHistoryStore.originalImageURL(for: imported)) == photo else {
+            fatalError("Optimize didn't re-encode the .jpe photo: \(describe(jpeOutcome))")
+        }
+        print("library-photo .jpe:", describe(jpeOutcome))
     }
 
     static func checkConvertRaces(_ input: URL) async throws {
