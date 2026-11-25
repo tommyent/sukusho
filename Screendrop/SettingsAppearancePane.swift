@@ -228,14 +228,13 @@ private struct WorkspaceWallpaperSettings: View {
                         : problem == .notAllowed ? "Sukusho can't read your desktop picture: macOS hasn't allowed access to its folder."
                         : "Sukusho can't read your desktop picture's format, so it shows its own picture.")
                     HStack {
+                        Button("Use Transparent") { choice.select(.transparent) }
+                        Button("Choose a Picture…") { addWallpaper(from: problem == .notAllowed ? desktop : nil) }
                         if problem == .notAllowed {
                             Button("Open Privacy Settings") {
                                 NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!)
                             }
-                        } else {
-                            Button("Use Transparent") { choice.select(.transparent) }
                         }
-                        Button("Choose a Picture…") { addWallpaper(from: problem == .notAllowed ? desktop : nil) }
                     }
                 }
             }
