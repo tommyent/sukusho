@@ -21,10 +21,28 @@ import zlib
 nonisolated enum ImageOptimizationTarget: Sendable, Equatable {
     /// The same format and the same pixels in fewer bytes. PNG and JPEG only.
     case lossless
-    /// A WebP file. A nil quality keeps every pixel; 0–100 trades detail for size.
-    case webP(quality: Int?)
+    /// What Optimize does: the same format in fewer bytes. As `.lossless`, except that a JPEG is also re-encoded
+    /// at `jpegQuality`, from upright pixels with its color profile, and that file is used when it is the smaller
+    /// and saves at least `reencodeFloor`: a photo is already packed, so repacking it saves nothing, and below the
+    /// floor another generation of loss isn't worth it. A result that was re-encoded says so (`isReencoded`).
+    case smaller(jpegQuality: Int)
+    /// A WebP file. A nil quality keeps every pixel; 0–100 trades detail for size. A lossy source (JPEG, HEIF,
+    /// AVIF, lossy WebP) takes `photoQuality` instead of nil when there is one: its lossless WebP comes out
+    /// several times the size of the photo.
+    case webP(quality: Int?, photoQuality: Int? = nil)
     /// A JPEG file from MozJPEG, quality 0–100. Transparent areas become white.
     case jpeg(quality: Int)
+
+    /// The least part of a JPEG's size a re-encode must save before `.smaller` uses it.
+    static let reencodeFloor = 0.1
+
+    /// Optimizing, rather than converting: the result has the source's format and extension.
+    var keepsFormat: Bool {
+        switch self {
+        case .lossless, .smaller: true
+        case .webP, .jpeg: false
+        }
+    }
 }
 
 nonisolated enum ImageOptimizationEffort: String, Sendable, CaseIterable {
@@ -60,6 +78,9 @@ nonisolated struct ImageOptimizationResult: Sendable {
     /// a caller reading `url` later, or the file it was moved to, checks its bytes against. Nil when `url` is the
     /// original.
     var output: FileIdentity?
+    /// An `.optimized` result whose pixels aren't the source's: a JPEG re-encoded by `.smaller`. A caller that
+    /// puts it in the source's place keeps the source first.
+    var isReencoded = false
 
     /// Deletes the result's file once it has been used. The caller's original is never touched.
     func discard() {
@@ -204,21 +225,21 @@ nonisolated struct ImageOptimizer: Sendable {
                 // Still the same contents now that the encoder is done: only then was the result, or the
                 // finding that nothing is smaller, made from the file `identity` names.
                 guard let identity, identity == FileIdentity(source) else {
-                    if let made { try? FileManager.default.removeItem(at: made.deletingLastPathComponent()) }
+                    if let made { try? FileManager.default.removeItem(at: made.url.deletingLastPathComponent()) }
                     return original(.failed("The file changed while it was being optimized, so it is left as it is."))
                 }
-                guard let output = made else { return original(.alreadyOptimized) }
+                guard let (output, isReencoded) = made else { return original(.alreadyOptimized) }
                 let bytes = Self.byteCount(output) ?? 0
-                if target == .lossless, bytes >= originalBytes {
+                if target.keepsFormat, bytes >= originalBytes {
                     try? FileManager.default.removeItem(at: output.deletingLastPathComponent())
                     return original(.alreadyOptimized)
                 }
                 // The result replaces the PNG written for an image in memory.
                 if let sourceFolder { try? FileManager.default.removeItem(at: sourceFolder) }
-                return ImageOptimizationResult(url: output, outcome: target == .lossless ? .optimized : .converted,
+                return ImageOptimizationResult(url: output, outcome: target.keepsFormat ? .optimized : .converted,
                                                originalByteCount: originalBytes, resultByteCount: bytes,
                                                ownedFolder: output.deletingLastPathComponent(), source: identity,
-                                               output: FileIdentity(output))
+                                               output: FileIdentity(output), isReencoded: isReencoded)
             } catch let failure as Failure {
                 return original(.failed(failure.message))
             } catch is CancellationError {
@@ -243,9 +264,9 @@ nonisolated struct ImageOptimizer: Sendable {
         }
     }
 
-    /// The finished file, alone in a new folder, or nil when the encoder found nothing smaller. Everything
-    /// else it took is deleted, also on failure and cancellation.
-    private func produce(from source: URL, target: ImageOptimizationTarget, effort: ImageOptimizationEffort) async throws -> URL? {
+    /// The finished file, alone in a new folder, and whether it was re-encoded from a JPEG (`.smaller`); nil when
+    /// the encoder found nothing smaller. Everything else it took is deleted, also on failure and cancellation.
+    private func produce(from source: URL, target: ImageOptimizationTarget, effort: ImageOptimizationEffort) async throws -> (url: URL, isReencoded: Bool)? {
         guard let imageSource = CGImageSourceCreateWithURL(source as CFURL, nil),
               let size = Self.uprightPixelSize(imageSource) else {
             throw Failure("The file isn't an image Sukusho can read.")
@@ -268,9 +289,16 @@ nonisolated struct ImageOptimizer: Sendable {
         defer { try? files.removeItem(at: scratch) }
         let log = scratch.appending(path: "errors.txt")
         let made: URL
+        var target = target
+        if case .webP(quality: nil, photoQuality: let photoQuality?) = target, Self.isLossy(source, type: type) {
+            target = .webP(quality: photoQuality)
+        }
+        // What the result is held against below: the target, or the JPEG quality a `.smaller` re-encode used.
+        var checkedAs = target
+        var isReencoded = false
 
         switch target {
-        case .lossless where type?.conforms(to: .png) == true:
+        case .lossless where type?.conforms(to: .png) == true, .smaller where type?.conforms(to: .png) == true:
             made = scratch.appending(path: "out.png")
             // No --alpha (it rewrites the color of fully transparent pixels) and no --strip (color profiles stay).
             let level = switch effort {
@@ -281,17 +309,31 @@ nonisolated struct ImageOptimizer: Sendable {
             try await run("oxipng", level + ["--out", made.path, "--", source.path], log: log)
             // oxipng writes nothing when it can't make the file smaller.
             if !files.fileExists(atPath: made.path) { return nil }
-        case .lossless where type?.conforms(to: .jpeg) == true:
-            made = scratch.appending(path: "out.jpg")
+        case .lossless where type?.conforms(to: .jpeg) == true, .smaller where type?.conforms(to: .jpeg) == true:
+            let repacked = scratch.appending(path: "out.jpg")
             // Repacks the coefficients; the pixels and every marker (EXIF, color profile) stay. The file keeps
             // its kind, baseline (-revert: not MozJPEG's progressive default) or progressive: from a million
             // pixels up ImageIO decodes the two with different code, to slightly different pixels, so a
             // baseline JPEG repacked as progressive would never pass the comparison below.
             let kind = Self.jpegIsProgressive(source) ? "-progressive" : "-revert"
-            try await run("jpegtran", [kind, "-copy", "all", "-optimize", "-outfile", made.path, source.path], log: log)
-        case .lossless:
+            try await run("jpegtran", [kind, "-copy", "all", "-optimize", "-outfile", repacked.path, source.path], log: log)
+            guard case .smaller(let quality) = target else {
+                made = repacked
+                break
+            }
+            let reencoded = scratch.appending(path: "reencoded.jpg")
+            try await encodeJPEG(imageSource, quality: quality, to: reencoded, scratch: scratch, log: log)
+            if let bytes = Self.byteCount(reencoded), let repackedBytes = Self.byteCount(repacked), let originalBytes = Self.byteCount(source),
+               bytes < repackedBytes, Double(bytes) <= Double(originalBytes) * (1 - ImageOptimizationTarget.reencodeFloor) {
+                made = reencoded
+                checkedAs = .jpeg(quality: quality)
+                isReencoded = true
+            } else {
+                made = repacked
+            }
+        case .lossless, .smaller:
             throw Failure("Only PNG and JPEG images can be made smaller without converting them.")
-        case .webP(let quality):
+        case .webP(let quality, _):
             made = scratch.appending(path: "out.webp")
             let pixels = try Self.writePixels(of: imageSource, to: scratch.appending(path: "in.pam"), keepsAlpha: true,
                                               profile: scratch.appending(path: "profile.icc"))
@@ -319,16 +361,12 @@ nonisolated struct ImageOptimizer: Sendable {
             }
         case .jpeg(let quality):
             made = scratch.appending(path: "out.jpg")
-            let pixels = try Self.writePixels(of: imageSource, to: scratch.appending(path: "in.ppm"), keepsAlpha: false,
-                                              profile: scratch.appending(path: "profile.icc"))
-            var arguments = ["-quality", String(min(max(quality, 0), 100))]
-            if pixels.hasProfile { arguments += ["-icc", scratch.appending(path: "profile.icc").path] }
-            try await run("cjpeg", arguments + ["-outfile", made.path, pixels.url.path], log: log)
+            try await encodeJPEG(imageSource, quality: quality, to: made, scratch: scratch, log: log)
         }
 
         // An encoder that exits cleanly can still leave a file nothing reads, such as one cut short by a full disk.
         let wanted: UTType? = switch target {
-        case .lossless: type
+        case .lossless, .smaller: type
         case .webP: .webP
         case .jpeg: .jpeg
         }
@@ -342,10 +380,10 @@ nonisolated struct ImageOptimizer: Sendable {
         // those can't be told from a transparent picture. So the file's own structure is checked first.
         try await requireIntact(made, type: madeType, scratch: scratch)
         // The encoder's word isn't taken for it: the result is decoded and held against the source.
-        try Self.verify(check, against: imageSource, target: target)
+        try Self.verify(check, against: imageSource, target: checkedAs)
         let folder = outputDirectory.appending(path: id, directoryHint: .isDirectory)
         let name = source.deletingPathExtension().lastPathComponent
-        let fileExtension = target == .lossless ? source.pathExtension : made.pathExtension
+        let fileExtension = target.keepsFormat ? source.pathExtension : made.pathExtension
         let output = folder.appending(path: name).appendingPathExtension(fileExtension.isEmpty ? made.pathExtension : fileExtension)
         do {
             try files.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -354,7 +392,33 @@ nonisolated struct ImageOptimizer: Sendable {
             try? files.removeItem(at: folder)
             throw Failure("The optimized file couldn't be written. \(Self.reason(error))")
         }
-        return output
+        return (output, isReencoded)
+    }
+
+    /// MozJPEG's cjpeg at `quality`, from the image's upright pixels, with its color profile.
+    private func encodeJPEG(_ imageSource: CGImageSource, quality: Int, to made: URL, scratch: URL, log: URL) async throws {
+        let pixels = try Self.writePixels(of: imageSource, to: scratch.appending(path: "in.ppm"), keepsAlpha: false,
+                                          profile: scratch.appending(path: "profile.icc"))
+        var arguments = ["-quality", String(min(max(quality, 0), 100))]
+        if pixels.hasProfile { arguments += ["-icc", scratch.appending(path: "profile.icc").path] }
+        try await run("cjpeg", arguments + ["-outfile", made.path, pixels.url.path], log: log)
+    }
+
+    /// Whether the file's pixels have been through a lossy encoder already: a JPEG, HEIF or AVIF, or a WebP whose
+    /// image is VP8 (VP8L is WebP's lossless kind).
+    private static func isLossy(_ url: URL, type: UTType?) -> Bool {
+        guard let type else { return false }
+        if [UTType.jpeg, .heic, .heif, UTType("public.avif")].contains(where: { $0.map(type.conforms) == true }) { return true }
+        guard type.conforms(to: .webP), let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return false }
+        return data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Bool in
+            var offset = 12
+            while offset + 8 <= bytes.count {
+                if bytes[offset..<offset + 4].elementsEqual("VP8 ".utf8) { return true }
+                let length = Int(bytes.loadUnaligned(fromByteOffset: offset + 4, as: UInt32.self).littleEndian)
+                offset += 8 + length + (length & 1)
+            }
+            return false
+        }
     }
 
     /// Whether a JPEG is progressive: the frame header that comes before its first scan is SOF2.
@@ -654,7 +718,7 @@ nonisolated struct ImageOptimizer: Sendable {
         // Both are read into the source's color space, so a lost or changed profile shows as changed pixels.
         let space = rgbSpace(of: original)
         switch target {
-        case .lossless:
+        case .lossless, .smaller:
             // The same pixels at the source's own depth, never premultiplied, and the same orientation.
             let bits = original.bitsPerComponent > 8 ? 16 : 8
             guard orientation(source) == orientation(result),
@@ -662,14 +726,14 @@ nonisolated struct ImageOptimizer: Sendable {
                   let after = bitmap(candidate, in: space, bits: bits, premultiplied: false), before == after else {
                 throw Failure("The optimized file didn't keep the picture exactly, so the original is used.")
             }
-        case .webP(quality: nil):
+        case .webP(quality: nil, _):
             // WebP holds 8 bits a channel and may drop the color under fully transparent pixels; premultiplying
             // makes those zero on both sides, so what is compared is what can be seen.
             guard let before = bitmap(original, in: space, bits: 8, premultiplied: true),
                   let after = bitmap(candidate, in: space, bits: 8, premultiplied: true), before == after else {
                 throw Failure("The WebP file didn't keep the picture exactly, so it wasn't kept.")
             }
-        case .webP(let quality?), .jpeg(let quality):
+        case .webP(quality: let quality?, _), .jpeg(let quality):
             // A smaller, lossy file can't be the same pixels. It has to keep what every lossy encoder keeps.
             var onWhite = false
             if case .jpeg = target { onWhite = true }
