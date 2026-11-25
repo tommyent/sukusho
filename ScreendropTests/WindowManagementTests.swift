@@ -181,6 +181,49 @@ struct WindowManagementTests {
                 == ScreenBounds(x: 0, y: 34, width: 1200, height: 800))
     }
 
+    /// A window held to a minimum larger than its display keeps its title bar and window buttons on screen: its leading
+    /// and top edges stay on the visible frame, and it's centered in any dimension that fits (Sol, sd-kutk review).
+    @Test func windowsLargerThanTheirDisplayKeepTheirTitleBarOnScreen() throws {
+        let library = (minimum: CGSize(width: 860, height: 592), maximum: CGSize(width: CGFloat.greatestFiniteMagnitude,
+                                                                                    height: CGFloat.greatestFiniteMagnitude))
+        let air = DisplayScreen.fromAppKit(frame: (0, 0, 1710, 1107), visibleFrame: (0, 0, 1710, 1073), primaryHeight: 1107)
+        // A small display to the Air's right: 720 x 450 pt, its top 25 pt a menu bar.
+        let small = DisplayScreen.fromAppKit(frame: (1710, 0, 720, 450), visibleFrame: (1710, 0, 720, 425), primaryHeight: 1107)
+
+        // The Library's first placement: centered where it fits, pinned to the top-left where it doesn't.
+        #expect(WindowLayout.centered(width: 1180, height: 760, in: air.visibleFrame)
+                == ScreenBounds(x: 265, y: 190.5, width: 1180, height: 760))
+        let fitted = WindowLayout.clamped(ScreenBounds(x: 0, y: 0, width: min(1180, small.visibleFrame.width),
+                                                       height: min(760, small.visibleFrame.height)),
+                                          minimum: library.minimum, maximum: library.maximum)
+        #expect(fitted.width == 860 && fitted.height == 592)
+        #expect(WindowLayout.centered(width: fitted.width, height: fitted.height, in: small.visibleFrame)
+                == ScreenBounds(x: small.visibleFrame.x, y: small.visibleFrame.y, width: 860, height: 592))
+        // Too wide only: the leading edge is pinned, the height still centered.
+        let wideOnly = DisplayScreen.fromAppKit(frame: (1710, 0, 720, 900), visibleFrame: (1710, 0, 720, 875), primaryHeight: 1107)
+        let placed = WindowLayout.centered(width: 860, height: 592, in: wideOnly.visibleFrame)
+        #expect(placed.x == wideOnly.visibleFrame.x)
+        #expect(placed.y == wideOnly.visibleFrame.midY - 296)
+
+        // Next Display into the smaller display, then every action there: the size stays at the minimum and the top-left
+        // corner lands on the visible frame, as WindowManager's origin correction places it.
+        let window = ScreenBounds(x: 265, y: 190, width: 1180, height: 760)
+        let moved = try #require(WindowLayout.target(for: .nextDisplay, window: window, screens: [air, small]))
+        #expect(moved.visibleFrame == small.visibleFrame)
+        let onSmall = ScreenBounds(x: small.visibleFrame.x, y: small.visibleFrame.y, width: 860, height: 592)
+        var targets = [(name: "nextDisplay", target: moved)]
+        for action in WindowAction.allCases where action != .nextDisplay {
+            targets.append((action.rawValue, try #require(WindowLayout.target(for: action, window: onSmall, screens: [air, small]))))
+        }
+        for (name, target) in targets {
+            #expect(target.visibleFrame == small.visibleFrame, "\(name)")
+            let frame = WindowLayout.clamped(target.frame, minimum: library.minimum, maximum: library.maximum)
+            #expect(frame.width == 860 && frame.height == 592, "\(name)")
+            let origin = WindowLayout.finalOriginCorrection(actual: frame, target: target) ?? (x: frame.x, y: frame.y)
+            #expect(origin.x == small.visibleFrame.x && origin.y == small.visibleFrame.y, "\(name) keeps its title bar on screen")
+        }
+    }
+
     @Test func clampedPositionKeepsMinimumSizeRefusalInsideVisibleFrame() {
         let win = ScreenBounds(x: 100, y: 100, width: 800, height: 600)
         let rightHalf = WindowLayout.target(for: .rightHalf, window: win, screens: [primary])!

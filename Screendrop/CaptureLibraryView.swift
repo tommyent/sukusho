@@ -127,14 +127,17 @@ struct CaptureLibraryView: View {
                     guard let window, hostWindow.window === window else { return }
                     if !handledInitialWindowPlacement {
                         handledInitialWindowPlacement = true
-                        if let screen = (window.screen ?? NSScreen.main)?.visibleFrame {
+                        if let screen = (window.screen ?? NSScreen.main)?.visibleFrame,
+                           let primaryHeight = NSScreen.screens.first?.frame.height {
+                            let visible = ScreenBounds.fromAppKit(x: screen.origin.x, y: screen.origin.y, width: screen.width,
+                                                                  height: screen.height, primaryHeight: primaryHeight)
                             let limits = window.frameSizeLimits
                             let size = WindowLayout.clamped(
-                                ScreenBounds(x: 0, y: 0, width: min(1180, screen.width), height: min(760, screen.height)),
+                                ScreenBounds(x: 0, y: 0, width: min(1180, visible.width), height: min(760, visible.height)),
                                 minimum: limits.minimum, maximum: limits.maximum
                             )
-                            window.setFrame(CGRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2,
-                                                   width: size.width, height: size.height), display: true)
+                            let frame = WindowLayout.centered(width: size.width, height: size.height, in: visible)
+                            window.setFrame(frame.toAppKit(primaryHeight: primaryHeight), display: true)
                         }
                     }
                     // SwiftUI can promote the toolbar search field while installing the window.
