@@ -3,9 +3,10 @@ import Foundation
 
 extension OptimizerBenchmark {
     /// Library Optimize on a packed photo (`library-photo <photo.jpg>`), in the app's code: the background pass for a
-    /// new capture stays lossless; Optimize re-encodes once the capture as captured is kept; a second Optimize changes
-    /// nothing; Revert to Original… brings the photo back byte for byte, for an edited capture too. Settings are the
-    /// defaults, as the owner has them.
+    /// new capture stays lossless; Optimize re-encodes once the capture as captured is kept; the same quality again
+    /// changes nothing, and another quality starts from the kept original; Revert to Original… brings the photo back
+    /// byte for byte, for an edited capture too. Settings are the defaults, as the owner has them, apart from the JPEG
+    /// quality changes, which are put back.
     static func checkLibraryPhoto(_ input: URL) async throws {
         precondition(OptimizePreferences.optimize == .smaller(jpegQuality: 75) && OptimizePreferences.jpeg == .jpeg(quality: 75)
                      && OptimizePreferences.webP == .webP(quality: nil, photoQuality: 75))
@@ -21,22 +22,59 @@ extension OptimizerBenchmark {
 
         func bytes(_ url: URL) -> Data? { try? Data(contentsOf: url) }
 
+        let defaults = UserDefaults.standard, qualityKey = OptimizePreferences.jpegQualityKey
+        func describe(_ outcome: CaptureOptimizer.Outcome) -> String {
+            switch outcome {
+            case .optimized(let result): "optimized \(result.sizeSummary), re-encoded: \(result.isReencoded)"
+            case .alreadyOptimized: "already optimized"
+            case .failed(let reason): "failed: \(reason)"
+            }
+        }
+
         // A new capture: its background pass keeps every pixel, and its note doesn't stop Optimize.
         let url = store.importScreenshot(from: input)
         precondition(store.isHistoryURL(url) && ["jpg", "jpeg"].contains(url.pathExtension.lowercased()))
         let marked = try await waitForMark(url, seconds: 30)
-        precondition(marked && pixels(url) == pixels(input) && !OptimizedMark.isCurrent(url, triedReencoding: true))
+        precondition(marked && pixels(url) == pixels(input) && OptimizedMark.reencode(of: url) == nil)
+
+        // Sol's round-1 case: at quality 100 no re-encode is worth keeping, and that doesn't stop one at 75.
+        defaults.set(100.0, forKey: qualityKey)
+        let at100 = await optimize(url)
+        if case .optimized(let result) = at100 { precondition(!result.isReencoded) }
+        precondition(OptimizedMark.reencode(of: url) == .init(quality: 100, installed: false) && pixels(url) == pixels(input))
+        print("library-photo at 100:", describe(at100))
+        defaults.removeObject(forKey: qualityKey)
         let start = clock.now
         guard case .optimized(let result) = await optimize(url) else { fatalError("Library Optimize didn't re-encode the photo") }
         let kept = ScreenshotHistoryStore.originalImageURL(for: url)
         print("library-photo optimize", ms(start), "ms", result.sizeSummary, "re-encoded:", result.isReencoded)
         precondition(result.isReencoded && Double(FileIdentity(url)!.byteCount) <= 0.6 * Double(photo.count))
         precondition(bytes(kept) == photo && ScreenshotHistoryStore.keepsDifferentOriginal(for: url))
-        precondition(OptimizedMark.isCurrent(url, triedReencoding: true))
+        precondition(OptimizedMark.reencode(of: url) == .init(quality: 75, installed: true))
+        let at75 = FileIdentity(url)
 
-        // Optimize again: nothing more, by the note, and without it by the floor. The kept original stays as it was.
-        let reencoded = pixels(url)
+        // The same quality again does nothing.
         guard case .alreadyOptimized = await optimize(url) else { fatalError("A second Optimize changed the photo") }
+        precondition(FileIdentity(url) == at75)
+
+        // Another quality starts from the kept original, never from the re-encode: at 90 the file is the original's own
+        // re-encode at 90, and back at 75 it is the first result again, byte for byte.
+        defaults.set(90.0, forKey: qualityKey)
+        let direct = try await ImageOptimizer.shared.optimize(kept, to: .smaller(jpegQuality: 90))
+        precondition(direct.isReencoded)
+        let at90 = await optimize(url)
+        guard case .optimized(let result90) = at90, result90.isReencoded, FileIdentity(url) == direct.output else {
+            fatalError("Optimize at 90 didn't re-encode from the original: \(describe(at90))")
+        }
+        direct.discard()
+        defaults.removeObject(forKey: qualityKey)
+        guard case .optimized = await optimize(url), FileIdentity(url) == at75, bytes(kept) == photo else {
+            fatalError("Optimize back at 75 didn't re-encode from the original")
+        }
+        print("library-photo quality change: 90 then 75, each from the kept original;", describe(at90))
+
+        // Without the note, the floor still keeps a re-encode from being re-encoded. The kept original stays as it was.
+        let reencoded = pixels(url)
         OptimizedMark.clear(url)
         if case .optimized(let again) = await optimize(url) { precondition(!again.isReencoded) }
         precondition(pixels(url) == reencoded && bytes(kept) == photo)
@@ -68,7 +106,7 @@ extension OptimizerBenchmark {
         precondition(store.hasEditDocument(for: edited) && bytes(editedOriginal) == photo)
         // The pass after editing keeps every pixel of the render.
         let editedMarked = try await waitForMark(edited, seconds: 30)
-        precondition(editedMarked && pixels(edited) == pixels(rendered) && !OptimizedMark.isCurrent(edited, triedReencoding: true))
+        precondition(editedMarked && pixels(edited) == pixels(rendered) && OptimizedMark.reencode(of: edited) == nil)
         guard case .optimized(let editedResult) = await optimize(edited), editedResult.isReencoded else {
             fatalError("Library Optimize didn't re-encode the edited photo")
         }

@@ -19,16 +19,32 @@ nonisolated enum OptimizedMark {
         let modified: UInt64
         let digest: String
         let effort: ImageOptimizationEffort?
-        /// Left by Optimize (`.smaller`), which also tries re-encoding a JPEG, not only by a lossless pass.
-        let triedReencoding: Bool
+        /// Left by Optimize on a JPEG, not by a lossless pass.
+        let reencode: Reencode?
+    }
+
+    /// What Optimize (`.smaller`) last did to a JPEG: the quality it tried, and whether the file now holds a re-encode
+    /// (at that quality or an earlier one). A lossless pass leaves none, so Optimize still tries a re-encode after it.
+    nonisolated struct Reencode: Equatable, Sendable {
+        let quality: Int
+        let installed: Bool
     }
 
     /// Call once the optimized file is in place. `originalBytes` equal to the file's size records that the
-    /// optimizer found nothing smaller, so it isn't asked again. `triedReencoding` for Optimize's own passes.
-    static func set(_ originalBytes: Int64, on url: URL, effort: ImageOptimizationEffort, triedReencoding: Bool = false) {
+    /// optimizer found nothing smaller, so it isn't asked again. `reencode` for Optimize's own passes on a JPEG.
+    static func set(_ originalBytes: Int64, on url: URL, effort: ImageOptimizationEffort, reencode: Reencode? = nil) {
         guard let state = state(of: url), let digest = digest(of: url) else { return }
-        let text = "\(originalBytes) \(state.size) \(state.modified) \(digest) \(effort.rawValue)" + (triedReencoding ? " smaller" : "")
+        let tried = reencode.map { " smaller:\($0.quality)" + ($0.installed ? ":reencoded" : "") } ?? ""
+        let text = "\(originalBytes) \(state.size) \(state.modified) \(digest) \(effort.rawValue)" + tried
         _ = text.withCString { setxattr(url.path, name, $0, strlen($0), 0, 0) }
+    }
+
+    /// Optimize's last pass on a JPEG, while the file is exactly what it left; nil after a lossless pass or a change.
+    /// Reads the whole file.
+    static func reencode(of url: URL) -> Reencode? {
+        guard let note = note(of: url), let reencode = note.reencode, note.size == state(of: url)?.size,
+              note.digest == digest(of: url) else { return nil }
+        return reencode
     }
 
     /// Takes the note off: the file's contents are about to be, or have been, replaced.
@@ -46,10 +62,9 @@ nonisolated enum OptimizedMark {
     }
 
     /// Whether the file is exactly what the optimizer left, so there is nothing to do again. Reads the whole
-    /// file: a rewrite of the same length, even with its date put back, is not current. With `triedReencoding`,
-    /// only a note Optimize left counts: a lossless pass never tried a JPEG's re-encode.
-    static func isCurrent(_ url: URL, effort: ImageOptimizationEffort? = nil, triedReencoding: Bool = false) -> Bool {
-        guard let note = note(of: url), effort == nil || note.effort == effort, !triedReencoding || note.triedReencoding,
+    /// file: a rewrite of the same length, even with its date put back, is not current.
+    static func isCurrent(_ url: URL, effort: ImageOptimizationEffort? = nil) -> Bool {
+        guard let note = note(of: url), effort == nil || note.effort == effort,
               note.size == state(of: url)?.size else { return false }
         return note.digest == digest(of: url)
     }
@@ -83,7 +98,14 @@ nonisolated enum OptimizedMark {
         }
         return Note(originalBytes: original, size: size, modified: modified, digest: String(parts[3]),
                     effort: parts.count >= 5 ? ImageOptimizationEffort(rawValue: String(parts[4])) : nil,
-                    triedReencoding: parts.count == 6 && parts[5] == "smaller")
+                    reencode: parts.count == 6 ? reencode(String(parts[5])) : nil)
+    }
+
+    /// "smaller:75" or "smaller:75:reencoded".
+    private static func reencode(_ text: String) -> Reencode? {
+        let fields = text.split(separator: ":")
+        guard (2...3).contains(fields.count), fields[0] == "smaller", let quality = Int(fields[1]) else { return nil }
+        return Reencode(quality: quality, installed: fields.count == 3 && fields[2] == "reencoded")
     }
 
     /// Asked of the file system each time: a URL keeps the sizes and dates it has read.
