@@ -61,6 +61,7 @@ xcodebuild clean build -project Screendrop.xcodeproj -scheme Screendrop -configu
     DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$DEVELOPER_ID" PROVISIONING_PROFILE_SPECIFIER= \
     OTHER_CODE_SIGN_FLAGS=--timestamp CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO CURRENT_PROJECT_VERSION="$BUILD" MARKETING_VERSION="$SHOWN" \
     STRIP_INSTALLED_PRODUCT=YES DEPLOYMENT_POSTPROCESSING=YES CLANG_COVERAGE_MAPPING=NO CLANG_COVERAGE_MAPPING_LINKER_ARGS=NO \
+    SUKUSHO_GIT_COMMIT="$(git rev-parse HEAD)" \
     ${PERSONAL:+PERSONAL_CONDITIONS=THEME_TUNER} > "$OUT/build.log" 2>&1 || fail "build failed, see $OUT/build.log"
 SPARKLE_BIN="$DD/SourcePackages/artifacts/sparkle/Sparkle/bin"   # this build's own copy, never another folder's
 
@@ -72,6 +73,8 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$PLIST" }
 [[ "$(plist CFBundleShortVersionString)" == "$SHOWN" && "$(plist CFBundleVersion)" == "$BUILD" ]] \
     || fail "the app says $(plist CFBundleShortVersionString) ($(plist CFBundleVersion)), expected $SHOWN ($BUILD)"
 [[ "$(plist SUFeedURL)" == "$FEED" ]] || fail "SUFeedURL is $(plist SUFeedURL), expected $FEED"
+# Names the commit an installed copy or a crash report came from.
+[[ "$(plist SukushoGitCommit)" == "$(git rev-parse HEAD)" ]] || fail "SukushoGitCommit is '$(plist SukushoGitCommit)', expected HEAD"
 # An update signed with any other key would be refused by every installed copy
 [[ "$("$SPARKLE_BIN/generate_keys" --account "$KEY_ACCOUNT" -p)" == "$(plist SUPublicEDKey)" ]] \
     || fail "SUPublicEDKey in Info.plist is not the public half of the Keychain's $KEY_ACCOUNT key"
