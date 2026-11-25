@@ -70,7 +70,8 @@ struct OptimizeSettingsPane: View {
     @AppStorage(OptimizePreferences.jpegQualityKey) private var jpegQuality = OptimizePreferences.defaultQuality
     @Environment(\.overGlassPicture) private var overGlassPicture
 
-    private static let webPDetail = "Lossless keeps every pixel of PNGs and screenshots. Photos always convert at WebP quality."
+    // WebP holds 8 bits a channel, so a 16-bit PNG can't stay exact.
+    private static let webPDetail = "Lossless keeps a screenshot's pixels, in 8-bit color. Photos always convert at WebP quality."
 
     var body: some View {
         Form {

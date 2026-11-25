@@ -357,7 +357,7 @@ struct ImageConversionSheet: View {
                 }
             }
             .formStyle(.columns)
-            Text(isWebP ? (webPLossless ? "Keeps every pixel and transparency of a PNG. A photo converts at WebP quality." : "Smaller, with some detail lost.")
+            Text(isWebP ? (webPLossless ? "Keeps a PNG's pixels and transparency, in 8-bit color. A photo converts at WebP quality." : "Smaller, with some detail lost.")
                         : "Smaller, with some detail lost. Transparent areas become white.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
