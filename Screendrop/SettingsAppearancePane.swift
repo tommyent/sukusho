@@ -85,6 +85,7 @@ struct AppearanceSettingsPane: View {
                 let slot = destination.rawValue + (night ? "Night" : "Day")
                 let option = pictureWaits == slot ? .picture : choice.wrappedValue.option
                 Picker("Style", selection: Binding(get: { option }, set: { picked in
+                    if picked == .wallpaper { GlassPicture.askAboutDesktopPictures() }
                     var changed = choice.wrappedValue
                     let newest = AnnotationWallpaperStore.shared.recentWallpapers.first?.url.standardizedFileURL.path
                     if changed.select(picked, recent: newest) {
@@ -214,9 +215,14 @@ private struct WorkspaceWallpaperSettings: View {
             caption("Your Mac's desktop wallpaper, behind Sukusho's windows.")
             if let problem {
                 switch problem {
-                case .notMacOS:
-                    caption("Your desktop picture isn't one of macOS's own, so Sukusho shows its own picture.")
-                    Button("Use My Desktop Picture") { choice.readsAnyDesktopPicture = true }
+                case .notMacOS, .notAsked:
+                    caption(problem == .notMacOS ? "Your desktop picture isn't one of macOS's own, so Sukusho shows its own picture."
+                        : "Your desktop picture is in a folder Sukusho hasn't asked macOS about yet, so it shows its own picture until you choose it.")
+                    // An explicit pick: the one place macOS's folder prompt may come from.
+                    Button("Use My Desktop Picture") {
+                        choice.readsAnyDesktopPicture = true
+                        GlassPicture.askAboutDesktopPictures()
+                    }
                 case .missing, .notAllowed, .unreadable:
                     caption(problem == .missing ? "Your desktop picture's file was moved or deleted, so Sukusho can't show it."
                         : problem == .notAllowed ? "Sukusho can't read your desktop picture: macOS hasn't allowed access to its folder."

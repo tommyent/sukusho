@@ -843,6 +843,8 @@ final class AppCommandPaletteHost: CommandPaletteHost {
             let picked = choices.usesNight && store.isNight
                 ? choices.night.select(option, recent: newestPicture) : choices.day.select(option, recent: newestPicture)
             if picked { store.preferences[destination] = choices }
+            // An explicit pick: the one place macOS's folder prompt may come from.
+            if option == .wallpaper { GlassPicture.askAboutDesktopPictures() }
             return .close
         }
     }

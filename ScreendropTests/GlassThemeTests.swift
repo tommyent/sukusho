@@ -142,9 +142,12 @@ struct GlassThemeTests {
         #expect(await shown(corrupt.path, desktop) == desktop)
         #expect(await shown("", undecodableDesktop) == own)
         #expect(await shown(corrupt.path, undecodableDesktop, dark: true) == GlassPicture.ownPicture(dark: true))
-        // A desktop picture outside the wallpaper folders is never read, even when it decodes, until Wallpaper is chosen.
+        // A desktop picture outside the wallpaper folders is never read, even when it decodes, until Wallpaper is chosen,
+        // and then only from a folder a pick asked macOS about.
         #expect(await shown("", picked) == own)
-        #expect(await GlassPicture.resolve(picked: "", desktop: picked, dark: false, anywhere: true, roots: roots).url == picked)
+        #expect(await GlassPicture.resolve(picked: "", desktop: picked, dark: false, anywhere: true, roots: roots, asked: []).url == own)
+        #expect(await GlassPicture.resolve(picked: "", desktop: picked, dark: false, anywhere: true, roots: roots,
+                                           asked: [GlassPicture.folder(of: picked)]).url == picked)
     }
 
     /// Why Wallpaper shows Sukusho's own picture: a desktop picture outside macOS's folders before Wallpaper was
@@ -156,18 +159,64 @@ struct GlassThemeTests {
         let source = try #require(CGImageSourceCreateWithURL(try picture(white: 0.4, in: folder) as CFURL, nil))
         CGImageDestinationAddImage(destination, try #require(CGImageSourceCreateImageAtIndex(source, 0, nil)), nil)
         #expect(CGImageDestinationFinalize(destination))
-        let roots = [folder.path + "/"], elsewhere = ["/Elsewhere/"]
-        #expect(GlassPicture.problem(with: heic, anywhere: false, roots: roots) == nil)
-        #expect(GlassPicture.problem(with: heic, anywhere: false, roots: elsewhere) == .notMacOS)
-        #expect(GlassPicture.problem(with: heic, anywhere: true, roots: elsewhere) == nil)
-        #expect(GlassPicture.problem(with: folder.appendingPathComponent("moved.heic"), anywhere: true) == .missing)
+        let roots = [folder.path + "/"], elsewhere = ["/Elsewhere/"], asked = [GlassPicture.folder(of: heic)]
+        #expect(GlassPicture.problem(with: heic, anywhere: false, roots: roots, asked: []) == nil)
+        #expect(GlassPicture.problem(with: heic, anywhere: false, roots: elsewhere, asked: asked) == .notMacOS)
+        #expect(GlassPicture.problem(with: heic, anywhere: true, roots: elsewhere, asked: asked) == nil)
+        #expect(GlassPicture.problem(with: folder.appendingPathComponent("moved.heic"), anywhere: true, asked: asked) == .missing)
         let text = folder.appendingPathComponent("text.heic")
         try Data("not a picture".utf8).write(to: text)
-        #expect(GlassPicture.problem(with: text, anywhere: true) == .unreadable)
+        #expect(GlassPicture.problem(with: text, anywhere: true, asked: asked) == .unreadable)
         let locked = try picture(white: 0.8, in: folder)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.path) }
-        #expect(GlassPicture.problem(with: locked, anywhere: true) == .notAllowed)
+        #expect(GlassPicture.problem(with: locked, anywhere: true, asked: asked) == .notAllowed)
+    }
+
+    /// Sol's P2: a saved Wallpaper choice never reads, unasked, a desktop picture that could raise macOS's folder
+    /// prompt. Window refreshes and Settings' caption read only macOS's folders and folders an explicit pick asked
+    /// about (`ask(about:)`, which keeps a file's folder once macOS has answered, read or refused); the rest is
+    /// `.notAsked`, Sukusho's own picture and a caption, until the next pick. Both use one check, so they agree.
+    @Test func aSavedWallpaperChoiceReadsOnlyWhatCantRaiseAPrompt() async throws {
+        let asked = try temporaryFolder(), other = try temporaryFolder(), apple = try temporaryFolder()
+        let roots = [apple.resolvingSymlinksInPath().path + "/", apple.path + "/"]
+        let readable = try picture(white: 0.3, in: asked), unasked = try picture(white: 0.6, in: other)
+        let locked = try picture(white: 0.9, in: other)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.path) }
+        let link = asked.appendingPathComponent("link.png")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: unasked)
+        let macOS = try picture(white: 0.1, in: apple)
+        let known = [GlassPicture.folder(of: readable)]
+
+        // A refused file in an unasked folder is `.notAsked`, not `.notAllowed`: it was never opened.
+        #expect(GlassPicture.problem(with: locked, anywhere: true, roots: roots, asked: known) == .notAsked)
+        #expect(GlassPicture.problem(with: unasked, anywhere: true, roots: roots, asked: known) == .notAsked)
+        // A link in an asked folder to one that isn't is judged where it leads.
+        #expect(GlassPicture.problem(with: link, anywhere: true, roots: roots, asked: known) == .notAsked)
+        #expect(GlassPicture.problem(with: readable, anywhere: true, roots: roots, asked: known) == nil)
+        #expect(GlassPicture.problem(with: macOS, anywhere: true, roots: roots, asked: []) == nil)
+
+        // The window background shows the desktop picture exactly when Settings' caption finds no problem.
+        for desktop in [locked, unasked, link, readable, macOS, other.appendingPathComponent("gone.png")] {
+            for anywhere in [false, true] {
+                let problem = GlassPicture.problem(with: desktop, anywhere: anywhere, roots: roots, asked: known)
+                let shown = await GlassPicture.resolve(picked: "", desktop: desktop, dark: false, anywhere: anywhere,
+                                                       roots: roots, asked: known).url
+                #expect((shown == desktop) == (problem == nil), "\(desktop.lastPathComponent) anywhere \(anywhere)")
+            }
+        }
+
+        // An explicit pick keeps the folder macOS answered for, read or refused, but not a missing file's, which
+        // asked nothing, nor macOS's own.
+        #expect(GlassPicture.ask(about: unasked, roots: roots) == GlassPicture.folder(of: unasked))
+        #expect(GlassPicture.ask(about: locked, roots: roots) == GlassPicture.folder(of: locked))
+        #expect(GlassPicture.ask(about: other.appendingPathComponent("gone.png"), roots: roots) == nil)
+        #expect(GlassPicture.ask(about: macOS, roots: roots) == nil)
+        let afterPick = known + [GlassPicture.ask(about: unasked, roots: roots)].compactMap(\.self)
+        #expect(GlassPicture.problem(with: unasked, anywhere: true, roots: roots, asked: afterPick) == nil)
+        #expect(GlassPicture.problem(with: locked, anywhere: true, roots: roots, asked: afterPick) == .notAllowed)
+        #expect(GlassPicture.problem(with: link, anywhere: true, roots: roots, asked: afterPick) == nil)
     }
 
     /// A picture replaced at the same path has a new version, which the backdrop draws by, so an open window shows

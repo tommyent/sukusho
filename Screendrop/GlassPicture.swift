@@ -23,16 +23,16 @@ enum GlassPicture {
         let version: String
     }
 
-    /// The picture to paint: the first of the picked one, the desktop picture (Apple's own only, `automatic`, unless
-    /// `anywhere`) and Sukusho's own that decodes. All of it off the main thread, links too, which a slow volume would
-    /// make stall; each file is read once per version (`decodes`). `roots`: Apple's wallpaper folders, a test's own in
-    /// tests.
+    /// The picture to paint: the first of the picked one, the desktop picture (when `problem(with:)` finds none, the
+    /// check Settings' caption makes too) and Sukusho's own that decodes. All of it off the main thread, links too,
+    /// which a slow volume would make stall; each file is read once per version (`decodes`). `roots`: Apple's
+    /// wallpaper folders, `asked`: `askedFolders()`, a test's own in tests.
     static func resolve(picked path: String, desktop: URL?, dark: Bool, anywhere: Bool = false,
-                        roots: [String] = appleWallpaperFolders) async -> Resolved {
+                        roots: [String] = appleWallpaperFolders, asked: [String] = askedFolders()) async -> Resolved {
         let own = ownPicture(dark: dark)
         return await Task.detached(priority: .userInitiated) {
             let candidates = [path.isEmpty ? nil : URL(fileURLWithPath: path),
-                              desktop.flatMap { anywhere ? $0 : automatic($0, in: roots) }]
+                              desktop.flatMap { problem(with: $0, anywhere: anywhere, roots: roots, asked: asked) == nil ? $0 : nil }]
             let url = candidates.compactMap(\.self).first(where: decodes) ?? own
             return Resolved(url: url, version: version(of: url) ?? "")
         }.value
@@ -53,6 +53,9 @@ enum GlassPicture {
     nonisolated enum DesktopProblem: Equatable, Sendable {
         /// Not one of macOS's own, and Wallpaper wasn't chosen, so it isn't read.
         case notMacOS
+        /// Wallpaper was chosen, but the picture is now in a folder no pick has asked macOS about, so reading it could
+        /// raise macOS's folder prompt unasked. It waits for the next pick (`ask(about:)`).
+        case notAsked
         /// macOS still names the file, but it was moved or deleted.
         case missing
         /// macOS refused access to its folder.
@@ -61,14 +64,62 @@ enum GlassPicture {
         case unreadable
     }
 
-    /// What stops `desktop` from being painted, nil when nothing does. Reading a file outside macOS's folders (only
-    /// when `anywhere`) may raise macOS's folder prompt, and waits for the answer. Off the main thread.
-    nonisolated static func problem(with desktop: URL, anywhere: Bool, roots: [String] = appleWallpaperFolders) -> DesktopProblem? {
-        if !anywhere && automatic(desktop, in: roots) == nil { return .notMacOS }
+    /// What stops `desktop` from being painted, nil when nothing does: the one check behind both the window
+    /// background and Settings' caption. It reads only what can't raise macOS's folder prompt, a picture in macOS's
+    /// folders or, when `anywhere`, one in a folder a Wallpaper pick already asked about; anything else waits for an
+    /// explicit pick. Off the main thread.
+    nonisolated static func problem(with desktop: URL, anywhere: Bool, roots: [String] = appleWallpaperFolders,
+                                    asked: [String] = askedFolders()) -> DesktopProblem? {
+        if automatic(desktop, in: roots) == nil {
+            guard anywhere else { return .notMacOS }
+            guard asked.contains(folder(of: desktop)) else { return .notAsked }
+        }
+        return read(desktop)
+    }
+
+    /// What reading the file finds. Outside the folders `problem(with:)` allows, this may raise macOS's folder prompt
+    /// and waits for the answer, so only an explicit pick calls it there.
+    nonisolated private static func read(_ desktop: URL) -> DesktopProblem? {
         let file = open(desktop.path, O_RDONLY)
         guard file >= 0 else { return errno == ENOENT || errno == ENOTDIR ? .missing : .notAllowed }
         close(file)
         return decodes(desktop) ? nil : .unreadable
+    }
+
+    /// Folders macOS has answered for, or never asks about: each held a desktop picture an explicit Wallpaper pick
+    /// read, or was refused. Only the file's own folder, links resolved, never one above it, since a protected
+    /// folder (Downloads) sits inside an open one (the home folder).
+    /// shortcut: a reset of Sukusho's privacy answers (`tccutil reset`) isn't seen, so its next read there asks again.
+    nonisolated static let askedFoldersKey = "GlassPicture.askedFolders"
+
+    nonisolated static func askedFolders(_ defaults: UserDefaults = .standard) -> [String] {
+        defaults.stringArray(forKey: askedFoldersKey) ?? []
+    }
+
+    /// Posted when a Wallpaper pick has asked, so windows and Settings look at the desktop picture again.
+    static let askedNotification = Notification.Name("GlassPicture.asked")
+
+    nonisolated static func folder(of url: URL) -> String {
+        url.resolvingSymlinksInPath().deletingLastPathComponent().standardizedFileURL.path
+    }
+
+    /// An explicit Wallpaper pick only: reads `desktop`, which may raise macOS's folder prompt and waits for the
+    /// answer, and returns its folder once macOS has answered (read or refused); nil for macOS's own pictures, which
+    /// never ask, and for a missing file, which asked nothing.
+    nonisolated static func ask(about desktop: URL, roots: [String] = appleWallpaperFolders) -> String? {
+        automatic(desktop, in: roots) == nil && read(desktop) != .missing ? folder(of: desktop) : nil
+    }
+
+    /// Choosing Wallpaper in Settings or the palette: asks about every screen's desktop picture, off the main thread,
+    /// keeps the folders, then has windows and Settings look again.
+    static func askAboutDesktopPictures() {
+        let desktops = NSScreen.screens.compactMap { NSWorkspace.shared.desktopImageURL(for: $0) }
+        Task {
+            let folders = await Task.detached(priority: .userInitiated) { desktops.compactMap { ask(about: $0) } }.value
+            let asked = askedFolders()
+            UserDefaults.standard.set(asked + Set(folders).subtracting(asked).sorted(), forKey: askedFoldersKey)
+            NotificationCenter.default.post(name: askedNotification, object: nil)
+        }
     }
 
     nonisolated static let appleWallpaperFolders = [
