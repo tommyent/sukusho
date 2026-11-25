@@ -23,7 +23,8 @@ if action == "build":
     sparkle = dd / "SourcePackages/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64"
     files = next((dd / "Build/Intermediates.noindex/Screendrop.build/Release/Screendrop.build").rglob("Sukusho.SwiftFileList"))
     sources = [line for line in files.read_text().splitlines() if Path(line).name != "AppEntry.swift"]
-    assert all(Path(p).is_relative_to(root) for p in sources)
+    # The repo's files, and what Xcode generated for them (GeneratedAssetSymbols.swift) in the DerivedData.
+    assert all(Path(p).is_relative_to(root) or Path(p).is_relative_to(dd) for p in sources)
     # Darwin's NSTemporaryDirectory ignores TMPDIR here. Point only the CLI's shared result root at its HOME.
     original = root / "Screendrop/ImageOptimizer.swift"
     code = original.read_text()
