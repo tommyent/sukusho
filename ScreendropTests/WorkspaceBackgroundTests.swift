@@ -87,6 +87,58 @@ struct WorkspaceBackgroundTests {
         #expect(choice.select(.plain) && choice.option == .plain && choice.dim == 0.5 && choice.blur)
     }
 
+    /// The whole saved payload, read as main 9283a947's types (the build before Wallpaper and Transparent) read it:
+    /// every key that build needs is still written, so it decodes the settings rather than resetting them, and with
+    /// Transparent in every slot it reads exactly what it saved. Wallpaper is its empty-picture Default. (Sol, b79e3989)
+    @Test func anOlderBuildReadsTheWholeSavedPayload() throws {
+        enum OldStyle: String, Decodable { case grid, plain, wallpaper }
+        struct OldChoice: Decodable, Equatable {
+            var style: OldStyle, picture: String, solidRGB: UInt32?, dim: Double, blur: Bool, usesGlassDimDefault: Bool?
+        }
+        struct OldDestination: Decodable, Equatable { var day: OldChoice, night: OldChoice, usesNight: Bool }
+        struct OldPreferences: Decodable, Equatable {
+            var app: OldDestination, editors: OldDestination, appFollowsTheme: Bool?, dayStart: Int, nightStart: Int
+        }
+        // As that build saved the Air's settings on 2026-11-25, every key it writes, paths shortened.
+        let saved = """
+        {
+            "app": {
+                "usesNight": true,
+                "day": { "style": "wallpaper", "picture": "/Wallpapers/Unsplash/C_NJKfnTR5A.jpg", "dim": 0, "blur": false,
+                         "solidRGB": 16777215, "usesGlassDimDefault": false },
+                "night": { "style": "wallpaper", "picture": "/Wallpapers/Gemini.png", "dim": 0.3, "blur": false,
+                           "usesGlassDimDefault": false }
+            },
+            "editors": {
+                "usesNight": false,
+                "day": { "style": "wallpaper", "picture": "/Wallpapers/Other.jpg", "dim": 0.3, "blur": false },
+                "night": { "style": "wallpaper", "picture": "/Wallpapers/India.jpg", "dim": 0.5, "blur": true }
+            },
+            "dayStart": 420,
+            "nightStart": 1140
+        }
+        """
+        let old = try JSONDecoder().decode(OldPreferences.self, from: Data(saved.utf8))
+        var prefs = try JSONDecoder().decode(BackgroundPreferences.self, from: Data(saved.utf8))
+        #expect(try JSONDecoder().decode(OldPreferences.self, from: JSONEncoder().encode(prefs)) == old)
+
+        for destination in BackgroundDestination.allCases {
+            var choices = prefs[destination]
+            #expect(choices.day.select(.transparent) && choices.night.select(.transparent))
+            prefs[destination] = choices
+        }
+        #expect(try JSONDecoder().decode(OldPreferences.self, from: JSONEncoder().encode(prefs)) == old)
+        #expect(prefs.editors.night.option == .transparent && prefs.editors.night.picture == "/Wallpapers/India.jpg")
+
+        let chose = prefs.app.day.select(.wallpaper)
+        #expect(chose)
+        var expected = old
+        expected.app.day.picture = ""
+        #expect(try JSONDecoder().decode(OldPreferences.self, from: JSONEncoder().encode(prefs)) == expected)
+        let reread = try JSONDecoder().decode(BackgroundPreferences.self, from: JSONEncoder().encode(prefs))
+        #expect(reread == prefs && reread.app.day.option == .wallpaper && reread.app.day.readsAnyDesktopPicture == true)
+    }
+
     @Test func gridStyleIsDefaultAndUnknownStyleFallsBackToGrid() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
