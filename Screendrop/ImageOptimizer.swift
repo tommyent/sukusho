@@ -273,11 +273,19 @@ nonisolated struct ImageOptimizer: Sendable {
         }
         // Read from the file's header: nothing is decoded and no encoder runs for an image over the budget.
         let pixels = Int(size.width) * Int(size.height)
-        let depth = ((CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any])?[kCGImagePropertyDepth] as? NSNumber)?.intValue ?? 8
+        let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any]
+        let depth = (properties?[kCGImagePropertyDepth] as? NSNumber)?.intValue ?? 8
         guard pixels <= pixelBudget, pixels * (depth > 8 ? 8 : 4) * 5 <= memoryBudget else {
             throw Failure("The image is too large to optimize, so the original is used.")
         }
         let type = (CGImageSourceGetType(imageSource) as String?).flatMap { UTType($0) }
+        // RGB, gray or another model: the pixels for WebP and for a re-encoded JPEG are written as RGB.
+        let colorModel = properties?[kCGImagePropertyColorModel] as? String
+        if case .webP = target, let colorModel,
+           ![kCGImagePropertyColorModelRGB as String, kCGImagePropertyColorModelGray as String].contains(colorModel) {
+            // A gray image converts to the same grays; CMYK or Lab colors would change.
+            throw Failure("WebP holds only RGB color, so this \(colorModel) image is left as it is.")
+        }
         let id = UUID().uuidString
         let scratch = outputDirectory.appending(path: id + ".work", directoryHint: .isDirectory)
         let files = FileManager.default
@@ -318,7 +326,9 @@ nonisolated struct ImageOptimizer: Sendable {
             let kind = Self.jpegIsProgressive(source) ? "-progressive" : "-revert"
             try await run("jpegtran", [kind, "-copy", "all", "-optimize", "-outfile", repacked.path, source.path], log: log)
             made = repacked
-            guard case .smaller(let quality) = target,
+            // Only an RGB JPEG is re-encoded: cjpeg is given RGB pixels, so a CMYK or gray one would lose its color
+            // space and profile. Its repack keeps both.
+            guard case .smaller(let quality) = target, colorModel == kCGImagePropertyColorModelRGB as String,
                   let originalBytes = Self.byteCount(source), let repackedBytes = Self.byteCount(repacked) else { break }
             let reencoded = scratch.appending(path: "reencoded.jpg")
             do {

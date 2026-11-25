@@ -2216,6 +2216,40 @@ private func isLossyWebP(_ url: URL) throws -> Bool {
         }
     }
 
+    /// Sol, round 1: cjpeg is given RGB pixels, so a CMYK or gray JPEG would lose its color space and profile in a
+    /// re-encode. It keeps the repack. WebP holds only RGB: a gray image converts, a CMYK one is left as it is.
+    @Test func cmykAndGrayJPEGsAreNotReencoded() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let picture = Sample.screenshot(width: 640, height: 400, seed: 54)
+        for (name, space) in [("CMYK", CGColorSpace.genericCMYK), ("Gray", CGColorSpace.genericGrayGamma2_2)] {
+            let colorSpace = try #require(CGColorSpace(name: space))
+            let context = try #require(CGContext(data: nil, width: picture.width, height: picture.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                                 space: colorSpace, bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            context.draw(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
+            let source = try bench.file("\(name).jpg", try #require(context.makeImage()), as: .jpeg, quality: 0.95)
+            let properties = CGImageSourceCopyPropertiesAtIndex(try #require(CGImageSourceCreateWithURL(source as CFURL, nil)), 0, nil) as? [CFString: Any]
+            try #require(properties?[kCGImagePropertyColorModel] as? String == name)
+
+            let result = try await bench.optimizer.optimize(source, to: .smaller(jpegQuality: 75))
+            #expect([.alreadyOptimized, .optimized].contains(result.outcome), "\(name): \(result.outcome)")
+            #expect(!result.isReencoded, "\(name)")
+            #expect(try profile(at: result.url) == profile(at: source), "\(name)")
+            let model = (CGImageSourceCopyPropertiesAtIndex(try #require(CGImageSourceCreateWithURL(result.url as CFURL, nil)), 0, nil)
+                as? [CFString: Any])?[kCGImagePropertyColorModel] as? String
+            #expect(model == name)
+
+            let webP = try await bench.optimizer.optimize(source, to: .webP(quality: nil, photoQuality: 75))
+            if name == "CMYK" {
+                #expect(webP.outcome == .failed("WebP holds only RGB color, so this CMYK image is left as it is."), "\(webP.outcome)")
+                #expect(webP.url == source)
+            } else {
+                #expect(webP.outcome == .converted, "\(webP.outcome)")
+                #expect(try isLossyWebP(webP.url))
+            }
+        }
+    }
+
     @Test func aPhotoConvertsToLossyWebPWhateverLosslessSays() async throws {
         let bench = try Bench()
         defer { bench.remove() }
