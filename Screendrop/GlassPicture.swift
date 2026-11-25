@@ -135,10 +135,14 @@ enum GlassPicture {
     }
 
     /// Whether the file decodes, from a 32-pixel thumbnail. Kept per path, file, size and date, so a good or bad file
-    /// is read once, and a file replaced or rewritten in place is read again.
+    /// is read once, and a file replaced or rewritten in place is read again. One Sukusho can't open isn't kept, so
+    /// access granted later (Privacy settings, a chmod) reads it again without a relaunch.
     nonisolated static func decodes(_ url: URL) -> Bool {
         guard let version = version(of: url) else { return false }
         if let known = decoded.withLock({ $0[version] }) { return known }
+        let file = open(url.path, O_RDONLY)
+        guard file >= 0 else { return false }
+        close(file)
         let ok = CGImageSourceCreateWithURL(url as CFURL, nil).flatMap {
             CGImageSourceCreateThumbnailAtIndex($0, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 32,

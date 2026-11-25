@@ -219,6 +219,26 @@ struct GlassThemeTests {
         #expect(GlassPicture.problem(with: link, anywhere: true, roots: roots, asked: afterPick) == nil)
     }
 
+    /// Sol's follow-up 2: a picture Sukusho couldn't open isn't kept as unreadable, so once access is granted while
+    /// it runs (here a chmod, as Privacy settings would), the same file at the same version shows.
+    @Test func aPictureSukushoCouldntOpenShowsOnceItCan() async throws {
+        let folder = try temporaryFolder()
+        let url = try picture(white: 0.7, in: folder)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path) }
+        let asked = [GlassPicture.folder(of: url)], own = GlassPicture.ownPicture(dark: false)
+        let version = GlassPicture.version(of: url)
+        #expect(!GlassPicture.decodes(url))
+        #expect(GlassPicture.problem(with: url, anywhere: true, roots: [], asked: asked) == .notAllowed)
+        #expect(await GlassPicture.resolve(picked: url.path, desktop: url, dark: false, anywhere: true, roots: [], asked: asked).url == own)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+        #expect(GlassPicture.version(of: url) == version)
+        #expect(GlassPicture.decodes(url))
+        #expect(GlassPicture.problem(with: url, anywhere: true, roots: [], asked: asked) == nil)
+        #expect(await GlassPicture.resolve(picked: "", desktop: url, dark: false, anywhere: true, roots: [], asked: asked).url == url)
+    }
+
     /// A picture replaced at the same path has a new version, which the backdrop draws by, so an open window shows
     /// the new one (Astra 2-M3).
     @Test func aPictureReplacedAtTheSamePathHasANewVersion() async throws {
