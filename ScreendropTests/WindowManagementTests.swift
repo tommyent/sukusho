@@ -136,8 +136,9 @@ struct WindowManagementTests {
     }
 
     /// sd-kutk: on the owner's 1710 x 1073 pt screen, a half or quarter is 855 pt wide and a quarter 536 pt tall, under
-    /// the Library's 860 x 592 pt minimum with its inspector shown. Set as is, the window grew by the shortfall on
-    /// every layout pass until AppKit crashed. Every action must land within the window's limits, top-left kept.
+    /// the 860 x 592 pt minimum the Library had with its inspector shown when it crashed. Set as is, the window grew by
+    /// the shortfall on every layout pass until AppKit crashed. Every action must land within the window's limits,
+    /// top-left kept.
     @Test func everyActionStaysWithinTheWindowsSizeLimits() throws {
         let air = DisplayScreen.fromAppKit(frame: (0, 0, 1710, 1107), visibleFrame: (0, 0, 1710, 1073), primaryHeight: 1107)
         let external = DisplayScreen.fromAppKit(frame: (1710, 0, 2560, 1440), visibleFrame: (1710, 0, 2560, 1415),

@@ -94,9 +94,11 @@ struct CaptureLibraryView: View {
         )
         .background { refreshShortcut }
         .commandPaletteContext { .library(paletteHooks) }
-        // 860 pt holds the sidebar, the grid and the inspector; below 900 the inspector folds
-        // away on its own, and without it the window goes down to 620 (Fable #7).
-        .frame(minWidth: inspectorVisible ? 860 : 620, minHeight: 540)
+        // 840 pt holds the sidebar, the grid and the inspector; below 900 the inspector folds
+        // away on its own, and without it the window goes down to 620 (Fable #7). 840 x 480,
+        // plus the 52 pt title bar, lets a half or quarter of a 1710 x 1073 pt screen (855 x 536)
+        // fit exactly; a window manager handed anything smaller is clamped (sd-kutk).
+        .frame(minWidth: inspectorVisible ? 840 : 620, minHeight: 480)
         .inspectorAutoFold(
             isPresented: $inspectorVisible,
             below: 900,
