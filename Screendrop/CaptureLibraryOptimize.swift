@@ -4,8 +4,9 @@
 //
 //  Optimize, Convert to WebP… and Convert to JPEG… for captures. Optimize
 //  replaces a capture's stored file with a smaller one holding the same
-//  pixels; converting makes a new file to copy or save and leaves the capture
-//  as it is.
+//  pixels, or for a JPEG a re-encoded one once the original is kept for
+//  Revert to Original…; converting makes a new file to copy or save and
+//  leaves the capture as it is.
 //
 
 import AppKit
@@ -20,19 +21,44 @@ enum CaptureOptimizer {
         case failed(String)
     }
 
-    /// Replaces a capture's stored image with a smaller file that decodes to the same pixels. The capture is
-    /// left alone when its editor is open, or when it changed while the encoder ran. `whileEditing` is for an
-    /// editor that has sat idle: a save that lands meanwhile changes the file's contents, which is what is checked.
-    static func optimizeInPlace(_ url: URL, effort: ImageOptimizationEffort, whileEditing: Bool = false) async -> Outcome {
+    /// Replaces a capture's stored image with a smaller file that decodes to the same pixels, or with Optimize's
+    /// `target` (`OptimizePreferences.optimize`) a re-encoded JPEG, once the capture as captured is kept for Revert
+    /// to Original…. The capture is left alone when its editor is open, or when it changed while the encoder ran.
+    /// `whileEditing` is for an editor that has sat idle: a save that lands meanwhile changes the file's contents,
+    /// which is what is checked. New captures and edits stay `.lossless`: their passes promise the same pixels.
+    ///
+    /// On a JPEG, Optimize's note says the quality it last tried: the same quality again does nothing. At another
+    /// quality, a capture that holds the re-encode Sukusho made from its kept original starts again from that original,
+    /// never from the re-encode. Anything else starts from the image it shows.
+    static func optimizeInPlace(_ url: URL, effort: ImageOptimizationEffort, target: ImageOptimizationTarget = .lossless,
+                                whileEditing: Bool = false) async -> Outcome {
         guard whileEditing || !CaptureLibraryOpenEditors.isEditing(url) else {
             return .failed("Close the capture's editor before optimizing it.")
         }
-        guard !OptimizedMark.isCurrent(url) else { return .alreadyOptimized }
-        guard let result = try? await ImageOptimizer.shared.optimize(url, effort: effort) else { return .failed("Optimizing was stopped.") }
-        return finishInPlace(result, at: url, effort: effort, whileEditing: whileEditing)
+        guard case .smaller(let quality) = target, ImageOptimizer.format(of: url)?.conforms(to: .jpeg) == true else {
+            guard !OptimizedMark.isCurrent(url) else { return .alreadyOptimized }
+            guard let result = try? await ImageOptimizer.shared.optimize(url, to: target, effort: effort) else { return .failed("Optimizing was stopped.") }
+            return finishInPlace(result, at: url, effort: effort, whileEditing: whileEditing)
+        }
+        // A lossless pass's note says nothing about re-encoding, so it doesn't stop Optimize.
+        let last = OptimizedMark.reencode(of: url)
+        guard last?.quality != quality else { return .alreadyOptimized }
+        // Only when the note says the file shown is a re-encode of exactly what the original slot holds now. An edited
+        // capture's render, a crop whose annotations were cleared, or a file put there since, came from something else.
+        let kept = ScreenshotHistoryStore.originalImageURL(for: url)
+        let fromOriginal = last?.source != nil && last?.source == FileIdentity(kept)?.digest
+        let shown = fromOriginal ? FileIdentity(url) : nil
+        guard let result = try? await ImageOptimizer.shared.optimize(fromOriginal ? kept : url, to: target, effort: effort) else {
+            return .failed("Optimizing was stopped.")
+        }
+        return finishInPlace(result, at: url, effort: effort, whileEditing: whileEditing, reencode: (quality, last?.source), over: shown)
     }
 
-    static func finishInPlace(_ result: ImageOptimizationResult, at url: URL, effort: ImageOptimizationEffort, whileEditing: Bool) -> Outcome {
+    /// `reencode` is Optimize's JPEG quality and, when the capture already holds a re-encode, what that was made from,
+    /// for its note. `shown` is the capture's contents when `result` was made from its kept original instead: it must
+    /// still hold them, and only a re-encode of the original replaces it (a repack of the original would undo the saving).
+    static func finishInPlace(_ result: ImageOptimizationResult, at url: URL, effort: ImageOptimizationEffort, whileEditing: Bool,
+                              reencode: (quality: Int, source: String?)? = nil, over shown: FileIdentity? = nil) -> Outcome {
         defer { result.discard() }
         // Trash claims the path on this same actor before its detached move and keeps it through rollback.
         // There is no suspension between this check and installing or marking the result.
@@ -42,24 +68,38 @@ enum CaptureOptimizer {
         // Either outcome below replaces or marks the capture only while it still holds the contents the
         // encoder read, by their hash: a save can keep a file's size and date.
         func unchanged() -> Bool {
-            guard let source = result.source, source == FileIdentity(url) else { return false }
+            guard let expected = shown ?? result.source, expected == FileIdentity(url) else { return false }
             return whileEditing || !CaptureLibraryOpenEditors.isEditing(url)
         }
+        // The source of the re-encode the capture will hold: this result's when it is installed, else the earlier one's.
+        func note(installing: Bool) -> OptimizedMark.Reencode? {
+            reencode.map { .init(quality: $0.quality, source: installing && result.isReencoded ? result.source?.digest : $0.source) }
+        }
         switch result.outcome {
+        case .optimized where shown != nil && !result.isReencoded:
+            guard unchanged() else { return .failed("The capture changed while it was being optimized.") }
+            OptimizedMark.set(result.originalByteCount, on: url, effort: effort, reencode: note(installing: false))
+            return .alreadyOptimized
         case .optimized:
             guard unchanged() else { return .failed("The capture changed while it was being optimized.") }
             do {
+                // A re-encode changes the pixels, so the capture as captured is kept first, where Revert to
+                // Original… finds it. A kept original is never replaced: an edited capture already has one.
+                if result.isReencoded,
+                   try ScreenshotHistoryStore.shared.originalImage(for: url).standardizedFileURL == url.standardizedFileURL {
+                    return .failed("Only a capture in the Library keeps its original, so this one is left as it is.")
+                }
                 try ScreenshotEditFileTransaction.apply(replacements: [(result.url, url)])
             } catch {
                 return .failed(error.localizedDescription)
             }
-            OptimizedMark.set(result.originalByteCount, on: url, effort: effort)
+            OptimizedMark.set(result.originalByteCount, on: url, effort: effort, reencode: note(installing: true))
             return .optimized(result)
         case .alreadyOptimized:
             // Nothing smaller came out: remembered, so the next pass doesn't run the encoder again. Not for a
             // file saved meanwhile, which the encoder never saw.
             guard unchanged() else { return .failed("The capture changed while it was being optimized.") }
-            OptimizedMark.set(result.originalByteCount, on: url, effort: effort)
+            OptimizedMark.set(result.originalByteCount, on: url, effort: effort, reencode: note(installing: false))
             return .alreadyOptimized
         case .converted, .timedOut:
             return .alreadyOptimized
@@ -68,10 +108,15 @@ enum CaptureOptimizer {
         }
     }
 
+    /// PNG or JPEG by the file's contents, as the optimizer reads it, not by its extension: a `.jpe` is a JPEG.
+    private static func isPNGOrJPEG(_ url: URL) -> Bool {
+        ImageOptimizer.format(of: url).map { $0.conforms(to: .png) || $0.conforms(to: .jpeg) } ?? false
+    }
+
     /// Settings › Optimize › Optimize before sharing to Cloud: the smaller file to upload, or nil to upload
     /// the capture as it is (switched off, not a PNG or JPEG, already optimized, or nothing smaller came out).
     static func forCloud(_ url: URL) async -> ImageOptimizationResult? {
-        guard OptimizePreferences.beforeCloud, ["png", "jpg", "jpeg"].contains(url.pathExtension.lowercased()),
+        guard OptimizePreferences.beforeCloud, isPNGOrJPEG(url),
               !OptimizedMark.isCurrent(url),
               let result = try? await ImageOptimizer.shared.optimize(url, effort: OptimizePreferences.quietEffort) else { return nil }
         guard result.outcome == .optimized else {
@@ -94,7 +139,7 @@ enum CaptureOptimizer {
         afterEditing[key]?.cancel()
         afterEditing[key] = nil
         guard OptimizePreferences.newCaptures, ScreenshotHistoryStore.shared.isHistoryURL(key),
-              ["png", "jpg", "jpeg"].contains(key.pathExtension.lowercased()) else { return }
+              isPNGOrJPEG(key) else { return }
         afterEditing[key] = Task(priority: .utility) {
             try? await Task.sleep(for: closed ? .seconds(2) : editingIdle)
             guard !Task.isCancelled else { return }
@@ -128,7 +173,7 @@ enum CaptureOptimizer {
         let pass = newCaptures.request(url.standardizedFileURL)
         let effort = OptimizePreferences.quietEffort
         return { copied in
-            guard ["png", "jpg", "jpeg"].contains(url.pathExtension.lowercased()) else { return nil }
+            guard isPNGOrJPEG(url) else { return nil }
             var installed: CopyCandidate?
             if let (outcome, used) = await pass?(), case .optimized(let result) = outcome {
                 installed = (url, ImageOptimizationResult.saving(from: result.originalByteCount, to: result.resultByteCount),
@@ -249,7 +294,8 @@ extension CaptureLibraryModel {
         run(items.count == 1 ? "Optimizing…" : "Optimizing \(items.count) captures…") {
             var before: Int64 = 0, after: Int64 = 0, optimized = 0, failures: [String] = []
             for item in items {
-                switch await CaptureOptimizer.optimizeInPlace(item.fileURL, effort: OptimizePreferences.effort) {
+                switch await CaptureOptimizer.optimizeInPlace(item.fileURL, effort: OptimizePreferences.effort,
+                                                              target: OptimizePreferences.optimize) {
                 case .optimized(let result):
                     optimized += 1
                     before += result.originalByteCount
@@ -292,7 +338,7 @@ struct ImageConversionSheet: View {
 
     private var isWebP: Bool { conversion.format == .webP }
     private var target: ImageOptimizationTarget {
-        isWebP ? .webP(quality: webPLossless ? nil : Int(webPQuality)) : .jpeg(quality: Int(jpegQuality))
+        isWebP ? OptimizePreferences.webP(lossless: webPLossless, quality: Int(webPQuality)) : .jpeg(quality: Int(jpegQuality))
     }
 
     var body: some View {
@@ -308,13 +354,14 @@ struct ImageConversionSheet: View {
                         Text("Smaller").tag(false)
                     }
                     .pickerStyle(.segmented)
-                    if !webPLossless { OptimizeQualitySlider(title: "WebP quality", quality: $webPQuality) }
+                    // Shown with Lossless too: a photo converts at it.
+                    OptimizeQualitySlider(title: "WebP quality", quality: $webPQuality)
                 } else {
                     OptimizeQualitySlider(title: "JPEG quality", quality: $jpegQuality)
                 }
             }
             .formStyle(.columns)
-            Text(isWebP ? (webPLossless ? "Keeps every pixel and transparency." : "Smaller, with some detail lost.")
+            Text(isWebP ? (webPLossless ? "Keeps a PNG's pixels and transparency, in 8-bit color. A photo converts at WebP quality." : "Smaller, with some detail lost.")
                         : "Smaller, with some detail lost. Transparent areas become white.")
                 .font(.caption)
                 .foregroundStyle(.secondary)

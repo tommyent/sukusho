@@ -63,6 +63,14 @@ final class ScreenshotHistoryStore {
         taggedImageURL(for: displayURL, tag: "original")
     }
 
+    /// Whether an original is kept that isn't the display image's size: so for a photo Optimize re-encoded,
+    /// which has no edits, and not for a capture already reverted to it.
+    nonisolated static func keepsDifferentOriginal(for displayURL: URL) -> Bool {
+        func size(_ url: URL) -> Int64? { (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value }
+        guard let original = size(originalImageURL(for: displayURL)) else { return false }
+        return original != size(displayURL)
+    }
+
     /// The files an edited screenshot keeps beside its display image. They
     /// go wherever the capture goes.
     nonisolated static func companionURLs(for displayURL: URL) -> [URL] {

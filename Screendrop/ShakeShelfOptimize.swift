@@ -33,7 +33,7 @@ extension ShelfOptimization.Format {
     /// What Settings › Optimize makes of each format.
     var target: ImageOptimizationTarget {
         switch self {
-        case .same: .lossless
+        case .same: OptimizePreferences.optimize
         case .webP: OptimizePreferences.webP
         case .jpeg: OptimizePreferences.jpeg
         }
@@ -260,6 +260,7 @@ private struct ShelfRow: View {
                 // Anything that isn't a picture goes on as it is, which is no failure. A file macOS won't let
                 // Sukusho open, such as one in a folder the person said no for, says so.
                 note(reason == ImageOptimizer.unreadableReason ? "Couldn’t read the file"
+                    : reason == ImageOptimizer.animatedReason ? "Animated, not converted"
                     : reason.contains("isn't an image") ? "Not an image" : "Couldn’t optimize").help(reason)
             }
         }

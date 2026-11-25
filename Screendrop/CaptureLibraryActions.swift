@@ -200,7 +200,8 @@ extension CaptureLibraryModel {
                 }
             }
         }
-        if count == 1, let item = selectedItems.first, item.hasEdits || item.hasDraft,
+        if count == 1, let item = selectedItems.first,
+           item.hasEdits || item.hasDraft || ScreenshotHistoryStore.keepsDifferentOriginal(for: item.fileURL),
            let rename = items.firstIndex(where: { $0.title == CaptureLibraryAction.rename.rawValue }) {
             items.insert(LibraryMenuItem(title: "Revert to Original…", isEnabled: !isBusy) { self.requestRevert(item) }, at: rename + 1)
         }

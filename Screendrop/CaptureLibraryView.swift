@@ -208,7 +208,8 @@ struct CaptureLibraryView: View {
             Button("Revert", role: .destructive) { model.revertPendingItem() }
             Button("Cancel", role: .cancel) { model.pendingRevert = nil }
         } message: {
-            Text("Its edits will be removed.")
+            // Also for a photo Optimize re-encoded, which has no edits.
+            Text("It goes back to the file as it was captured, and its edits are removed.")
         }
         .alert("Delete from cloud?", isPresented: Binding(
             get: { model.pendingCloudDelete != nil }, set: { if !$0 { model.pendingCloudDelete = nil } }

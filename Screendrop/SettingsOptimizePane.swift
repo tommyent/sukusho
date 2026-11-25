@@ -16,7 +16,8 @@ nonisolated enum OptimizePreferences {
     static let webPLosslessKey = "optimizeWebPLossless"
     static let webPQualityKey = "optimizeWebPQuality"
     static let jpegQualityKey = "optimizeJPEGQuality"
-    static let defaultQuality = 80.0
+    /// Near Clop's sizes for a stock photo (8000 × 3000, quality 95), at its quality or better (2026-11-25).
+    static let defaultQuality = 75.0
 
     static var whenCopying: Bool { isOn(whenCopyingKey) }
     static var newCaptures: Bool { isOn(newCapturesKey) }
@@ -29,8 +30,15 @@ nonisolated enum OptimizePreferences {
     /// Work nobody asked for by name (a copy, a new capture, an upload) never takes Smallest's time.
     static var quietEffort: ImageOptimizationEffort { effort == .smallest ? .balanced : effort }
 
-    static var webP: ImageOptimizationTarget { .webP(quality: isOn(webPLosslessKey) ? nil : quality(webPQualityKey)) }
+    static var webP: ImageOptimizationTarget { webP(lossless: isOn(webPLosslessKey), quality: quality(webPQualityKey)) }
     static var jpeg: ImageOptimizationTarget { .jpeg(quality: quality(jpegQualityKey)) }
+    /// Optimize, asked for by name: a JPEG may be re-encoded at the JPEG quality.
+    static var optimize: ImageOptimizationTarget { .smaller(jpegQuality: quality(jpegQualityKey)) }
+
+    /// Lossless is for a lossless source, such as a screenshot; a photo always gets `quality`.
+    static func webP(lossless: Bool, quality: Int) -> ImageOptimizationTarget {
+        .webP(quality: lossless ? nil : quality, photoQuality: quality)
+    }
 
     /// The switches are on until turned off.
     private static func isOn(_ key: String) -> Bool {
@@ -61,6 +69,9 @@ struct OptimizeSettingsPane: View {
     @AppStorage(OptimizePreferences.webPQualityKey) private var webPQuality = OptimizePreferences.defaultQuality
     @AppStorage(OptimizePreferences.jpegQualityKey) private var jpegQuality = OptimizePreferences.defaultQuality
     @Environment(\.overGlassPicture) private var overGlassPicture
+
+    // WebP holds 8 bits a channel, so a 16-bit PNG can't stay exact.
+    private static let webPDetail = "Lossless keeps a screenshot's pixels, in 8-bit color. Photos always convert at WebP quality."
 
     var body: some View {
         Form {
@@ -120,13 +131,13 @@ struct OptimizeSettingsPane: View {
                     } label: {
                         SettingsControlLabel(
                             "WebP",
-                            detail: "Lossless keeps every pixel. Smaller trades detail for size."
+                            detail: Self.webPDetail
                         )
                     }
                 } else {
                     SettingsControlLabel(
                         "WebP",
-                        detail: "Lossless keeps every pixel. Smaller trades detail for size."
+                        detail: Self.webPDetail
                     ).control { label in
                         Picker(selection: $webPLossless) {
                             Text("Lossless").tag(true)
@@ -138,13 +149,12 @@ struct OptimizeSettingsPane: View {
                     }
                 }
 
-                if !webPLossless {
-                    OptimizeQualitySlider(title: "WebP quality", quality: $webPQuality)
-                }
+                // Shown with Lossless too: photos convert at it.
+                OptimizeQualitySlider(title: "WebP quality", quality: $webPQuality)
 
                 OptimizeQualitySlider(title: "JPEG quality", quality: $jpegQuality)
 
-                Text("JPEG quality is for Convert to JPEG. A JPEG you optimize is repacked without re-encoding, so it loses nothing.")
+                Text("JPEG quality is for Convert to JPEG, and for Optimize, which re-encodes a JPEG when that saves at least 10%. In the Library, Revert to Original… brings the original back.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

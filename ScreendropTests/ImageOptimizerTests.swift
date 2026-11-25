@@ -364,7 +364,7 @@ private func isRunning(_ text: String) -> Bool {
                 case .lossless:
                     #expect([.optimized, .alreadyOptimized].contains(result.outcome), "\(name): \(result.outcome)")
                     #expect(try pixels(at: result.url) == pixels(at: source), "\(name)")
-                case .webP(quality: nil):
+                case .webP(quality: nil, _):
                     #expect(result.outcome == .converted, "\(name): \(result.outcome)")
                     #expect(try pixels(at: result.url) == pixels(at: source), "\(name)")
                 default:
@@ -2002,5 +2002,348 @@ private func isRunning(_ text: String) -> Bool {
             #expect(smallest.resultByteCount <= png.resultByteCount, "\(name)")
             #expect(webP.resultByteCount < png.originalByteCount, "\(name)")
         }
+    }
+}
+
+// MARK: - Photos as cameras and stock sites deliver them
+
+/// The pixels of a made-up landscape photo, 2400 × 1600 upright, as a PPM: sky, a sun, hills, film grain, and
+/// leafy texture below the horizon. They are stored turned a quarter for EXIF orientation 6, as a camera held
+/// upright stores them. Drawn once per test run; the same every time.
+private let photoPPM: Data = {
+    let width = 2400, height = 1600
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColor { CGColor(colorSpace: space, components: [r, g, b, a])! }
+    let sky = CGGradient(colorsSpace: space, colors: [color(0.33, 0.55, 0.85), color(0.85, 0.88, 0.92)] as CFArray, locations: [0, 1])!
+    context.drawLinearGradient(sky, start: CGPoint(x: 0, y: CGFloat(height)), end: CGPoint(x: 0, y: CGFloat(height) * 0.4),
+                               options: [.drawsAfterEndLocation])
+    let sun = CGGradient(colorsSpace: space, colors: [color(1, 0.95, 0.8), color(0.85, 0.88, 0.92, 0)] as CFArray, locations: [0, 1])!
+    context.drawRadialGradient(sun, startCenter: CGPoint(x: 1700, y: 1250), startRadius: 0, endCenter: CGPoint(x: 1700, y: 1250),
+                               endRadius: 420, options: [])
+    var state: UInt64 = 0x9E3779B97F4A7C15
+    func next() -> Double {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return Double(state >> 11) / Double(1 << 53)
+    }
+    // Hills, back to front, each darker.
+    for layer in 0..<4 {
+        let base = CGFloat(height) * (0.62 - CGFloat(layer) * 0.12)
+        let path = CGMutablePath()
+        path.move(to: .zero)
+        path.addLine(to: CGPoint(x: 0, y: base))
+        var x: CGFloat = 0
+        while x < CGFloat(width) {
+            let step = CGFloat(120 + next() * 260)
+            path.addQuadCurve(to: CGPoint(x: x + step, y: base + CGFloat(next() * 160 - 60)),
+                              control: CGPoint(x: x + step / 2, y: base + CGFloat(next() * 260 - 60)))
+            x += step
+        }
+        path.addLine(to: CGPoint(x: CGFloat(width), y: 0))
+        path.closeSubpath()
+        let shade = CGFloat(layer) / 4
+        let fill = CGGradient(colorsSpace: space, colors: [color(0.35 - shade * 0.2, 0.5 - shade * 0.15, 0.3 - shade * 0.15),
+                                                            color(0.2 - shade * 0.1, 0.32 - shade * 0.1, 0.15)] as CFArray, locations: [0, 1])!
+        context.saveGState()
+        context.addPath(path)
+        context.clip()
+        context.drawLinearGradient(fill, start: CGPoint(x: 0, y: base + 100), end: .zero, options: [])
+        context.restoreGState()
+    }
+    // Grain everywhere, and 4-pixel texture in the lower 60% (memory rows run top down).
+    let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+    let row = context.bytesPerRow, across = width / 4 + 2
+    let coarse = (0..<across * (height / 4 + 2)).map { _ in next() - 0.5 }
+    for y in 0..<height {
+        let texture = Double(y) / Double(height) > 0.4 ? 30.0 : 4.0
+        for x in 0..<width {
+            let c = coarse[(y / 4) * across + x / 4] * texture, grain = (next() - 0.5) * 5
+            for channel in 0..<3 {
+                let at = y * row + x * 4 + channel
+                pixels[at] = UInt8(max(0, min(255, Double(pixels[at]) + c * (channel == 1 ? 1.1 : 0.9) + grain)))
+            }
+        }
+    }
+    // Orientation 6: stored row r, column c is upright row c, column (width - 1 - r).
+    var data = Data("P6\n\(height) \(width)\n255\n".utf8)
+    data.reserveCapacity(data.count + width * height * 3)
+    for r in 0..<width {
+        for c in 0..<height {
+            let at = c * row + (width - 1 - r) * 4
+            data.append(contentsOf: [pixels[at], pixels[at + 1], pixels[at + 2]])
+        }
+    }
+    return data
+}()
+
+/// "Photo.jpg": the photo as a stock site delivers it, quality 93, full-resolution color (4:4:4), Huffman tables
+/// already optimized, a Display P3 profile and EXIF orientation 6. Repacking it saves nothing, which is the case
+/// the tests before 2026-11-25 never had: ImageIO's own JPEGs always repack smaller.
+private func packedPhoto(in bench: Bench, quality: Int = 93, sampling: String = "1x1") throws -> URL {
+    let pixels = bench.folder.appending(path: "photo-\(quality).ppm"), icc = bench.folder.appending(path: "p3.icc")
+    let plain = bench.folder.appending(path: "photo-\(quality)-plain.jpg"), photo = bench.folder.appending(path: "photo-\(quality)/Photo.jpg")
+    try photoPPM.write(to: pixels)
+    try #require(CGColorSpace(name: CGColorSpace.displayP3)?.copyICCData() as Data?).write(to: icc)
+    let cjpeg = Process()
+    cjpeg.executableURL = Bench.tools.appending(path: "cjpeg")
+    cjpeg.arguments = ["-revert", "-quality", String(quality), "-sample", sampling, "-optimize", "-icc", icc.path, "-outfile", plain.path, pixels.path]
+    try cjpeg.run()
+    cjpeg.waitUntilExit()
+    try #require(cjpeg.terminationStatus == 0)
+    // The orientation goes in with ImageIO's metadata-only copy, which keeps the packed image data as it is.
+    try FileManager.default.createDirectory(at: photo.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let source = try #require(CGImageSourceCreateWithURL(plain as CFURL, nil))
+    let destination = try #require(CGImageDestinationCreateWithURL(photo as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+    try #require(CGImageDestinationCopyImageSource(destination, source, [kCGImageDestinationOrientation: 6] as CFDictionary, nil))
+    return photo
+}
+
+private func orientation(at url: URL) throws -> Int {
+    let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+    return (properties?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+}
+
+/// The mean blue of the top and bottom fifths of a file decoded as stored: the photo's sky and hills only when
+/// it is upright.
+private func skyAndGround(at url: URL) throws -> (sky: Double, ground: Double) {
+    let image = try image(at: url)
+    let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    let bytes = context.data!.assumingMemoryBound(to: UInt8.self)
+    func blue(_ rows: Range<Int>) -> Double {
+        var sum = 0
+        for y in rows { for x in 0..<image.width { sum += Int(bytes[y * context.bytesPerRow + x * 4 + 2]) } }
+        return Double(sum) / Double(rows.count * image.width)
+    }
+    let fifth = image.height / 5
+    return (blue(0..<fifth), blue((image.height - fifth)..<image.height))
+}
+
+/// Whether a WebP file's image is VP8, the lossy kind, and not VP8L.
+private func isLossyWebP(_ url: URL) throws -> Bool {
+    let data = try Data(contentsOf: url)
+    var offset = 12
+    while offset + 8 <= data.count {
+        let chunk = String(decoding: data[offset..<offset + 4], as: UTF8.self)
+        if chunk == "VP8 " { return true }
+        if chunk == "VP8L" { return false }
+        let length = Int(data[offset + 4]) | Int(data[offset + 5]) << 8 | Int(data[offset + 6]) << 16 | Int(data[offset + 7]) << 24
+        offset += 8 + length + (length & 1)
+    }
+    return false
+}
+
+@Suite struct ImageOptimizerPhotoTests {
+    @Test func optimizeReencodesAPackedPhotoToHalfOrLessUprightWithItsProfile() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let photo = try packedPhoto(in: bench)
+        let before = try Data(contentsOf: photo)
+        #expect(try orientation(at: photo) == 6)
+
+        // Copies, Cloud and new captures keep every pixel: for this photo there is nothing to gain.
+        let repacked = try await bench.optimizer.optimize(photo)
+        #expect(repacked.outcome == .alreadyOptimized, "the fixture is no longer packed like a real photo")
+
+        let result = try await bench.optimizer.optimize(photo, to: .smaller(jpegQuality: 75))
+        #expect(result.outcome == .optimized)
+        #expect(result.isReencoded)
+        #expect(result.url.lastPathComponent == "Photo.jpg")
+        #expect(Double(result.resultByteCount) <= 0.6 * Double(result.originalByteCount), "\(result.sizeSummary)")
+        #expect(try profile(at: result.url) == profile(at: photo))
+        // Re-encoded from upright pixels: no orientation left to apply, and the sky on top as stored.
+        #expect(try orientation(at: result.url) == 1)
+        let made = try image(at: result.url)
+        #expect(made.width == 2400 && made.height == 1600)
+        let upright = try skyAndGround(at: result.url)
+        #expect(upright.sky > upright.ground + 60, "\(upright)")
+        #expect(try Data(contentsOf: photo) == before)
+        print("PHOTO optimize: \(result.sizeSummary)")
+    }
+
+    @Test func optimizeKeepsTheFileWhenAReencodeSavesUnderTheFloor() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let first = try await bench.optimizer.optimize(try packedPhoto(in: bench), to: .smaller(jpegQuality: 75))
+        try #require(first.isReencoded)
+
+        // Optimize again: a re-encode at the same quality comes out a little smaller, under the floor.
+        let direct = try await bench.optimizer.optimize(first.url, to: .jpeg(quality: 75))
+        #expect(direct.resultByteCount < first.resultByteCount, "the floor isn't what keeps the file here")
+        #expect(Double(direct.resultByteCount) > (1 - ImageOptimizationTarget.reencodeFloor) * Double(first.resultByteCount))
+        let again = try await bench.optimizer.optimize(first.url, to: .smaller(jpegQuality: 75))
+        // Nothing smaller, or at most a lossless repack; a failure, which hands back the file itself, doesn't count.
+        #expect([.alreadyOptimized, .optimized].contains(again.outcome), "\(again.outcome)")
+        #expect(!again.isReencoded)
+        #expect(try pixels(at: again.url) == pixels(at: first.url))
+
+        // A photo already below the quality: its re-encode is larger, so it is left alone too.
+        let rough = try packedPhoto(in: bench, quality: 50, sampling: "2x2")
+        let kept = try await bench.optimizer.optimize(rough, to: .smaller(jpegQuality: 75))
+        #expect([.alreadyOptimized, .optimized].contains(kept.outcome), "\(kept.outcome)")
+        #expect(!kept.isReencoded)
+        #expect(try pixels(at: kept.url) == pixels(at: rough))
+    }
+
+    /// Sol, round 1: cjpeg that fails, or leaves a file that isn't the picture, costs only the re-encode. The repack
+    /// jpegtran made is still the result.
+    @Test func optimizeKeepsTheRepackWhenTheReencodeFails() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        // ImageIO's JPEGs always repack smaller.
+        let source = try bench.file("Photo.jpg", Sample.screenshot(width: 800, height: 520, seed: 52), as: .jpeg, quality: 0.95)
+        let failing = FileManager.default.temporaryDirectory.appending(path: "SukushoFailing-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: failing) }
+        try FileManager.default.createDirectory(at: failing, withIntermediateDirectories: true)
+        for name in try FileManager.default.contentsOfDirectory(atPath: Bench.tools.path) where name != "cjpeg" {
+            try FileManager.default.createSymbolicLink(at: failing.appending(path: name), withDestinationURL: Bench.tools.appending(path: name))
+        }
+        try Data("#!/bin/sh\necho 'cjpeg: stand-in failure' >&2\nexit 3\n".utf8).write(to: failing.appending(path: "cjpeg"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: failing.appending(path: "cjpeg").path)
+        // A tiny JPEG: smaller than any re-encode, and not the picture.
+        let dot = try bench.file("dot.jpg", Sample.screenshot(width: 8, height: 8, seed: 53), as: .jpeg, quality: 0.5)
+        let wrong = try standInTools(where: "cjpeg", leaves: dot)
+        defer { try? FileManager.default.removeItem(at: wrong) }
+        for tools in [failing, wrong] {
+            let result = try await ImageOptimizer(toolsDirectory: tools, outputDirectory: bench.output).optimize(source, to: .smaller(jpegQuality: 75))
+            #expect(result.outcome == .optimized, "\(tools.lastPathComponent): \(result.outcome)")
+            #expect(!result.isReencoded)
+            #expect(result.url != source && result.resultByteCount < result.originalByteCount)
+            #expect(try pixels(at: result.url) == pixels(at: source))
+        }
+    }
+
+    /// Sol, round 1: cjpeg is given RGB pixels, so a CMYK or gray JPEG would lose its color space and profile in a
+    /// re-encode. It keeps the repack. WebP holds only RGB: a gray image converts, a CMYK one is left as it is.
+    @Test func cmykAndGrayJPEGsAreNotReencoded() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let picture = Sample.screenshot(width: 640, height: 400, seed: 54)
+        for (name, space) in [("CMYK", CGColorSpace.genericCMYK), ("Gray", CGColorSpace.genericGrayGamma2_2)] {
+            let colorSpace = try #require(CGColorSpace(name: space))
+            let context = try #require(CGContext(data: nil, width: picture.width, height: picture.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                                 space: colorSpace, bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            context.draw(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
+            let source = try bench.file("\(name).jpg", try #require(context.makeImage()), as: .jpeg, quality: 0.95)
+            let properties = CGImageSourceCopyPropertiesAtIndex(try #require(CGImageSourceCreateWithURL(source as CFURL, nil)), 0, nil) as? [CFString: Any]
+            try #require(properties?[kCGImagePropertyColorModel] as? String == name)
+
+            let result = try await bench.optimizer.optimize(source, to: .smaller(jpegQuality: 75))
+            #expect([.alreadyOptimized, .optimized].contains(result.outcome), "\(name): \(result.outcome)")
+            #expect(!result.isReencoded, "\(name)")
+            #expect(try profile(at: result.url) == profile(at: source), "\(name)")
+            let model = (CGImageSourceCopyPropertiesAtIndex(try #require(CGImageSourceCreateWithURL(result.url as CFURL, nil)), 0, nil)
+                as? [CFString: Any])?[kCGImagePropertyColorModel] as? String
+            #expect(model == name)
+
+            let webP = try await bench.optimizer.optimize(source, to: .webP(quality: nil, photoQuality: 75))
+            if name == "CMYK" {
+                #expect(webP.outcome == .failed("WebP holds only RGB color, so this CMYK image is left as it is."), "\(webP.outcome)")
+                #expect(webP.url == source)
+            } else {
+                #expect(webP.outcome == .converted, "\(webP.outcome)")
+                #expect(try isLossyWebP(webP.url))
+            }
+        }
+    }
+
+    /// Sol, round 1: a conversion keeps one frame, so an animation isn't converted, and says why. Optimizing an APNG
+    /// keeps its frames (oxipng).
+    @Test func animationsAreNotConvertedToStills() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        func frames(_ shades: [UInt64], as type: UTType, to name: String) throws -> URL {
+            let url = bench.folder.appending(path: name)
+            let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, shades.count, nil))
+            let delay = type == .gif ? [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.5]]
+                : [kCGImagePropertyPNGDictionary: [kCGImagePropertyAPNGDelayTime: 0.5]]
+            for seed in shades { CGImageDestinationAddImage(destination, Sample.screenshot(width: 160, height: 100, seed: seed), delay as CFDictionary) }
+            try #require(CGImageDestinationFinalize(destination))
+            return url
+        }
+        let gif = try frames([60, 61], as: .gif, to: "Moving.gif")
+        let apng = try frames([62, 63], as: .png, to: "Moving.png")
+        // An animated lossy WebP, put together from two lossy frames with the bundled webpmux.
+        var parts: [URL] = []
+        for seed: UInt64 in [64, 65] {
+            let still = try await bench.optimizer.optimize(try bench.file("frame-\(seed).png", Sample.screenshot(width: 160, height: 100, seed: seed)),
+                                                           to: .webP(quality: 80))
+            parts.append(still.url)
+        }
+        let webP = bench.folder.appending(path: "Moving.webp")
+        let mux = Process()
+        mux.executableURL = Bench.tools.appending(path: "webpmux")
+        mux.arguments = ["-frame", parts[0].path, "+500", "-frame", parts[1].path, "+500", "-loop", "0", "-o", webP.path]
+        try mux.run()
+        mux.waitUntilExit()
+        try #require(mux.terminationStatus == 0)
+
+        for source in [gif, apng, webP] {
+            try #require(CGImageSourceGetCount(try #require(CGImageSourceCreateWithURL(source as CFURL, nil))) == 2)
+            for target in [ImageOptimizationTarget.webP(quality: nil, photoQuality: 75), .webP(quality: 80), .jpeg(quality: 75)] {
+                let result = try await bench.optimizer.optimize(source, to: target)
+                #expect(result.outcome == .failed(ImageOptimizer.animatedReason), "\(source.lastPathComponent) \(target): \(result.outcome)")
+                #expect(result.url == source)
+            }
+        }
+        let optimized = try await bench.optimizer.optimize(apng, to: .smaller(jpegQuality: 75))
+        #expect([.alreadyOptimized, .optimized].contains(optimized.outcome), "\(optimized.outcome)")
+        #expect(CGImageSourceGetCount(try #require(CGImageSourceCreateWithURL(optimized.url as CFURL, nil))) == 2)
+    }
+
+    @Test func aPhotoConvertsToLossyWebPWhateverLosslessSays() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        // What Settings › Optimize gives for WebP with Lossless on (OptimizePreferences.webP(lossless:quality:)).
+        let target = ImageOptimizationTarget.webP(quality: nil, photoQuality: 75)
+        let photo = try packedPhoto(in: bench)
+        let result = try await bench.optimizer.optimize(photo, to: target)
+        #expect(result.outcome == .converted)
+        #expect(try isLossyWebP(result.url))
+        #expect(Double(result.resultByteCount) <= 0.4 * Double(result.originalByteCount), "\(result.sizeSummary)")
+        #expect(try profile(at: result.url) == profile(at: photo))
+        let made = try image(at: result.url)
+        #expect(made.width == 2400 && made.height == 1600)
+        print("PHOTO webp: \(result.sizeSummary)")
+
+        // A lossy WebP is a photo too.
+        let screenshot = try bench.file("Window.png", Sample.screenshot(width: 900, height: 620, seed: 50))
+        let lossy = try await bench.optimizer.optimize(screenshot, to: .webP(quality: 80))
+        let again = try await bench.optimizer.optimize(lossy.url, to: target)
+        // A newly made file: a failure would hand back the lossy input, which is VP8 too.
+        #expect(again.outcome == .converted && again.url != lossy.url, "\(again.outcome)")
+        #expect(try isLossyWebP(again.url))
+
+        // A PNG screenshot keeps today's lossless WebP, every pixel.
+        let png = try await bench.optimizer.optimize(screenshot, to: target)
+        #expect(png.outcome == .converted)
+        #expect(try !isLossyWebP(png.url))
+        #expect(try pixels(at: png.url) == pixels(at: screenshot))
+    }
+
+    /// Sol, confirmation 2: the Library chose its JPEG path by extension, so a `.jpe` import, which macOS calls
+    /// public.jpeg, never got Optimize's re-encode. The format comes from the contents.
+    @Test func theFormatComesFromTheContentsNotTheExtension() throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let picture = Sample.screenshot(width: 64, height: 48, seed: 55)
+        let jpe = try bench.file("Photo.jpe", picture, as: .jpeg, quality: 0.9)
+        let misnamed = try bench.file("Shot.jpg", picture, as: .png)
+        #expect(ImageOptimizer.format(of: jpe)?.conforms(to: .jpeg) == true)
+        #expect(ImageOptimizer.format(of: misnamed)?.conforms(to: .png) == true)
+        #expect(ImageOptimizer.format(of: bench.folder.appending(path: "missing.jpg")) == nil)
+    }
+
+    @Test func optimizeKeepsAPNGsPixels() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let source = try bench.file("Window.png", Sample.screenshot(width: 900, height: 620, seed: 51, transparent: true))
+        let result = try await bench.optimizer.optimize(source, to: .smaller(jpegQuality: 75))
+        #expect(result.outcome == .optimized)
+        #expect(!result.isReencoded)
+        #expect(try pixels(at: result.url) == pixels(at: source))
     }
 }

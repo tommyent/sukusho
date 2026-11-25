@@ -19,14 +19,34 @@ nonisolated enum OptimizedMark {
         let modified: UInt64
         let digest: String
         let effort: ImageOptimizationEffort?
+        /// Left by Optimize on a JPEG, not by a lossless pass.
+        let reencode: Reencode?
+    }
+
+    /// What Optimize (`.smaller`) last did to a JPEG: the quality it tried, and, while the file is a re-encode Sukusho
+    /// put there (at that quality or an earlier one), the SHA-256 of the file that re-encode was made from. A lossless
+    /// pass leaves none, so Optimize still tries a re-encode after it.
+    nonisolated struct Reencode: Equatable, Sendable {
+        let quality: Int
+        /// Nil when the file isn't a re-encode.
+        let source: String?
     }
 
     /// Call once the optimized file is in place. `originalBytes` equal to the file's size records that the
-    /// optimizer found nothing smaller, so it isn't asked again.
-    static func set(_ originalBytes: Int64, on url: URL, effort: ImageOptimizationEffort) {
+    /// optimizer found nothing smaller, so it isn't asked again. `reencode` for Optimize's own passes on a JPEG.
+    static func set(_ originalBytes: Int64, on url: URL, effort: ImageOptimizationEffort, reencode: Reencode? = nil) {
         guard let state = state(of: url), let digest = digest(of: url) else { return }
-        let text = "\(originalBytes) \(state.size) \(state.modified) \(digest) \(effort.rawValue)"
+        let tried = reencode.map { " smaller:\($0.quality)" + ($0.source.map { ":from:\($0)" } ?? "") } ?? ""
+        let text = "\(originalBytes) \(state.size) \(state.modified) \(digest) \(effort.rawValue)" + tried
         _ = text.withCString { setxattr(url.path, name, $0, strlen($0), 0, 0) }
+    }
+
+    /// Optimize's last pass on a JPEG, while the file is exactly what it left; nil after a lossless pass or a change.
+    /// Reads the whole file.
+    static func reencode(of url: URL) -> Reencode? {
+        guard let note = note(of: url), let reencode = note.reencode, note.size == state(of: url)?.size,
+              note.digest == digest(of: url) else { return nil }
+        return reencode
     }
 
     /// Takes the note off: the file's contents are about to be, or have been, replaced.
@@ -75,11 +95,19 @@ nonisolated enum OptimizedMark {
         var buffer = [CChar](repeating: 0, count: 256)
         guard getxattr(url.path, name, &buffer, buffer.count - 1, 0, 0) > 0 else { return nil }
         let parts = String(cString: buffer).split(separator: " ")
-        guard (4...5).contains(parts.count), let original = Int64(parts[0]), let size = Int64(parts[1]), let modified = UInt64(parts[2]) else {
+        guard (4...6).contains(parts.count), let original = Int64(parts[0]), let size = Int64(parts[1]), let modified = UInt64(parts[2]) else {
             return nil
         }
         return Note(originalBytes: original, size: size, modified: modified, digest: String(parts[3]),
-                    effort: parts.count == 5 ? ImageOptimizationEffort(rawValue: String(parts[4])) : nil)
+                    effort: parts.count >= 5 ? ImageOptimizationEffort(rawValue: String(parts[4])) : nil,
+                    reencode: parts.count == 6 ? reencode(String(parts[5])) : nil)
+    }
+
+    /// "smaller:75", or "smaller:75:from:<SHA-256>" for a re-encode.
+    private static func reencode(_ text: String) -> Reencode? {
+        let fields = text.split(separator: ":")
+        guard (2...4).contains(fields.count), fields[0] == "smaller", let quality = Int(fields[1]) else { return nil }
+        return Reencode(quality: quality, source: fields.count == 4 && fields[2] == "from" ? String(fields[3]) : nil)
     }
 
     /// Asked of the file system each time: a URL keeps the sizes and dates it has read.

@@ -9,6 +9,44 @@ import ImageIO
         return String(format: "%.3f", Double(d.seconds) * 1000 + Double(d.attoseconds) / 1e15)
     }
 
+    /// `yardstick <folder>`: each image in the folder through the shelf's Optimize and To WebP, as a drop runs them with
+    /// Settings › Optimize's defaults, beside Clop's results for it when they sit next to it as `<name>.clop.jpg` (or
+    /// `.png`) and `<name>.clop.webp`. Prints a Markdown table. For local folders only: real photos stay out of git.
+    static func yardstick(folder: URL) async throws {
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+        let files = names.filter { !$0.hasPrefix(".") && !$0.contains(".clop.")
+            && ["jpg", "jpeg", "png", "heic", "webp"].contains(($0 as NSString).pathExtension.lowercased()) }
+        func size(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
+        func cell(_ bytes: Int64?, of original: Int64) -> String {
+            guard let bytes else { return "—" }
+            return "\(size(bytes)) (\(ImageOptimizationResult.saving(from: original, to: bytes)))"
+        }
+        print("| File | Original | Sukusho Optimize | Clop, same format | Sukusho To WebP | Clop WebP |")
+        print("|---|---|---|---|---|---|")
+        for name in files {
+            let file = folder.appending(path: name)
+            let original = FileIdentity(file)?.byteCount ?? 0
+            var made: [String] = []
+            for format in [ShelfOptimization.Format.same, .webP] {
+                let start = clock.now
+                let shelf = ShelfOptimization(files: [file], format: format, optimizer: .shared, effort: OptimizePreferences.effort) { $0.target }
+                while shelf.isWorking { try await Task.sleep(for: .milliseconds(2)) }
+                let time = String(format: "%.2f s", Double(ms(start))! / 1000)
+                let result = shelf.rows[0].result
+                if let result, [.optimized, .converted].contains(result.outcome) {
+                    made.append("\(cell(result.resultByteCount, of: original)), \(result.isReencoded ? "re-encoded" : result.url.pathExtension), \(time)")
+                } else {
+                    made.append("kept original (\(shelf.rows[0].largerFormat != nil ? "larger" : "\(result?.outcome ?? .timedOut)")), \(time)")
+                }
+                shelf.discard()
+            }
+            let stem = folder.appending(path: (name as NSString).deletingPathExtension).path
+            let clopSame = ["jpg", "jpeg", "png"].lazy.compactMap { FileIdentity(URL(fileURLWithPath: "\(stem).clop.\($0)"))?.byteCount }.first
+            let clopWebP = FileIdentity(URL(fileURLWithPath: "\(stem).clop.webp"))?.byteCount
+            print("| \(name) | \(size(original)) | \(made[0]) | \(cell(clopSame, of: original)) | \(made[1]) | \(cell(clopWebP, of: original)) |")
+        }
+    }
+
     static func waitForMark(_ url: URL, seconds: Int) async throws -> Bool {
         let until = clock.now + .seconds(seconds)
         while OptimizedMark.originalBytes(of: url) == nil && clock.now < until {
@@ -28,6 +66,8 @@ import ImageIO
         if args[0] == "copy-races" { try await checkCopyRaces(input); return }
         if args[0] == "trash-race" { try await checkTrashRace(input); return }
         if args[0] == "convert-races" { try await checkConvertRaces(input); return }
+        if args[0] == "library-photo" { try await checkLibraryPhoto(input); return }
+        if args[0] == "yardstick" { try await yardstick(folder: input); return }
         if args[0] == "sheet" {
             var timing = ImageConversion.PreviewTiming()
             let start = clock.now
@@ -92,11 +132,18 @@ import ImageIO
             return
         }
         if args[0] == "shelf" {
+            // The shelf as a drop runs it: Settings › Optimize's targets (`Format.target`), from this run's fresh defaults.
+            let format: ShelfOptimization.Format = args.count > 2 && args[2] == "webp" ? .webP : args.count > 2 && args[2] == "jpeg" ? .jpeg : .same
             let start = clock.now
-            let shelf = ShelfOptimization(files: [input], format: .same, optimizer: optimizer, effort: .balanced) { _ in .lossless }
+            let shelf = ShelfOptimization(files: [input], format: format, optimizer: optimizer, effort: OptimizePreferences.effort) { $0.target }
             while shelf.isWorking { try await Task.sleep(for: .milliseconds(2)) }
-            let result = shelf.rows[0].result!
-            print("shelf", ms(start), result.outcome, result.resultByteCount, FileIdentity(result.url)!.digest)
+            let result = shelf.rows[0].result
+            let larger = shelf.rows[0].largerFormat != nil
+            print("shelf", format, ms(start), larger ? "larger, kept original" : "\(result!.outcome)", result?.resultByteCount ?? 0,
+                  result?.url.pathExtension ?? "", result.flatMap { FileIdentity($0.url)?.digest } ?? "")
+            if args.count > 3, let result, result.url != input {
+                try FileManager.default.copyItem(at: result.url, to: URL(fileURLWithPath: args[3]))
+            }
             shelf.discard()
             return
         }

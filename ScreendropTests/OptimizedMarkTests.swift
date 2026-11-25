@@ -23,6 +23,17 @@ import Testing
         #expect(OptimizedMark.isCurrent(file))
         #expect(OptimizedMark.isCurrent(file, effort: .fast))
         #expect(!OptimizedMark.isCurrent(file, effort: .balanced))
+        // A lossless pass never tried a JPEG's re-encode, so its note says nothing about one.
+        #expect(OptimizedMark.reencode(of: file) == nil)
+        // Optimize's own note: the quality it tried, and what the re-encode the file holds was made from.
+        OptimizedMark.set(1_000, on: file, effort: .fast, reencode: .init(quality: 100, source: nil))
+        #expect(OptimizedMark.reencode(of: file) == .init(quality: 100, source: nil))
+        let source = String(repeating: "ab", count: 32)
+        OptimizedMark.set(9_999_999_999, on: file, effort: .balanced, reencode: .init(quality: 100, source: source))
+        #expect(OptimizedMark.reencode(of: file) == .init(quality: 100, source: source), "the longest note fits the read buffer")
+        OptimizedMark.set(1_000, on: file, effort: .fast, reencode: .init(quality: 75, source: source))
+        #expect(OptimizedMark.isCurrent(file, effort: .fast))
+        #expect(OptimizedMark.originalBytes(of: file) == 1_000)
         #expect(OptimizedMark.originalBytes(of: file) == 1_000)
         #expect(OptimizedMark.saving(of: file)?.percent == "↓40%")
 
