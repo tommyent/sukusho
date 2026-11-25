@@ -41,7 +41,7 @@ extension OptimizerBenchmark {
         defaults.set(100.0, forKey: qualityKey)
         let at100 = await optimize(url)
         if case .optimized(let result) = at100 { precondition(!result.isReencoded) }
-        precondition(OptimizedMark.reencode(of: url) == .init(quality: 100, installed: false) && pixels(url) == pixels(input))
+        precondition(OptimizedMark.reencode(of: url) == .init(quality: 100, source: nil) && pixels(url) == pixels(input))
         print("library-photo at 100:", describe(at100))
         defaults.removeObject(forKey: qualityKey)
         let start = clock.now
@@ -50,7 +50,7 @@ extension OptimizerBenchmark {
         print("library-photo optimize", ms(start), "ms", result.sizeSummary, "re-encoded:", result.isReencoded)
         precondition(result.isReencoded && Double(FileIdentity(url)!.byteCount) <= 0.6 * Double(photo.count))
         precondition(bytes(kept) == photo && ScreenshotHistoryStore.keepsDifferentOriginal(for: url))
-        precondition(OptimizedMark.reencode(of: url) == .init(quality: 75, installed: true))
+        precondition(OptimizedMark.reencode(of: url) == .init(quality: 75, source: FileIdentity(kept)?.digest))
         let at75 = FileIdentity(url)
 
         // The same quality again does nothing.
@@ -116,6 +116,30 @@ extension OptimizerBenchmark {
         precondition(bytes(edited) == photo && !store.hasEditDocument(for: edited)
                      && !FileManager.default.fileExists(atPath: ScreenshotHistoryStore.baseImageURL(for: edited).path))
         print("library-photo edited revert: byte for byte, edits removed")
+
+        // Sol, confirmation 1: photo A is optimized at 75, then photo B of the same size is put in its place with no
+        // edits. Optimize at 75 re-encodes B. At 35, the original slot still holds A, but the file shown came from B:
+        // it is re-encoded from itself, never swapped back to A.
+        let swapped = store.importScreenshot(from: input)
+        let swappedMarked = try await waitForMark(swapped, seconds: 30)
+        precondition(swappedMarked)
+        guard case .optimized = await optimize(swapped) else { fatalError("Optimize didn't re-encode photo A") }
+        try Data(contentsOf: rendered).write(to: swapped)
+        guard case .optimized(let fromB) = await optimize(swapped), fromB.isReencoded else { fatalError("Optimize didn't re-encode photo B") }
+        let shownB = FileManager.default.homeDirectoryForCurrentUser.appending(path: "shown-b.jpg")
+        try FileManager.default.copyItem(at: swapped, to: shownB)
+        let fromShown = try await ImageOptimizer.shared.optimize(shownB, to: .smaller(jpegQuality: 35))
+        let fromA = try await ImageOptimizer.shared.optimize(ScreenshotHistoryStore.originalImageURL(for: swapped), to: .smaller(jpegQuality: 35))
+        precondition(fromShown.isReencoded && fromA.isReencoded && fromShown.output != fromA.output)
+        defaults.set(35.0, forKey: qualityKey)
+        let at35 = await optimize(swapped)
+        defaults.removeObject(forKey: qualityKey)
+        guard case .optimized = at35, FileIdentity(swapped) == fromShown.output else {
+            fatalError("Optimize at 35 didn't re-encode the file shown: \(describe(at35))")
+        }
+        fromShown.discard()
+        fromA.discard()
+        print("library-photo swapped photo: re-encoded from the file shown, not the original slot;", describe(at35))
     }
 
     static func checkConvertRaces(_ input: URL) async throws {

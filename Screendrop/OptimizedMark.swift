@@ -23,18 +23,20 @@ nonisolated enum OptimizedMark {
         let reencode: Reencode?
     }
 
-    /// What Optimize (`.smaller`) last did to a JPEG: the quality it tried, and whether the file now holds a re-encode
-    /// (at that quality or an earlier one). A lossless pass leaves none, so Optimize still tries a re-encode after it.
+    /// What Optimize (`.smaller`) last did to a JPEG: the quality it tried, and, while the file is a re-encode Sukusho
+    /// put there (at that quality or an earlier one), the SHA-256 of the file that re-encode was made from. A lossless
+    /// pass leaves none, so Optimize still tries a re-encode after it.
     nonisolated struct Reencode: Equatable, Sendable {
         let quality: Int
-        let installed: Bool
+        /// Nil when the file isn't a re-encode.
+        let source: String?
     }
 
     /// Call once the optimized file is in place. `originalBytes` equal to the file's size records that the
     /// optimizer found nothing smaller, so it isn't asked again. `reencode` for Optimize's own passes on a JPEG.
     static func set(_ originalBytes: Int64, on url: URL, effort: ImageOptimizationEffort, reencode: Reencode? = nil) {
         guard let state = state(of: url), let digest = digest(of: url) else { return }
-        let tried = reencode.map { " smaller:\($0.quality)" + ($0.installed ? ":reencoded" : "") } ?? ""
+        let tried = reencode.map { " smaller:\($0.quality)" + ($0.source.map { ":from:\($0)" } ?? "") } ?? ""
         let text = "\(originalBytes) \(state.size) \(state.modified) \(digest) \(effort.rawValue)" + tried
         _ = text.withCString { setxattr(url.path, name, $0, strlen($0), 0, 0) }
     }
@@ -101,11 +103,11 @@ nonisolated enum OptimizedMark {
                     reencode: parts.count == 6 ? reencode(String(parts[5])) : nil)
     }
 
-    /// "smaller:75" or "smaller:75:reencoded".
+    /// "smaller:75", or "smaller:75:from:<SHA-256>" for a re-encode.
     private static func reencode(_ text: String) -> Reencode? {
         let fields = text.split(separator: ":")
-        guard (2...3).contains(fields.count), fields[0] == "smaller", let quality = Int(fields[1]) else { return nil }
-        return Reencode(quality: quality, installed: fields.count == 3 && fields[2] == "reencoded")
+        guard (2...4).contains(fields.count), fields[0] == "smaller", let quality = Int(fields[1]) else { return nil }
+        return Reencode(quality: quality, source: fields.count == 4 && fields[2] == "from" ? String(fields[3]) : nil)
     }
 
     /// Asked of the file system each time: a URL keeps the sizes and dates it has read.

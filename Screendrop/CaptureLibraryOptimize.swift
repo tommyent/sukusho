@@ -28,8 +28,8 @@ enum CaptureOptimizer {
     /// which is what is checked. New captures and edits stay `.lossless`: their passes promise the same pixels.
     ///
     /// On a JPEG, Optimize's note says the quality it last tried: the same quality again does nothing. At another
-    /// quality, a capture that already holds a re-encode starts again from the capture as captured, never from the
-    /// re-encode; an edited capture, whose original has none of its edits, starts from the image it shows.
+    /// quality, a capture that holds the re-encode Sukusho made from its kept original starts again from that original,
+    /// never from the re-encode. Anything else starts from the image it shows.
     static func optimizeInPlace(_ url: URL, effort: ImageOptimizationEffort, target: ImageOptimizationTarget = .lossless,
                                 whileEditing: Bool = false) async -> Outcome {
         guard whileEditing || !CaptureLibraryOpenEditors.isEditing(url) else {
@@ -43,24 +43,22 @@ enum CaptureOptimizer {
         // A lossless pass's note says nothing about re-encoding, so it doesn't stop Optimize.
         let last = OptimizedMark.reencode(of: url)
         guard last?.quality != quality else { return .alreadyOptimized }
-        let isReencode = last?.installed == true
-        // The kept original must be the picture the capture shows: a capture whose annotations were all cleared shows its
-        // cropped base, with no edits left but an uncropped original.
+        // Only when the note says the file shown is a re-encode of exactly what the original slot holds now. An edited
+        // capture's render, a crop whose annotations were cleared, or a file put there since, came from something else.
         let kept = ScreenshotHistoryStore.originalImageURL(for: url)
-        let fromOriginal = isReencode && !ScreenshotHistoryStore.shared.hasEditDocument(for: url)
-            && ScreenshotImageLoader.imageSize(at: kept).map { $0 == ScreenshotImageLoader.imageSize(at: url) } == true
+        let fromOriginal = last?.source != nil && last?.source == FileIdentity(kept)?.digest
         let shown = fromOriginal ? FileIdentity(url) : nil
         guard let result = try? await ImageOptimizer.shared.optimize(fromOriginal ? kept : url, to: target, effort: effort) else {
             return .failed("Optimizing was stopped.")
         }
-        return finishInPlace(result, at: url, effort: effort, whileEditing: whileEditing, reencode: (quality, isReencode), over: shown)
+        return finishInPlace(result, at: url, effort: effort, whileEditing: whileEditing, reencode: (quality, last?.source), over: shown)
     }
 
-    /// `reencode` is Optimize's JPEG quality and whether the capture already held a re-encode, for its note. `shown`
-    /// is the capture's contents when `result` was made from its kept original instead: it must still hold them, and
-    /// only a re-encode of the original replaces it (a repack of the original would undo the earlier saving).
+    /// `reencode` is Optimize's JPEG quality and, when the capture already holds a re-encode, what that was made from,
+    /// for its note. `shown` is the capture's contents when `result` was made from its kept original instead: it must
+    /// still hold them, and only a re-encode of the original replaces it (a repack of the original would undo the saving).
     static func finishInPlace(_ result: ImageOptimizationResult, at url: URL, effort: ImageOptimizationEffort, whileEditing: Bool,
-                              reencode: (quality: Int, wasReencoded: Bool)? = nil, over shown: FileIdentity? = nil) -> Outcome {
+                              reencode: (quality: Int, source: String?)? = nil, over shown: FileIdentity? = nil) -> Outcome {
         defer { result.discard() }
         // Trash claims the path on this same actor before its detached move and keeps it through rollback.
         // There is no suspension between this check and installing or marking the result.
@@ -73,8 +71,9 @@ enum CaptureOptimizer {
             guard let expected = shown ?? result.source, expected == FileIdentity(url) else { return false }
             return whileEditing || !CaptureLibraryOpenEditors.isEditing(url)
         }
+        // The source of the re-encode the capture will hold: this result's when it is installed, else the earlier one's.
         func note(installing: Bool) -> OptimizedMark.Reencode? {
-            reencode.map { .init(quality: $0.quality, installed: installing || $0.wasReencoded) }
+            reencode.map { .init(quality: $0.quality, source: installing && result.isReencoded ? result.source?.digest : $0.source) }
         }
         switch result.outcome {
         case .optimized where shown != nil && !result.isReencoded:
@@ -94,7 +93,7 @@ enum CaptureOptimizer {
             } catch {
                 return .failed(error.localizedDescription)
             }
-            OptimizedMark.set(result.originalByteCount, on: url, effort: effort, reencode: note(installing: result.isReencoded))
+            OptimizedMark.set(result.originalByteCount, on: url, effort: effort, reencode: note(installing: true))
             return .optimized(result)
         case .alreadyOptimized:
             // Nothing smaller came out: remembered, so the next pass doesn't run the encoder again. Not for a
