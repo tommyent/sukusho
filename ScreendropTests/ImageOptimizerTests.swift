@@ -2175,17 +2175,45 @@ private func isLossyWebP(_ url: URL) throws -> Bool {
         #expect(direct.resultByteCount < first.resultByteCount, "the floor isn't what keeps the file here")
         #expect(Double(direct.resultByteCount) > (1 - ImageOptimizationTarget.reencodeFloor) * Double(first.resultByteCount))
         let again = try await bench.optimizer.optimize(first.url, to: .smaller(jpegQuality: 75))
+        // Nothing smaller, or at most a lossless repack; a failure, which hands back the file itself, doesn't count.
+        #expect([.alreadyOptimized, .optimized].contains(again.outcome), "\(again.outcome)")
         #expect(!again.isReencoded)
-        // Nothing smaller, or at most a lossless repack.
-        let sameAgain = try again.outcome == .alreadyOptimized || pixels(at: again.url) == pixels(at: first.url)
-        #expect(sameAgain, "\(again.outcome)")
+        #expect(try pixels(at: again.url) == pixels(at: first.url))
 
         // A photo already below the quality: its re-encode is larger, so it is left alone too.
         let rough = try packedPhoto(in: bench, quality: 50, sampling: "2x2")
         let kept = try await bench.optimizer.optimize(rough, to: .smaller(jpegQuality: 75))
+        #expect([.alreadyOptimized, .optimized].contains(kept.outcome), "\(kept.outcome)")
         #expect(!kept.isReencoded)
-        let sameKept = try kept.outcome == .alreadyOptimized || pixels(at: kept.url) == pixels(at: rough)
-        #expect(sameKept, "\(kept.outcome)")
+        #expect(try pixels(at: kept.url) == pixels(at: rough))
+    }
+
+    /// Sol, round 1: cjpeg that fails, or leaves a file that isn't the picture, costs only the re-encode. The repack
+    /// jpegtran made is still the result.
+    @Test func optimizeKeepsTheRepackWhenTheReencodeFails() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        // ImageIO's JPEGs always repack smaller.
+        let source = try bench.file("Photo.jpg", Sample.screenshot(width: 800, height: 520, seed: 52), as: .jpeg, quality: 0.95)
+        let failing = FileManager.default.temporaryDirectory.appending(path: "SukushoFailing-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: failing) }
+        try FileManager.default.createDirectory(at: failing, withIntermediateDirectories: true)
+        for name in try FileManager.default.contentsOfDirectory(atPath: Bench.tools.path) where name != "cjpeg" {
+            try FileManager.default.createSymbolicLink(at: failing.appending(path: name), withDestinationURL: Bench.tools.appending(path: name))
+        }
+        try Data("#!/bin/sh\necho 'cjpeg: stand-in failure' >&2\nexit 3\n".utf8).write(to: failing.appending(path: "cjpeg"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: failing.appending(path: "cjpeg").path)
+        // A tiny JPEG: smaller than any re-encode, and not the picture.
+        let dot = try bench.file("dot.jpg", Sample.screenshot(width: 8, height: 8, seed: 53), as: .jpeg, quality: 0.5)
+        let wrong = try standInTools(where: "cjpeg", leaves: dot)
+        defer { try? FileManager.default.removeItem(at: wrong) }
+        for tools in [failing, wrong] {
+            let result = try await ImageOptimizer(toolsDirectory: tools, outputDirectory: bench.output).optimize(source, to: .smaller(jpegQuality: 75))
+            #expect(result.outcome == .optimized, "\(tools.lastPathComponent): \(result.outcome)")
+            #expect(!result.isReencoded)
+            #expect(result.url != source && result.resultByteCount < result.originalByteCount)
+            #expect(try pixels(at: result.url) == pixels(at: source))
+        }
     }
 
     @Test func aPhotoConvertsToLossyWebPWhateverLosslessSays() async throws {
@@ -2207,6 +2235,8 @@ private func isLossyWebP(_ url: URL) throws -> Bool {
         let screenshot = try bench.file("Window.png", Sample.screenshot(width: 900, height: 620, seed: 50))
         let lossy = try await bench.optimizer.optimize(screenshot, to: .webP(quality: 80))
         let again = try await bench.optimizer.optimize(lossy.url, to: target)
+        // A newly made file: a failure would hand back the lossy input, which is VP8 too.
+        #expect(again.outcome == .converted && again.url != lossy.url, "\(again.outcome)")
         #expect(try isLossyWebP(again.url))
 
         // A PNG screenshot keeps today's lossless WebP, every pixel.

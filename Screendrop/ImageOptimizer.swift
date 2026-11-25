@@ -288,14 +288,13 @@ nonisolated struct ImageOptimizer: Sendable {
         }
         defer { try? files.removeItem(at: scratch) }
         let log = scratch.appending(path: "errors.txt")
-        let made: URL
+        var made: URL
         var target = target
         let isPhoto = Self.isLossy(source, type: type)
         if case .webP(quality: nil, photoQuality: let photoQuality?) = target, isPhoto {
             target = .webP(quality: photoQuality)
         }
-        // What the result is held against below: the target, or the JPEG quality a `.smaller` re-encode used.
-        var checkedAs = target
+        // Set once a `.smaller` re-encode has been made and checked; `made` is then that file.
         var isReencoded = false
 
         switch target {
@@ -318,19 +317,19 @@ nonisolated struct ImageOptimizer: Sendable {
             // baseline JPEG repacked as progressive would never pass the comparison below.
             let kind = Self.jpegIsProgressive(source) ? "-progressive" : "-revert"
             try await run("jpegtran", [kind, "-copy", "all", "-optimize", "-outfile", repacked.path, source.path], log: log)
-            guard case .smaller(let quality) = target else {
-                made = repacked
-                break
-            }
+            made = repacked
+            guard case .smaller(let quality) = target,
+                  let originalBytes = Self.byteCount(source), let repackedBytes = Self.byteCount(repacked) else { break }
             let reencoded = scratch.appending(path: "reencoded.jpg")
-            try await encodeJPEG(imageSource, quality: quality, to: reencoded, scratch: scratch, log: log)
-            if let bytes = Self.byteCount(reencoded), let repackedBytes = Self.byteCount(repacked), let originalBytes = Self.byteCount(source),
-               bytes < repackedBytes, Double(bytes) <= Double(originalBytes) * (1 - ImageOptimizationTarget.reencodeFloor) {
+            do {
+                try await encodeJPEG(imageSource, quality: quality, to: reencoded, scratch: scratch, log: log)
+                guard let bytes = Self.byteCount(reencoded), bytes < repackedBytes,
+                      Double(bytes) <= Double(originalBytes) * (1 - ImageOptimizationTarget.reencodeFloor) else { break }
+                try await check(reencoded, against: imageSource, size: size, wanted: .jpeg, as: .jpeg(quality: quality), scratch: scratch)
                 made = reencoded
-                checkedAs = .jpeg(quality: quality)
                 isReencoded = true
-            } else {
-                made = repacked
+            } catch is Failure {
+                // cjpeg failed, or its file didn't pass: the repack is still a good result.
             }
         case .lossless, .smaller:
             throw Failure("Only PNG and JPEG images can be made smaller without converting them.")
@@ -366,23 +365,14 @@ nonisolated struct ImageOptimizer: Sendable {
             try await encodeJPEG(imageSource, quality: quality, to: made, scratch: scratch, log: log)
         }
 
-        // An encoder that exits cleanly can still leave a file nothing reads, such as one cut short by a full disk.
-        let wanted: UTType? = switch target {
-        case .lossless, .smaller: type
-        case .webP: .webP
-        case .jpeg: .jpeg
+        if !isReencoded {
+            let wanted: UTType? = switch target {
+            case .lossless, .smaller: type
+            case .webP: .webP
+            case .jpeg: .jpeg
+            }
+            try await check(made, against: imageSource, size: size, wanted: wanted, as: target, scratch: scratch)
         }
-        guard let check = CGImageSourceCreateWithURL(made as CFURL, nil), CGImageSourceGetCount(check) > 0,
-              CGImageSourceGetStatusAtIndex(check, 0) == .statusComplete,
-              let madeType = (CGImageSourceGetType(check) as String?).flatMap({ UTType($0) }), let wanted, madeType.conforms(to: wanted),
-              let madeSize = Self.uprightPixelSize(check), madeSize == size else {
-            throw Self.broken
-        }
-        // ImageIO forgives a damaged file: it hands back pixels anyway, zeros where the decoder gave up, and
-        // those can't be told from a transparent picture. So the file's own structure is checked first.
-        try await requireIntact(made, type: madeType, scratch: scratch)
-        // The encoder's word isn't taken for it: the result is decoded and held against the source.
-        try Self.verify(check, against: imageSource, target: checkedAs)
         let folder = outputDirectory.appending(path: id, directoryHint: .isDirectory)
         let name = source.deletingPathExtension().lastPathComponent
         let fileExtension = target.keepsFormat ? source.pathExtension : made.pathExtension
@@ -395,6 +385,24 @@ nonisolated struct ImageOptimizer: Sendable {
             throw Failure("The optimized file couldn't be written. \(Self.reason(error))")
         }
         return (output, isReencoded)
+    }
+
+    /// Throws unless `made` is a whole file of the `wanted` type and the source's size, and shows the source's picture as
+    /// `target` promises.
+    private func check(_ made: URL, against imageSource: CGImageSource, size: CGSize, wanted: UTType?,
+                       as target: ImageOptimizationTarget, scratch: URL) async throws {
+        // An encoder that exits cleanly can still leave a file nothing reads, such as one cut short by a full disk.
+        guard let check = CGImageSourceCreateWithURL(made as CFURL, nil), CGImageSourceGetCount(check) > 0,
+              CGImageSourceGetStatusAtIndex(check, 0) == .statusComplete,
+              let madeType = (CGImageSourceGetType(check) as String?).flatMap({ UTType($0) }), let wanted, madeType.conforms(to: wanted),
+              let madeSize = Self.uprightPixelSize(check), madeSize == size else {
+            throw Self.broken
+        }
+        // ImageIO forgives a damaged file: it hands back pixels anyway, zeros where the decoder gave up, and
+        // those can't be told from a transparent picture. So the file's own structure is checked first.
+        try await requireIntact(made, type: madeType, scratch: scratch)
+        // The encoder's word isn't taken for it: the result is decoded and held against the source.
+        try Self.verify(check, against: imageSource, target: target)
     }
 
     /// MozJPEG's cjpeg at `quality`, from the image's upright pixels, with its color profile.
