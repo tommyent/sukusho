@@ -240,12 +240,14 @@ final class ClipboardHistoryModel {
         }
     }
 
-    /// Makes an image clip smaller without changing a pixel. The smaller file becomes the card's newest version
-    /// and the original stays behind it, so history gains no entry.
+    /// Makes an image clip smaller, as Optimize does everywhere: the same pixels, or a JPEG re-encoded at the JPEG
+    /// quality. The smaller file becomes the card's newest version and the original stays behind it, so history
+    /// gains no entry.
     func optimize(_ entry: ClipboardEntry) {
         guard entry.kind == .image, let url = entry.imageURL else { return }
         Task {
-            guard let result = try? await ImageOptimizer.shared.optimize(url, effort: OptimizePreferences.effort) else { return }
+            guard let result = try? await ImageOptimizer.shared.optimize(url, to: OptimizePreferences.optimize,
+                                                                         effort: OptimizePreferences.effort) else { return }
             defer { result.discard() }
             switch result.outcome {
             case .optimized:

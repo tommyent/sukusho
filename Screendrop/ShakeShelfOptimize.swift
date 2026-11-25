@@ -33,7 +33,7 @@ extension ShelfOptimization.Format {
     /// What Settings › Optimize makes of each format.
     var target: ImageOptimizationTarget {
         switch self {
-        case .same: .lossless
+        case .same: OptimizePreferences.optimize
         case .webP: OptimizePreferences.webP
         case .jpeg: OptimizePreferences.jpeg
         }

@@ -292,7 +292,7 @@ struct ImageConversionSheet: View {
 
     private var isWebP: Bool { conversion.format == .webP }
     private var target: ImageOptimizationTarget {
-        isWebP ? .webP(quality: webPLossless ? nil : Int(webPQuality)) : .jpeg(quality: Int(jpegQuality))
+        isWebP ? OptimizePreferences.webP(lossless: webPLossless, quality: Int(webPQuality)) : .jpeg(quality: Int(jpegQuality))
     }
 
     var body: some View {
@@ -308,13 +308,14 @@ struct ImageConversionSheet: View {
                         Text("Smaller").tag(false)
                     }
                     .pickerStyle(.segmented)
-                    if !webPLossless { OptimizeQualitySlider(title: "WebP quality", quality: $webPQuality) }
+                    // Shown with Lossless too: a photo converts at it.
+                    OptimizeQualitySlider(title: "WebP quality", quality: $webPQuality)
                 } else {
                     OptimizeQualitySlider(title: "JPEG quality", quality: $jpegQuality)
                 }
             }
             .formStyle(.columns)
-            Text(isWebP ? (webPLossless ? "Keeps every pixel and transparency." : "Smaller, with some detail lost.")
+            Text(isWebP ? (webPLossless ? "Keeps every pixel and transparency of a PNG. A photo converts at WebP quality." : "Smaller, with some detail lost.")
                         : "Smaller, with some detail lost. Transparent areas become white.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
