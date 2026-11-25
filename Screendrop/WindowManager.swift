@@ -59,6 +59,20 @@ enum CapturedWindowTarget {
     case unavailable
 }
 
+extension NSWindow {
+    /// The smallest and largest frame sizes AppKit lets a person resize this window to. SwiftUI keeps its content's
+    /// limits in `contentMinSize`/`contentMaxSize`; AppKit code sets `minSize`/`maxSize`. Own code that sets a frame
+    /// goes through `WindowLayout.clamped` with these, since `setFrame` doesn't check them (sd-kutk).
+    var frameSizeLimits: (minimum: CGSize, maximum: CGSize) {
+        let contentMinimum = frameRect(forContentRect: NSRect(origin: .zero, size: contentMinSize)).size
+        let contentMaximum = frameRect(forContentRect: NSRect(origin: .zero, size: contentMaxSize)).size
+        return (
+            CGSize(width: max(minSize.width, contentMinimum.width), height: max(minSize.height, contentMinimum.height)),
+            CGSize(width: min(maxSize.width, contentMaximum.width), height: min(maxSize.height, contentMaximum.height))
+        )
+    }
+}
+
 /// Moves and resizes the frontmost app's focused window via macOS Accessibility (`AXUIElement`),
 /// ported from Unleash. Prompts for Accessibility permission only on first use, never at launch.
 /// All external `AXUIElement` IPC runs on a serial background queue so a hung app can never freeze Sukusho.
@@ -290,7 +304,9 @@ final class WindowManager {
             return
         }
         guard gate.isCurrent(token) else { return }
-        window.setFrame(target.frame.toAppKit(primaryHeight: Double(primaryHeight)), display: true, animate: false)
+        let limits = window.frameSizeLimits
+        let frame = WindowLayout.clamped(target.frame, minimum: limits.minimum, maximum: limits.maximum)
+        window.setFrame(frame.toAppKit(primaryHeight: Double(primaryHeight)), display: true, animate: false)
         let after = window.frame
         let actual = ScreenBounds.fromAppKit(
             x: Double(after.origin.x), y: Double(after.origin.y),

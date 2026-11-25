@@ -257,6 +257,17 @@ nonisolated enum WindowLayout {
         }
     }
 
+    /// `frame` held to a window's size limits with its top-left kept: grown to `minimum`, and shrunk to `maximum` only
+    /// where that keeps the minimum. AppKit's `setFrame` takes any size, and a SwiftUI window set below its content's
+    /// minimum resizes itself after every layout pass: on macOS 27 the Library grew by the shortfall each pass, inside
+    /// one display cycle, until AppKit's constraint-pass limit crashed it (sd-kutk).
+    static func clamped(_ frame: ScreenBounds, minimum: CGSize, maximum: CGSize) -> ScreenBounds {
+        var clamped = frame
+        clamped.width = max(min(frame.width, Double(maximum.width)), Double(minimum.width))
+        clamped.height = max(min(frame.height, Double(maximum.height)), Double(minimum.height))
+        return clamped
+    }
+
     /// Best-effort reposition after an app clamps a requested resize (e.g. minimum width/height),
     /// ensuring the window stays inside `visible` rather than overhanging off-screen or under the Dock.
     static func clampedPosition(

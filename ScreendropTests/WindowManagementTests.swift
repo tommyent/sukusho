@@ -135,6 +135,52 @@ struct WindowManagementTests {
         #expect(WindowLayout.screenIndex(for: offscreen, in: screens) == 1)
     }
 
+    /// sd-kutk: on the owner's 1710 x 1073 pt screen, a half or quarter is 855 pt wide and a quarter 536 pt tall, under
+    /// the Library's 860 x 592 pt minimum with its inspector shown. Set as is, the window grew by the shortfall on
+    /// every layout pass until AppKit crashed. Every action must land within the window's limits, top-left kept.
+    @Test func everyActionStaysWithinTheWindowsSizeLimits() throws {
+        let air = DisplayScreen.fromAppKit(frame: (0, 0, 1710, 1107), visibleFrame: (0, 0, 1710, 1073), primaryHeight: 1107)
+        let external = DisplayScreen.fromAppKit(frame: (1710, 0, 2560, 1440), visibleFrame: (1710, 0, 2560, 1415),
+                                                primaryHeight: 1107)
+        let screens = [air, external]
+        let library = (minimum: CGSize(width: 860, height: 592), maximum: CGSize(width: CGFloat.greatestFiniteMagnitude,
+                                                                                    height: CGFloat.greatestFiniteMagnitude))
+        let window = ScreenBounds(x: 265, y: 190, width: 1180, height: 760)
+
+        for action in WindowAction.allCases {
+            let target = try #require(WindowLayout.target(for: action, window: window, screens: screens))
+            let frame = WindowLayout.clamped(target.frame, minimum: library.minimum, maximum: library.maximum)
+            #expect(frame.width >= 860 && frame.height >= 592, "\(action)")
+            #expect(frame.x == target.frame.x && frame.y == target.frame.y, "\(action) keeps its top-left")
+            if target.frame.width >= 860, target.frame.height >= 592 {
+                #expect(frame == target.frame, "\(action) already fits")
+            }
+            // What WindowManager does next: the origin correction keeps the grown window on its screen.
+            let origin = WindowLayout.finalOriginCorrection(actual: frame, target: target) ?? (x: frame.x, y: frame.y)
+            let placed = ScreenBounds(x: origin.x, y: origin.y, width: frame.width, height: frame.height)
+            #expect(placed.minX >= target.visibleFrame.minX && placed.maxX <= target.visibleFrame.maxX, "\(action)")
+            #expect(placed.minY >= target.visibleFrame.minY && placed.maxY <= target.visibleFrame.maxY, "\(action)")
+        }
+
+        // The crash's two frames, Top Left Quarter and Left Half on the owner's screen.
+        let topLeft = try #require(WindowLayout.target(for: .topLeft, window: window, screens: screens))
+        #expect(topLeft.frame == ScreenBounds(x: 0, y: 34, width: 855, height: 536))
+        #expect(WindowLayout.clamped(topLeft.frame, minimum: library.minimum, maximum: library.maximum)
+                == ScreenBounds(x: 0, y: 34, width: 860, height: 592))
+        let leftHalf = try #require(WindowLayout.target(for: .leftHalf, window: window, screens: screens))
+        #expect(WindowLayout.clamped(leftHalf.frame, minimum: library.minimum, maximum: library.maximum)
+                == ScreenBounds(x: 0, y: 34, width: 860, height: 1073))
+
+        // A maximum shrinks Maximize; where a maximum is below the minimum, the minimum wins.
+        let maximize = try #require(WindowLayout.target(for: .maximize, window: window, screens: screens))
+        #expect(WindowLayout.clamped(maximize.frame, minimum: CGSize(width: 400, height: 300),
+                                     maximum: CGSize(width: 1000, height: 700))
+                == ScreenBounds(x: 0, y: 34, width: 1000, height: 700))
+        #expect(WindowLayout.clamped(maximize.frame, minimum: CGSize(width: 1200, height: 800),
+                                     maximum: CGSize(width: 1000, height: 700))
+                == ScreenBounds(x: 0, y: 34, width: 1200, height: 800))
+    }
+
     @Test func clampedPositionKeepsMinimumSizeRefusalInsideVisibleFrame() {
         let win = ScreenBounds(x: 100, y: 100, width: 800, height: 600)
         let rightHalf = WindowLayout.target(for: .rightHalf, window: win, screens: [primary])!

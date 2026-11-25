@@ -128,7 +128,11 @@ struct CaptureLibraryView: View {
                     if !handledInitialWindowPlacement {
                         handledInitialWindowPlacement = true
                         if let screen = (window.screen ?? NSScreen.main)?.visibleFrame {
-                            let size = CGSize(width: min(1180, screen.width), height: min(760, screen.height))
+                            let limits = window.frameSizeLimits
+                            let size = WindowLayout.clamped(
+                                ScreenBounds(x: 0, y: 0, width: min(1180, screen.width), height: min(760, screen.height)),
+                                minimum: limits.minimum, maximum: limits.maximum
+                            )
                             window.setFrame(CGRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2,
                                                    width: size.width, height: size.height), display: true)
                         }
