@@ -438,6 +438,25 @@ struct GlassThemeTests {
         #expect(seen.path == "" && seen.errors == 0)
     }
 
+    /// Sol's follow-up 3: a style chosen while a picture is still being copied in wins; the copy doesn't land.
+    @Test @MainActor func aStyleChosenDuringACopyWins() async {
+        @MainActor final class Seen { var started = false, path = "before", errors = 0 }
+        let picks = LatestPick(), seen = Seen()
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let slow = Task { @MainActor in
+            await picks.choose(URL(fileURLWithPath: "/slow.png"), importing: { url in
+                seen.started = true
+                for await _ in gate {}
+                return url
+            }, apply: { seen.path = $0 }, failed: { _ in seen.errors += 1 })
+        }
+        while !seen.started { await Task.yield() }
+        picks.supersede()
+        open.finish()
+        await slow.value
+        #expect(seen.path == "before" && seen.errors == 0)
+    }
+
     // MARK: - The Theme Tuner's Glass values
 
     @Test func untouchedGlassTuningIsTheBuiltInGlass() {

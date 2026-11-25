@@ -840,9 +840,12 @@ final class AppCommandPaletteHost: CommandPaletteHost {
             guard let option = WorkspaceBackground.Option(rawValue: id) else { return .close }
             let store = WindowBackgroundStore.shared
             var choices = store.preferences.backgrounds(for: destination, theme: AppTheme.current(dark: isDark))
-            let picked = choices.usesNight && store.isNight
-                ? choices.night.select(option, recent: newestPicture) : choices.day.select(option, recent: newestPicture)
-            if picked { store.preferences[destination] = choices }
+            let night = choices.usesNight && store.isNight
+            let picked = night ? choices.night.select(option, recent: newestPicture) : choices.day.select(option, recent: newestPicture)
+            if picked {
+                LatestPick.for(destination.slot(night: night)).supersede()
+                store.preferences[destination] = choices
+            }
             // An explicit pick: the one place macOS's folder prompt may come from.
             if option == .wallpaper { GlassPicture.askAboutDesktopPictures() }
             return .close

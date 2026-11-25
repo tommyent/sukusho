@@ -177,6 +177,9 @@ final class LatestPick {
         return pick
     }
 
+    /// A style chosen in Settings or the palette: a copy still running for an earlier pick no longer lands.
+    func supersede() { latest += 1 }
+
     /// `apply` gets the imported file's path, or `failed` the error, only while this is still the latest pick.
     /// No URL is a choice too (Glass's Default), applied at once as "".
     func choose(_ url: URL?, importing: (URL) async throws -> URL,

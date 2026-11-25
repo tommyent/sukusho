@@ -119,6 +119,9 @@ nonisolated enum WorkspaceBackground {
 enum BackgroundDestination: String, CaseIterable, Identifiable {
     case app = "App Windows", editors = "Editors"
     var id: Self { self }
+
+    /// A day or night background's key, which Settings' picture picks (`LatestPick`) and the palette share.
+    func slot(night: Bool) -> String { rawValue + (night ? "Night" : "Day") }
 }
 
 struct BackgroundChoice: Codable, Equatable {

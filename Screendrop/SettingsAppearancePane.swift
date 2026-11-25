@@ -67,9 +67,11 @@ struct AppearanceSettingsPane: View {
                 .pickerStyle(.segmented)
                 Text(destination == .app ? "Library, Settings, and other app windows." : "Image editor and Studio.")
                     .font(.caption).foregroundStyle(.secondary)
+                // This destination's, even when a picture copied in for it lands after Applies to has changed.
+                let shownDestination = destination
                 let choices = Binding(
-                    get: { backgrounds.preferences.backgrounds(for: destination, theme: theme) },
-                    set: { backgrounds.preferences[destination] = $0 }
+                    get: { backgrounds.preferences.backgrounds(for: shownDestination, theme: theme) },
+                    set: { backgrounds.preferences[shownDestination] = $0 }
                 )
                 Toggle("Use a different background at night", isOn: choices.usesNight)
                 .accessibilityLabel("Use a different background at night")
@@ -82,9 +84,10 @@ struct AppearanceSettingsPane: View {
                 }
                 let night = choices.wrappedValue.usesNight && editingNight
                 let choice = night ? choices.night : choices.day
-                let slot = destination.rawValue + (night ? "Night" : "Day")
+                let slot = destination.slot(night: night)
                 let option = pictureWaits == slot ? .picture : choice.wrappedValue.option
                 Picker("Style", selection: Binding(get: { option }, set: { picked in
+                    LatestPick.for(slot).supersede()
                     if picked == .wallpaper { GlassPicture.askAboutDesktopPictures() }
                     var changed = choice.wrappedValue
                     let newest = AnnotationWallpaperStore.shared.recentWallpapers.first?.url.standardizedFileURL.path
@@ -220,6 +223,7 @@ private struct WorkspaceWallpaperSettings: View {
                         : "Your desktop picture is in a folder Sukusho hasn't asked macOS about yet, so it shows its own picture until you choose it.")
                     // An explicit pick: the one place macOS's folder prompt may come from.
                     Button("Use My Desktop Picture") {
+                        picks.supersede()
                         choice.readsAnyDesktopPicture = true
                         GlassPicture.askAboutDesktopPictures()
                     }
@@ -228,7 +232,10 @@ private struct WorkspaceWallpaperSettings: View {
                         : problem == .notAllowed ? "Sukusho can't read your desktop picture: macOS hasn't allowed access to its folder."
                         : "Sukusho can't read your desktop picture's format, so it shows its own picture.")
                     HStack {
-                        Button("Use Transparent") { choice.select(.transparent) }
+                        Button("Use Transparent") {
+                            picks.supersede()
+                            choice.select(.transparent)
+                        }
                         Button("Choose a Picture…") { addWallpaper(from: problem == .notAllowed ? desktop : nil) }
                         if problem == .notAllowed {
                             Button("Open Privacy Settings") {
