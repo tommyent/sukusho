@@ -150,7 +150,7 @@ final class AppCommandPaletteHost: CommandPaletteHost {
         case "look.appearance":
             return PaletteCommandState(detail: appearance.title)
         case "look.background":
-            return PaletteCommandState(detail: backgroundChoice.style.title)
+            return PaletteCommandState(detail: backgroundChoice.option.title)
 
         case let id where id.hasPrefix("switch."):
             return PaletteCommandState(isOn: switchIsOn(id))
@@ -627,6 +627,11 @@ final class AppCommandPaletteHost: CommandPaletteHost {
         WindowBackgroundStore.shared.choice(for: destination, theme: AppTheme.current(dark: isDark))
     }
 
+    /// What Picture shows when the background has no picture of its own: the newest in Settings' pictures.
+    private var newestPicture: String? {
+        AnnotationWallpaperStore.shared.recentWallpapers.first?.url.standardizedFileURL.path
+    }
+
     /// "Classic Light" is Classic in a list of the light themes.
     private func themeName(_ theme: AppTheme) -> String {
         theme.name.replacingOccurrences(of: theme.isDark ? " Dark" : " Light", with: "")
@@ -713,10 +718,12 @@ final class AppCommandPaletteHost: CommandPaletteHost {
         case .appearance:
             return AppAppearance.allCases.map { PaletteRow(id: $0.rawValue, title: $0.title, ticked: $0 == appearance) }
         case .background:
-            let current = backgroundChoice.style
-            return [WorkspaceBackground.Style.grid, .plain, .wallpaper].map {
+            let choice = backgroundChoice
+            var tried = choice
+            let noPicture = tried.select(.picture, recent: newestPicture) ? nil : "add a picture in Settings first"
+            return WorkspaceBackground.Option.allCases.map {
                 PaletteRow(id: $0.rawValue, title: $0.title, detail: destination == .editors ? "Editors" : "App Windows",
-                           ticked: $0 == current)
+                           reason: $0 == .picture ? noPicture : nil, ticked: $0 == choice.option)
             }
         }
     }
@@ -830,11 +837,12 @@ final class AppCommandPaletteHost: CommandPaletteHost {
             AppAppearance.apply()
             return .close
         case .background:
-            guard let style = WorkspaceBackground.Style(rawValue: id) else { return .close }
+            guard let option = WorkspaceBackground.Option(rawValue: id) else { return .close }
             let store = WindowBackgroundStore.shared
             var choices = store.preferences.backgrounds(for: destination, theme: AppTheme.current(dark: isDark))
-            if choices.usesNight && store.isNight { choices.night.style = style } else { choices.day.style = style }
-            store.preferences[destination] = choices
+            let picked = choices.usesNight && store.isNight
+                ? choices.night.select(option, recent: newestPicture) : choices.day.select(option, recent: newestPicture)
+            if picked { store.preferences[destination] = choices }
             return .close
         }
     }

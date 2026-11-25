@@ -23,14 +23,16 @@ enum GlassPicture {
         let version: String
     }
 
-    /// The picture to paint: the first of the picked one, the desktop picture (Apple's own only, `automatic`) and
-    /// Sukusho's own that decodes. All of it off the main thread, links too, which a slow volume would make stall;
-    /// each file is read once per version (`decodes`). `roots`: Apple's wallpaper folders, a test's own in tests.
-    static func resolve(picked path: String, desktop: URL?, dark: Bool,
+    /// The picture to paint: the first of the picked one, the desktop picture (Apple's own only, `automatic`, unless
+    /// `anywhere`) and Sukusho's own that decodes. All of it off the main thread, links too, which a slow volume would
+    /// make stall; each file is read once per version (`decodes`). `roots`: Apple's wallpaper folders, a test's own in
+    /// tests.
+    static func resolve(picked path: String, desktop: URL?, dark: Bool, anywhere: Bool = false,
                         roots: [String] = appleWallpaperFolders) async -> Resolved {
         let own = ownPicture(dark: dark)
         return await Task.detached(priority: .userInitiated) {
-            let candidates = [path.isEmpty ? nil : URL(fileURLWithPath: path), desktop.flatMap { automatic($0, in: roots) }]
+            let candidates = [path.isEmpty ? nil : URL(fileURLWithPath: path),
+                              desktop.flatMap { anywhere ? $0 : automatic($0, in: roots) }]
             let url = candidates.compactMap(\.self).first(where: decodes) ?? own
             return Resolved(url: url, version: version(of: url) ?? "")
         }.value
@@ -45,6 +47,28 @@ enum GlassPicture {
         func allowed(_ path: String) -> Bool { roots.contains { $0.hasSuffix("/") ? path.hasPrefix($0) : path == $0 } }
         guard allowed(url.standardizedFileURL.path) else { return nil }
         return allowed(url.resolvingSymlinksInPath().standardizedFileURL.path) ? url : nil
+    }
+
+    /// Why Wallpaper shows Sukusho's own picture instead of the desktop picture.
+    nonisolated enum DesktopProblem: Equatable, Sendable {
+        /// Not one of macOS's own, and Wallpaper wasn't chosen, so it isn't read.
+        case notMacOS
+        /// macOS still names the file, but it was moved or deleted.
+        case missing
+        /// macOS refused access to its folder.
+        case notAllowed
+        /// It reads, but doesn't decode (a dynamic or Aerial wallpaper, perhaps).
+        case unreadable
+    }
+
+    /// What stops `desktop` from being painted, nil when nothing does. Reading a file outside macOS's folders (only
+    /// when `anywhere`) may raise macOS's folder prompt, and waits for the answer. Off the main thread.
+    nonisolated static func problem(with desktop: URL, anywhere: Bool, roots: [String] = appleWallpaperFolders) -> DesktopProblem? {
+        if !anywhere && automatic(desktop, in: roots) == nil { return .notMacOS }
+        let file = open(desktop.path, O_RDONLY)
+        guard file >= 0 else { return errno == ENOENT || errno == ENOTDIR ? .missing : .notAllowed }
+        close(file)
+        return decodes(desktop) ? nil : .unreadable
     }
 
     nonisolated static let appleWallpaperFolders = [

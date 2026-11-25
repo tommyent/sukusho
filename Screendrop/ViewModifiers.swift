@@ -106,4 +106,11 @@ extension View {
     func onWindowChange(_ onChange: @escaping (NSWindow?) -> Void) -> some View {
         background(WindowAccessorView(onChange: onChange))
     }
+
+    /// Fires on a Space change, which can bring another desktop picture. A new picture set through NSWorkspace posted
+    /// no com.apple.desktop notification in 20 s (macOS 26.7, m1, 2026-11-25), so the windows also look again when they
+    /// become key.
+    func onDesktopPictureChange(_ action: @escaping () -> Void) -> some View {
+        onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)) { _ in action() }
+    }
 }

@@ -15,6 +15,8 @@ struct AppearanceSettingsPane: View {
     @Bindable private var backgrounds = WindowBackgroundStore.shared
     @State private var destination = BackgroundDestination.app
     @State private var editingNight = false
+    /// The slot where Picture was chosen before there was any picture to show.
+    @State private var pictureWaits: String?
     @CurrentTheme private var theme
     @Environment(\.overGlassPicture) private var overGlassPicture
 
@@ -80,14 +82,26 @@ struct AppearanceSettingsPane: View {
                 }
                 let night = choices.wrappedValue.usesNight && editingNight
                 let choice = night ? choices.night : choices.day
-                Picker("Style", selection: choice.style) {
-                    ForEach([WorkspaceBackground.Style.wallpaper, .plain, .grid]) { Text($0.title).tag($0) }
+                let slot = destination.rawValue + (night ? "Night" : "Day")
+                let option = pictureWaits == slot ? .picture : choice.wrappedValue.option
+                Picker("Style", selection: Binding(get: { option }, set: { picked in
+                    var changed = choice.wrappedValue
+                    let newest = AnnotationWallpaperStore.shared.recentWallpapers.first?.url.standardizedFileURL.path
+                    if changed.select(picked, recent: newest) {
+                        choice.wrappedValue = changed
+                    } else {
+                        // Picture before any picture: its tiles, and the background stays as it is until one is picked.
+                        pictureWaits = slot
+                    }
+                })) {
+                    ForEach(WorkspaceBackground.Option.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                if choice.wrappedValue.style == .wallpaper {
-                    WorkspaceWallpaperSettings(choice: choice, destination: destination, identity: destination.rawValue + (night ? "Night" : "Day"))
-                        .id(destination.rawValue + (night ? "Night" : "Day"))
-                } else if choice.wrappedValue.style == .plain {
+                .onChange(of: choice.wrappedValue) { pictureWaits = nil }
+                if [.wallpaper, .transparent, .picture].contains(option) {
+                    WorkspaceWallpaperSettings(choice: choice, option: option, destination: destination, identity: slot)
+                        .id(slot)
+                } else if option == .plain {
                     ColorPicker("Color", selection: Binding(
                         get: { choice.wrappedValue.solidRGB.map { ThemeColor.rgb($0).color } ?? theme.ground.workspace.color },
                         set: { choice.wrappedValue.solidRGB = ThemeColor.hex($0) }
@@ -130,17 +144,19 @@ struct AppearanceSettingsPane: View {
     }
 }
 
-/// The Wallpaper choice's rows: the wallpapers the screenshot background
-/// picker keeps, Add… and Unsplash, then Dim and Blur.
+/// The rows under Wallpaper, Transparent and Picture. Wallpaper: what it is, and why Sukusho's own picture shows when
+/// the desktop picture can't. Picture: the wallpapers the screenshot background picker keeps, Add… and Unsplash.
+/// Then Dim, and Blur but for Transparent, which is blurred already.
 private struct WorkspaceWallpaperSettings: View {
     @Binding var choice: BackgroundChoice
+    let option: WorkspaceBackground.Option
     let destination: BackgroundDestination
     let identity: String
     @CurrentTheme private var theme
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var defaultPicture: URL?
     @State private var host = WeakWindow()
-    @State private var screenChanges = 0
+    @State private var desktopChanges = 0
+    @State private var desktop: URL?
+    @State private var problem: GlassPicture.DesktopProblem?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var addError: String?
@@ -150,46 +166,10 @@ private struct WorkspaceWallpaperSettings: View {
     private let columns = Array(repeating: GridItem(.flexible(), spacing: DS.Space.s), count: 6)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DS.Space.m) {
-            LazyVGrid(columns: columns, spacing: DS.Space.s) {
-                InspectorTile(title: "Default picture", aspectRatio: 1.35, isSelected: choice.picture.isEmpty) {
-                    choose(nil)
-                } content: {
-                    AnnotationCustomWallpaperPreview(wallpaper: AnnotationCustomWallpaper(
-                        url: defaultPicture ?? GlassPicture.ownPicture(dark: colorScheme == .dark)
-                    ), maxPixelSize: 320)
-                }
-                ForEach(store.recentWallpapers) { wallpaper in
-                    InspectorTile(title: wallpaper.title, aspectRatio: 1.35, isSelected: isChosen(wallpaper)) {
-                        choose(wallpaper.url, importing: store.importWallpaper)
-                    } content: {
-                        AnnotationCustomWallpaperPreview(wallpaper: wallpaper, maxPixelSize: 320)
-                    }
-                    .accessibilityLabel(store.accessibilityTitle(for: wallpaper))
-                }
-                AnnotationAddWallpaperTile(action: addWallpaper)
-                    .help("Add a wallpaper")
-                    .accessibilityLabel("Add Wallpaper…")
-            }
-            if let message = addError ?? missingMessage {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            UnsplashWallpaperSearchView(search: UnsplashWallpaperSearch.shared) { choose($0, importing: store.importWallpaper) }
-        }
-
-        .onWindowChange { window in
-            if let window, host.window !== window { host.window = window; screenChanges += 1 }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification)) { note in
-            if let window = host.window, note.object as? NSWindow === window { screenChanges += 1 }
-        }
-        .task(id: "\(colorScheme == .dark)#\(screenChanges)") {
-            let desktop = host.window?.screen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
-            let resolved = await GlassPicture.resolve(picked: "", desktop: desktop, dark: colorScheme == .dark)
-            if !Task.isCancelled { defaultPicture = resolved.url }
+        switch option {
+        case .wallpaper: wallpaperRows
+        case .transparent: caption("Sukusho's windows show what's behind them, blurred.")
+        default: pictureRows
         }
 
         let dim = Binding(get: { choice.dimSetting(for: destination, theme: theme) }, set: { value in
@@ -211,23 +191,93 @@ private struct WorkspaceWallpaperSettings: View {
             Text("Dim")
         }
 
-        Toggle("Blur picture", isOn: $choice.blur)
-            .accessibilityLabel("Blur picture")
-            .toggleStyle(.switch)
+        if option != .transparent {
+            Toggle("Blur picture", isOn: $choice.blur)
+                .accessibilityLabel("Blur picture")
+                .toggleStyle(.switch)
+        }
 
         if reduceTransparency || contrast == .increased {
-            Text("Reduce Transparency or Increase Contrast is on in Accessibility settings, so the workspaces use the plain gray.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            caption("Reduce Transparency or Increase Contrast is on in Accessibility settings, so the workspaces use the plain gray.")
         }
     }
 
-    /// The renderer falls back to the default picture if an import disappeared.
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var wallpaperRows: some View {
+        VStack(alignment: .leading, spacing: DS.Space.s) {
+            caption("Your Mac's desktop wallpaper, behind Sukusho's windows.")
+            if let problem {
+                switch problem {
+                case .notMacOS:
+                    caption("Your desktop picture isn't one of macOS's own, so Sukusho shows its own picture.")
+                    Button("Use My Desktop Picture") { choice.readsAnyDesktopPicture = true }
+                case .missing, .notAllowed, .unreadable:
+                    caption(problem == .missing ? "Your desktop picture's file was moved or deleted, so Sukusho can't show it."
+                        : problem == .notAllowed ? "Sukusho can't read your desktop picture: macOS hasn't allowed access to its folder."
+                        : "Sukusho can't read your desktop picture's format, so it shows its own picture.")
+                    HStack {
+                        if problem == .notAllowed {
+                            Button("Open Privacy Settings") {
+                                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!)
+                            }
+                        } else {
+                            Button("Use Transparent") { choice.select(.transparent) }
+                        }
+                        Button("Choose a Picture…") { addWallpaper(from: problem == .notAllowed ? desktop : nil) }
+                    }
+                }
+            }
+            if let addError { caption(addError) }
+        }
+        .onWindowChange { window in
+            if let window, host.window !== window { host.window = window; desktopChanges += 1 }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification)) { note in
+            if let window = host.window, note.object as? NSWindow === window { desktopChanges += 1 }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            if let window = host.window, note.object as? NSWindow === window { desktopChanges += 1 }
+        }
+        .onDesktopPictureChange { desktopChanges += 1 }
+        .task(id: "\(choice.readsAnyDesktopPicture == true)#\(desktopChanges)") {
+            guard let url = host.window?.screen.flatMap({ NSWorkspace.shared.desktopImageURL(for: $0) }) else { return }
+            let anywhere = choice.readsAnyDesktopPicture == true
+            let found = await Task.detached(priority: .userInitiated) { GlassPicture.problem(with: url, anywhere: anywhere) }.value
+            if !Task.isCancelled { (desktop, problem) = (url, found) }
+        }
+    }
+
+    private var pictureRows: some View {
+        VStack(alignment: .leading, spacing: DS.Space.m) {
+            LazyVGrid(columns: columns, spacing: DS.Space.s) {
+                ForEach(store.recentWallpapers) { wallpaper in
+                    InspectorTile(title: wallpaper.title, aspectRatio: 1.35, isSelected: isChosen(wallpaper)) {
+                        choose(wallpaper.url, importing: store.importWallpaper)
+                    } content: {
+                        AnnotationCustomWallpaperPreview(wallpaper: wallpaper, maxPixelSize: 320)
+                    }
+                    .accessibilityLabel(store.accessibilityTitle(for: wallpaper))
+                }
+                AnnotationAddWallpaperTile { addWallpaper() }
+                    .help("Add a wallpaper")
+                    .accessibilityLabel("Add Wallpaper…")
+            }
+            if let message = addError ?? missingMessage { caption(message) }
+            UnsplashWallpaperSearchView(search: UnsplashWallpaperSearch.shared) { choose($0, importing: store.importWallpaper) }
+        }
+    }
+
+    /// The renderer falls back to Wallpaper if an import disappeared.
     private var missingMessage: String? {
-        if choice.picture.isEmpty { return nil }
+        if option != .picture || choice.picture.isEmpty { return nil }
         guard !FileManager.default.fileExists(atPath: choice.picture) else { return nil }
-        return "The chosen wallpaper is gone, so the default picture is shown. Choose another."
+        return "The chosen picture is gone, so Wallpaper shows instead. Choose another."
     }
 
     private func isChosen(_ wallpaper: AnnotationCustomWallpaper) -> Bool {
@@ -235,23 +285,30 @@ private struct WorkspaceWallpaperSettings: View {
     }
 
     /// A tile or a found picture at once, an added one once it's copied in (`importing`); the latest pick wins.
-    private func choose(_ url: URL?, importing: @escaping (URL) async throws -> URL = { $0 }) {
+    /// Picking one makes the slot Picture, whichever style it was on.
+    private func choose(_ url: URL, importing: @escaping (URL) async throws -> URL) {
         Task {
             await picks.choose(url, importing: importing, apply: { path in
-                if !path.isEmpty { store.addRecentWallpaper(URL(fileURLWithPath: path)) }
-                choice.picture = path
+                store.addRecentWallpaper(URL(fileURLWithPath: path))
+                var picked = choice
+                picked.picture = path
+                picked.select(.picture)
+                choice = picked
                 addError = nil
             }, failed: { addError = "Couldn't add the wallpaper: \($0.localizedDescription)" })
         }
     }
 
-    private func addWallpaper() {
+    /// `from`: the file to start at, such as a desktop picture macOS won't let Sukusho read by itself; picking it in
+    /// the panel lets Sukusho copy it in.
+    private func addWallpaper(from file: URL? = nil) {
         let panel = NSOpenPanel()
         panel.title = "Add Wallpaper"
         panel.prompt = "Add"
         panel.allowedContentTypes = AnnotationWallpaperStore.supportedContentTypes
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
+        panel.directoryURL = file?.deletingLastPathComponent()
         guard panel.runModal() == .OK, let url = panel.url else { return }
         choose(url, importing: store.importWallpaper)
     }

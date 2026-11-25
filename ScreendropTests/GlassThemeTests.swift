@@ -142,8 +142,32 @@ struct GlassThemeTests {
         #expect(await shown(corrupt.path, desktop) == desktop)
         #expect(await shown("", undecodableDesktop) == own)
         #expect(await shown(corrupt.path, undecodableDesktop, dark: true) == GlassPicture.ownPicture(dark: true))
-        // A desktop picture outside the wallpaper folders is never read, even when it decodes.
+        // A desktop picture outside the wallpaper folders is never read, even when it decodes, until Wallpaper is chosen.
         #expect(await shown("", picked) == own)
+        #expect(await GlassPicture.resolve(picked: "", desktop: picked, dark: false, anywhere: true, roots: roots).url == picked)
+    }
+
+    /// Why Wallpaper shows Sukusho's own picture: a desktop picture outside macOS's folders before Wallpaper was
+    /// chosen, a moved or deleted file, one macOS won't let Sukusho read, and one that doesn't decode. A HEIC reads.
+    @Test func aDesktopPictureThatCantBeShownSaysWhy() throws {
+        let folder = try temporaryFolder().resolvingSymlinksInPath()
+        let heic = folder.appendingPathComponent("desk.heic")
+        let destination = try #require(CGImageDestinationCreateWithURL(heic as CFURL, UTType.heic.identifier as CFString, 1, nil))
+        let source = try #require(CGImageSourceCreateWithURL(try picture(white: 0.4, in: folder) as CFURL, nil))
+        CGImageDestinationAddImage(destination, try #require(CGImageSourceCreateImageAtIndex(source, 0, nil)), nil)
+        #expect(CGImageDestinationFinalize(destination))
+        let roots = [folder.path + "/"], elsewhere = ["/Elsewhere/"]
+        #expect(GlassPicture.problem(with: heic, anywhere: false, roots: roots) == nil)
+        #expect(GlassPicture.problem(with: heic, anywhere: false, roots: elsewhere) == .notMacOS)
+        #expect(GlassPicture.problem(with: heic, anywhere: true, roots: elsewhere) == nil)
+        #expect(GlassPicture.problem(with: folder.appendingPathComponent("moved.heic"), anywhere: true) == .missing)
+        let text = folder.appendingPathComponent("text.heic")
+        try Data("not a picture".utf8).write(to: text)
+        #expect(GlassPicture.problem(with: text, anywhere: true) == .unreadable)
+        let locked = try picture(white: 0.8, in: folder)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.path) }
+        #expect(GlassPicture.problem(with: locked, anywhere: true) == .notAllowed)
     }
 
     /// A picture replaced at the same path has a new version, which the backdrop draws by, so an open window shows

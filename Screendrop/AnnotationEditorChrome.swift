@@ -136,27 +136,47 @@ struct AnnotationEditorWorkspaceBackground: View {
 
     var body: some View {
         let choice = WindowBackgroundStore.shared.choice(for: destination, theme: theme)
-        let style = WorkspaceBackground.shown(choice.style, reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased)
+        let shown = WorkspaceBackground.shown(choice.option, reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased)
         let ground = theme.ground.workspace.color
         ZStack {
-            Rectangle().fill(ground)
-            switch style {
+            // Transparent's glass shows only what's behind the window, so it needs no ground under it.
+            if shown != .transparent { Rectangle().fill(ground) }
+            switch shown {
             case .grid: WorkspaceGrid()
             case .plain:
-                if choice.style == .plain, let rgb = choice.solidRGB, !reduceTransparency && contrast != .increased {
+                if choice.option == .plain, let rgb = choice.solidRGB, !reduceTransparency && contrast != .increased {
                     Rectangle().fill(ThemeColor.rgb(rgb).color)
                 }
-            case .wallpaper:
+            case .wallpaper, .picture:
                 WindowPicture(choice: choice, destination: destination)
+            case .transparent:
+                BehindWindowGlass()
+                    .overlay(ground.opacity(choice.pictureEffects(for: destination, theme: theme).dim))
             }
         }
     }
+}
+
+/// Transparent: the desktop and other windows behind, blurred. Of the behind-window materials only `.fullScreenUI`
+/// stayed see-through in both appearances on macOS 26.7 (m1, 2026-11-25); the others drew near-opaque grey.
+private struct BehindWindowGlass: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .fullScreenUI
+        view.blendingMode = .behindWindow
+        // The default follows the window, drawing the inactive look whenever it isn't key.
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 private struct WindowPicture: View {
     let choice: BackgroundChoice
     let destination: BackgroundDestination
     private var picked: String { choice.picture }
+    private var anywhere: Bool { choice.readsAnyDesktopPicture == true && picked.isEmpty }
     @Environment(\.colorScheme) private var colorScheme
     @CurrentTheme private var theme
     @State private var host = WeakWindow()
@@ -181,14 +201,15 @@ private struct WindowPicture: View {
         .onWindowChange { if let window = $0 { host.window = window }; refresh += 1 }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification), perform: refreshIfOwn)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification), perform: refreshIfOwn)
-        .task(id: "\(picked)#\(colorScheme == .dark)#\(refresh)") {
+        .onDesktopPictureChange { refresh += 1 }
+        .task(id: "\(picked)#\(anywhere)#\(colorScheme == .dark)#\(refresh)") {
             // Until the window is on a screen, which screen's picture to show isn't known (the main screen is the
             // one with keyboard focus, perhaps another display's). Only the default needs it: a picked picture never
             // waits for a screen, or the pick would be dropped until the window next changed or became key.
             let screen = host.window?.screen
             guard screen != nil || !picked.isEmpty else { return }
             let desktop = screen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
-            let resolved = await GlassPicture.resolve(picked: picked, desktop: desktop, dark: colorScheme == .dark)
+            let resolved = await GlassPicture.resolve(picked: picked, desktop: desktop, dark: colorScheme == .dark, anywhere: anywhere)
             if !Task.isCancelled, resolved != picture { picture = resolved }
         }
     }

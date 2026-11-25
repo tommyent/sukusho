@@ -360,10 +360,10 @@ nonisolated enum ThemeTryOn {
     @MainActor @Observable final class Changes { fileprivate(set) var revision = 0 }
 }
 
-/// The current theme's Glass treatment when App Windows use a picture and transparency is enabled.
+/// The current theme's Glass treatment when App Windows use a picture or Transparent and transparency is enabled.
 @propertyWrapper struct DrawnGlass: DynamicProperty {
     @CurrentTheme private var theme
-    private var solidBackground: Bool { WindowBackgroundStore.shared.choice(for: .app, theme: theme).style != .wallpaper }
+    private var solidBackground: Bool { [.grid, .plain].contains(WindowBackgroundStore.shared.choice(for: .app, theme: theme).option) }
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 

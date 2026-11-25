@@ -6,15 +6,85 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct WorkspaceBackgroundTests {
-    @Test func onlyAWallpaperGivesWayToReduceTransparencyAndIncreaseContrast() {
-        for style in WorkspaceBackground.Style.allCases {
-            #expect(WorkspaceBackground.shown(style, reduceTransparency: false, increaseContrast: false) == style)
+    @Test func picturesAndTransparentGiveWayToReduceTransparencyAndIncreaseContrast() {
+        for option in WorkspaceBackground.Option.allCases {
+            #expect(WorkspaceBackground.shown(option, reduceTransparency: false, increaseContrast: false) == option)
         }
-        #expect(WorkspaceBackground.shown(.wallpaper, reduceTransparency: true, increaseContrast: false) == .plain)
-        #expect(WorkspaceBackground.shown(.wallpaper, reduceTransparency: false, increaseContrast: true) == .plain)
+        for option in [WorkspaceBackground.Option.wallpaper, .transparent, .picture] {
+            #expect(WorkspaceBackground.shown(option, reduceTransparency: true, increaseContrast: false) == .plain)
+            #expect(WorkspaceBackground.shown(option, reduceTransparency: false, increaseContrast: true) == .plain)
+        }
         #expect(WorkspaceBackground.shown(.grid, reduceTransparency: true, increaseContrast: true) == .grid)
         #expect(!BackgroundChoice(style: .grid).needsTextBacking)
-        #expect(WorkspaceBackground.Style.allCases.map(\.title) == ["Grid", "Solid Color", "Picture"])
+        #expect(BackgroundChoice(style: .grid, transparent: true).needsTextBacking)
+        #expect(WorkspaceBackground.Option.allCases.map(\.title) == ["Wallpaper", "Transparent", "Picture", "Solid Color", "Grid"])
+    }
+
+    /// Settings saved before Wallpaper and Transparent had segments of their own show as what they draw: a picture
+    /// path is Picture (blur and dim kept), the old unlabeled Default picture tile is Wallpaper, in every theme, both
+    /// destinations, day and night. The paths have the owner's App Windows shape.
+    @Test func savedSettingsShowAsTheSegmentTheyDraw() throws {
+        let saved = """
+        {
+            "app": {
+                "usesNight": true,
+                "day": { "style": "wallpaper", "picture": "/Wallpapers/Unsplash/C_NJKfnTR5A.jpg", "dim": 0, "blur": false,
+                         "solidRGB": 16777215, "usesGlassDimDefault": false },
+                "night": { "style": "wallpaper", "picture": "/Wallpapers/India.jpg", "dim": 0.5, "blur": true,
+                           "usesGlassDimDefault": false }
+            },
+            "editors": {
+                "usesNight": true,
+                "day": { "style": "wallpaper", "picture": "", "dim": 0.3, "blur": false },
+                "night": { "style": "plain", "picture": "/Wallpapers/India.jpg", "dim": 0.3, "blur": false, "solidRGB": 255 }
+            },
+            "dayStart": 420,
+            "nightStart": 1140
+        }
+        """
+        let prefs = try JSONDecoder().decode(BackgroundPreferences.self, from: Data(saved.utf8))
+        for theme in AppTheme.builtIns {
+            let app = prefs.backgrounds(for: .app, theme: theme), editors = prefs.backgrounds(for: .editors, theme: theme)
+            #expect(app.day.option == .picture && app.night.option == .picture)
+            #expect(app.night.picture == "/Wallpapers/India.jpg" && app.night.blur && app.night.dim == 0.5)
+            #expect(editors.day.option == .wallpaper && editors.day.readsAnyDesktopPicture == nil)
+            #expect(editors.night.option == .plain)
+        }
+
+        // A fresh install: Glass's theme default is Wallpaper, read from macOS's own folders only; other themes Grid.
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fresh = try JSONDecoder().decode(BackgroundPreferences.self,
+                                             from: JSONEncoder().encode(BackgroundPreferences(migrating: defaults)))
+        for theme in AppTheme.builtIns {
+            let day = fresh.backgrounds(for: .app, theme: theme).day
+            #expect(day.option == (theme.ground.backdrop == nil ? .grid : .wallpaper), "\(theme.id)")
+            #expect(day.readsAnyDesktopPicture == nil)
+            #expect(fresh.backgrounds(for: .editors, theme: theme).day.option == .grid)
+        }
+    }
+
+    /// What each segment stores. Wallpaper and Picture share a style; Transparent is a flag beside the style it keeps,
+    /// so a build without it still reads the settings (its decoder skips the flag) and draws that style.
+    @Test func eachSegmentStoresWhatAnOlderBuildCanRead() throws {
+        var choice = BackgroundChoice(style: .wallpaper, picture: "/Wallpapers/India.jpg", dim: 0.5, blur: true)
+        #expect(choice.select(.transparent) && choice.option == .transparent)
+        struct OlderChoice: Decodable { var style: WorkspaceBackground.Style; var picture: String; var dim: Double; var blur: Bool }
+        let older = try JSONDecoder().decode(OlderChoice.self, from: JSONEncoder().encode(choice))
+        #expect(older.style == .wallpaper && older.picture == "/Wallpapers/India.jpg" && older.blur)
+        #expect(try JSONDecoder().decode(BackgroundChoice.self, from: JSONEncoder().encode(choice)) == choice)
+
+        #expect(choice.select(.picture) && choice.option == .picture && choice.transparent == nil)
+        #expect(choice.select(.wallpaper) && choice.option == .wallpaper && choice.picture.isEmpty)
+        #expect(choice.readsAnyDesktopPicture == true)
+        // Picture with no picture of its own takes the newest in the list; with none, nothing changes.
+        #expect(!choice.select(.picture) && choice.option == .wallpaper)
+        #expect(choice.select(.picture, recent: "/Wallpapers/Newest.jpg") && choice.picture == "/Wallpapers/Newest.jpg")
+        // Grid and Solid Color keep the picture for when Picture comes back.
+        #expect(choice.select(.grid) && choice.option == .grid)
+        #expect(choice.select(.picture, recent: "/Wallpapers/Other.jpg") && choice.picture == "/Wallpapers/Newest.jpg")
+        #expect(choice.select(.plain) && choice.option == .plain && choice.dim == 0.5 && choice.blur)
     }
 
     @Test func gridStyleIsDefaultAndUnknownStyleFallsBackToGrid() throws {
