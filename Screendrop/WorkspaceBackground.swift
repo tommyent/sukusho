@@ -12,17 +12,11 @@ import ImageIO
 /// Window backgrounds in Settings › Appearance › Background.
 /// These settings apply to the app's windows on screen.
 nonisolated enum WorkspaceBackground {
+    /// What's stored. Settings and the palette offer `Option`s, which these and `BackgroundChoice`'s flags hold.
     enum Style: String, Codable, CaseIterable, Identifiable, Sendable {
         case grid, plain, wallpaper
 
         var id: Self { self }
-        var title: String {
-            switch self {
-            case .grid: "Grid"
-            case .plain: "Solid Color"
-            case .wallpaper: "Picture"
-            }
-        }
 
         /// Maps legacy `"dots"` preferences to `.grid` so saved settings
         /// migrate on load and rewrite as `"grid"` when next saved.
@@ -45,6 +39,24 @@ nonisolated enum WorkspaceBackground {
         }
     }
 
+    /// The Style control's choices, and what a window draws. Wallpaper is `.wallpaper` with no picture of its own
+    /// (the Mac's desktop picture), Picture `.wallpaper` with one. Transparent is a flag beside the style, so a build
+    /// without it draws the style it keeps instead of failing to read the settings.
+    enum Option: String, CaseIterable, Identifiable, Sendable {
+        case wallpaper, transparent, picture, plain, grid
+
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .wallpaper: "Wallpaper"
+            case .transparent: "Transparent"
+            case .picture: "Picture"
+            case .plain: "Solid Color"
+            case .grid: "Grid"
+            }
+        }
+    }
+
     static let styleKey = "workspaceBackground.style"
     static let wallpaperPathKey = "workspaceBackground.wallpaperPath"
     static let dimKey = "workspaceBackground.dim"
@@ -61,9 +73,9 @@ nonisolated enum WorkspaceBackground {
     private static let sizeStep: CGFloat = 256
 
     /// Reduce Transparency and Increase Contrast get the flat grey instead
-    /// of a photo; Grid and Plain draw as chosen.
-    static func shown(_ style: Style, reduceTransparency: Bool, increaseContrast: Bool) -> Style {
-        style == .wallpaper && (reduceTransparency || increaseContrast) ? .plain : style
+    /// of a photo or Transparent's glass; Grid and Plain draw as chosen.
+    static func shown(_ option: Option, reduceTransparency: Bool, increaseContrast: Bool) -> Option {
+        option == .grid || option == .plain || !(reduceTransparency || increaseContrast) ? option : .plain
     }
 
     /// How opaque the workspace grey is over the photo. Dark mode fades half
@@ -107,6 +119,9 @@ nonisolated enum WorkspaceBackground {
 enum BackgroundDestination: String, CaseIterable, Identifiable {
     case app = "App Windows", editors = "Editors"
     var id: Self { self }
+
+    /// A day or night background's key, which Settings' picture picks (`LatestPick`) and the palette share.
+    func slot(night: Bool) -> String { rawValue + (night ? "Night" : "Day") }
 }
 
 struct BackgroundChoice: Codable, Equatable {
@@ -116,6 +131,43 @@ struct BackgroundChoice: Codable, Equatable {
     var dim = WorkspaceBackground.defaultDim
     var blur = false
     var usesGlassDimDefault: Bool?
+    /// Transparent: the window shows what's behind it. Kept beside `style`, which older builds draw instead.
+    var transparent: Bool?
+    /// Wallpaper chosen in Settings or the palette: the desktop picture is read wherever it is, which may raise
+    /// macOS's folder prompt once, then. Without it (Glass's default, older settings) only macOS's own pictures are.
+    var readsAnyDesktopPicture: Bool?
+
+    var option: WorkspaceBackground.Option {
+        if transparent == true { return .transparent }
+        switch style {
+        case .grid: return .grid
+        case .plain: return .plain
+        case .wallpaper: return picture.isEmpty ? .wallpaper : .picture
+        }
+    }
+
+    /// Picks `option` as the Style control and the palette do. Picture takes the choice's own picture, else `recent`
+    /// (the newest in the pictures list); with neither, nothing changes and it returns false.
+    @discardableResult
+    mutating func select(_ option: WorkspaceBackground.Option, recent: String? = nil) -> Bool {
+        switch option {
+        case .transparent:
+            transparent = true
+            return true
+        case .grid: style = .grid
+        case .plain: style = .plain
+        case .wallpaper:
+            style = .wallpaper
+            picture = ""
+            readsAnyDesktopPicture = true
+        case .picture:
+            guard let path = picture.isEmpty ? recent : picture else { return false }
+            style = .wallpaper
+            picture = path
+        }
+        transparent = nil
+        return true
+    }
 
     func pictureEffects(for destination: BackgroundDestination, theme: AppTheme) -> AppTheme.Backdrop {
         let glass = destination == .app ? theme.ground.backdrop : nil
@@ -132,7 +184,7 @@ struct BackgroundChoice: Codable, Equatable {
         return dim
     }
 
-    var needsTextBacking: Bool { style == .wallpaper || (style == .plain && solidRGB != nil) }
+    var needsTextBacking: Bool { option == .plain ? solidRGB != nil : option != .grid }
 }
 
 struct DestinationBackgrounds: Codable, Equatable {
