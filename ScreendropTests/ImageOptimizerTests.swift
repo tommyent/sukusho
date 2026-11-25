@@ -2250,6 +2250,50 @@ private func isLossyWebP(_ url: URL) throws -> Bool {
         }
     }
 
+    /// Sol, round 1: a conversion keeps one frame, so an animation isn't converted, and says why. Optimizing an APNG
+    /// keeps its frames (oxipng).
+    @Test func animationsAreNotConvertedToStills() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        func frames(_ shades: [UInt64], as type: UTType, to name: String) throws -> URL {
+            let url = bench.folder.appending(path: name)
+            let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, shades.count, nil))
+            let delay = type == .gif ? [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.5]]
+                : [kCGImagePropertyPNGDictionary: [kCGImagePropertyAPNGDelayTime: 0.5]]
+            for seed in shades { CGImageDestinationAddImage(destination, Sample.screenshot(width: 160, height: 100, seed: seed), delay as CFDictionary) }
+            try #require(CGImageDestinationFinalize(destination))
+            return url
+        }
+        let gif = try frames([60, 61], as: .gif, to: "Moving.gif")
+        let apng = try frames([62, 63], as: .png, to: "Moving.png")
+        // An animated lossy WebP, put together from two lossy frames with the bundled webpmux.
+        var parts: [URL] = []
+        for seed: UInt64 in [64, 65] {
+            let still = try await bench.optimizer.optimize(try bench.file("frame-\(seed).png", Sample.screenshot(width: 160, height: 100, seed: seed)),
+                                                           to: .webP(quality: 80))
+            parts.append(still.url)
+        }
+        let webP = bench.folder.appending(path: "Moving.webp")
+        let mux = Process()
+        mux.executableURL = Bench.tools.appending(path: "webpmux")
+        mux.arguments = ["-frame", parts[0].path, "+500", "-frame", parts[1].path, "+500", "-loop", "0", "-o", webP.path]
+        try mux.run()
+        mux.waitUntilExit()
+        try #require(mux.terminationStatus == 0)
+
+        for source in [gif, apng, webP] {
+            try #require(CGImageSourceGetCount(try #require(CGImageSourceCreateWithURL(source as CFURL, nil))) == 2)
+            for target in [ImageOptimizationTarget.webP(quality: nil, photoQuality: 75), .webP(quality: 80), .jpeg(quality: 75)] {
+                let result = try await bench.optimizer.optimize(source, to: target)
+                #expect(result.outcome == .failed(ImageOptimizer.animatedReason), "\(source.lastPathComponent) \(target): \(result.outcome)")
+                #expect(result.url == source)
+            }
+        }
+        let optimized = try await bench.optimizer.optimize(apng, to: .smaller(jpegQuality: 75))
+        #expect([.alreadyOptimized, .optimized].contains(optimized.outcome), "\(optimized.outcome)")
+        #expect(CGImageSourceGetCount(try #require(CGImageSourceCreateWithURL(optimized.url as CFURL, nil))) == 2)
+    }
+
     @Test func aPhotoConvertsToLossyWebPWhateverLosslessSays() async throws {
         let bench = try Bench()
         defer { bench.remove() }

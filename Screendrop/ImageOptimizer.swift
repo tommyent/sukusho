@@ -186,6 +186,8 @@ nonisolated struct ImageOptimizer: Sendable {
 
     /// What a result says when macOS, or the file's own permissions, won't let Sukusho open the file.
     static let unreadableReason = "Sukusho isn't allowed to read this file."
+    /// What a conversion of an animation says: it would keep one frame.
+    static let animatedReason = "The image is animated, and converting it would keep only its first frame, so the original is used."
 
     /// True when opening the file is refused. A file that is missing, or isn't an image, is another matter.
     private static func isRefused(_ url: URL) -> Bool {
@@ -279,6 +281,11 @@ nonisolated struct ImageOptimizer: Sendable {
             throw Failure("The image is too large to optimize, so the original is used.")
         }
         let type = (CGImageSourceGetType(imageSource) as String?).flatMap { UTType($0) }
+        // A conversion writes one picture, so an animation's other frames would be lost. Optimizing keeps them: oxipng
+        // keeps an APNG's frames, and a JPEG's further images are previews, not frames.
+        if !target.keepsFormat, CGImageSourceGetCount(imageSource) > 1, type?.conforms(to: .jpeg) != true {
+            throw Failure(Self.animatedReason)
+        }
         // RGB, gray or another model: the pixels for WebP and for a re-encoded JPEG are written as RGB.
         let colorModel = properties?[kCGImagePropertyColorModel] as? String
         if case .webP = target, let colorModel,
