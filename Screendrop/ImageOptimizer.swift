@@ -290,7 +290,8 @@ nonisolated struct ImageOptimizer: Sendable {
         let log = scratch.appending(path: "errors.txt")
         let made: URL
         var target = target
-        if case .webP(quality: nil, photoQuality: let photoQuality?) = target, Self.isLossy(source, type: type) {
+        let isPhoto = Self.isLossy(source, type: type)
+        if case .webP(quality: nil, photoQuality: let photoQuality?) = target, isPhoto {
             target = .webP(quality: photoQuality)
         }
         // What the result is held against below: the target, or the JPEG quality a `.smaller` re-encode used.
@@ -345,8 +346,9 @@ nonisolated struct ImageOptimizer: Sendable {
                 case .balanced: "4"
                 case .smallest: "6"
                 }
-                // -sharp_yuv keeps the edges of small text; -alpha_q 100 keeps transparency exact.
-                arguments += ["-q", String(min(max(quality, 0), 100)), "-m", method, "-sharp_yuv", "-alpha_q", "100"]
+                // -sharp_yuv keeps the edges of small text, so not for a photo, where it costs 8% for no visible gain
+                // (SSIMULACRA 2 the same on a stock photo, 2026-11-25); -alpha_q 100 keeps transparency exact.
+                arguments += ["-q", String(min(max(quality, 0), 100)), "-m", method] + (isPhoto ? [] : ["-sharp_yuv"]) + ["-alpha_q", "100"]
             } else {
                 let level = switch effort {
                 case .fast: "3"
