@@ -23,6 +23,12 @@ import Testing
         #expect(OptimizedMark.isCurrent(file))
         #expect(OptimizedMark.isCurrent(file, effort: .fast))
         #expect(!OptimizedMark.isCurrent(file, effort: .balanced))
+        // A lossless pass never tried a JPEG's re-encode, so Optimize doesn't take its note for its own.
+        #expect(!OptimizedMark.isCurrent(file, triedReencoding: true))
+        OptimizedMark.set(1_000, on: file, effort: .fast, triedReencoding: true)
+        #expect(OptimizedMark.isCurrent(file, effort: .fast, triedReencoding: true))
+        #expect(OptimizedMark.isCurrent(file))
+        #expect(OptimizedMark.originalBytes(of: file) == 1_000)
         #expect(OptimizedMark.originalBytes(of: file) == 1_000)
         #expect(OptimizedMark.saving(of: file)?.percent == "↓40%")
 

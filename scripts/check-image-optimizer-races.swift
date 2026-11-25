@@ -2,6 +2,84 @@ import AppKit
 import Foundation
 
 extension OptimizerBenchmark {
+    /// Library Optimize on a packed photo (`library-photo <photo.jpg>`), in the app's code: the background pass for a
+    /// new capture stays lossless; Optimize re-encodes once the capture as captured is kept; a second Optimize changes
+    /// nothing; Revert to Original… brings the photo back byte for byte, for an edited capture too. Settings are the
+    /// defaults, as the owner has them.
+    static func checkLibraryPhoto(_ input: URL) async throws {
+        precondition(OptimizePreferences.optimize == .smaller(jpegQuality: 75) && OptimizePreferences.jpeg == .jpeg(quality: 75)
+                     && OptimizePreferences.webP == .webP(quality: nil, photoQuality: 75))
+        let store = ScreenshotHistoryStore.shared
+        let photo = try Data(contentsOf: input)
+        func pixels(_ url: URL) -> Data {
+            let image = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(url as CFURL, nil)!, 0, nil)!
+            return image.dataProvider!.data! as Data
+        }
+        func optimize(_ url: URL) async -> CaptureOptimizer.Outcome {
+            await CaptureOptimizer.optimizeInPlace(url, effort: OptimizePreferences.effort, target: OptimizePreferences.optimize)
+        }
+
+        func bytes(_ url: URL) -> Data? { try? Data(contentsOf: url) }
+
+        // A new capture: its background pass keeps every pixel, and its note doesn't stop Optimize.
+        let url = store.importScreenshot(from: input)
+        precondition(store.isHistoryURL(url) && ["jpg", "jpeg"].contains(url.pathExtension.lowercased()))
+        let marked = try await waitForMark(url, seconds: 30)
+        precondition(marked && pixels(url) == pixels(input) && !OptimizedMark.isCurrent(url, triedReencoding: true))
+        let start = clock.now
+        guard case .optimized(let result) = await optimize(url) else { fatalError("Library Optimize didn't re-encode the photo") }
+        let kept = ScreenshotHistoryStore.originalImageURL(for: url)
+        print("library-photo optimize", ms(start), "ms", result.sizeSummary, "re-encoded:", result.isReencoded)
+        precondition(result.isReencoded && Double(FileIdentity(url)!.byteCount) <= 0.6 * Double(photo.count))
+        precondition(bytes(kept) == photo && ScreenshotHistoryStore.keepsDifferentOriginal(for: url))
+        precondition(OptimizedMark.isCurrent(url, triedReencoding: true))
+
+        // Optimize again: nothing more, by the note, and without it by the floor. The kept original stays as it was.
+        let reencoded = pixels(url)
+        guard case .alreadyOptimized = await optimize(url) else { fatalError("A second Optimize changed the photo") }
+        OptimizedMark.clear(url)
+        if case .optimized(let again) = await optimize(url) { precondition(!again.isReencoded) }
+        precondition(pixels(url) == reencoded && bytes(kept) == photo)
+        print("library-photo second optimize: not re-encoded, original kept as it was")
+
+        // Revert to Original… is offered and brings the photo back, byte for byte.
+        try store.revertToOriginal(displayURL: url)
+        precondition(bytes(url) == photo && !ScreenshotHistoryStore.keepsDifferentOriginal(for: url))
+        print("library-photo revert: byte for byte")
+
+        // An edited capture: its render is re-encoded, the original kept at its first edit stays, and Revert brings that
+        // back and removes the edits, as it does today.
+        let capture = store.importScreenshot(from: input)
+        let captureMarked = try await waitForMark(capture, seconds: 30)
+        precondition(captureMarked)
+        let rendered = FileManager.default.homeDirectoryForCurrentUser.appending(path: "rendered.jpg")
+        let image = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(input as CFURL, nil)!, 0, nil)!
+        let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: image.colorSpace!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 40, y: 40, width: 400, height: 200))
+        let destination = CGImageDestinationCreateWithURL(rendered as CFURL, "public.jpeg" as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+        precondition(CGImageDestinationFinalize(destination))
+        let edited = try store.commitAnnotations(displayURL: capture, baseURL: capture, renderedURL: rendered,
+                                                 document: .init(shapes: [], background: .init()))
+        let editedOriginal = ScreenshotHistoryStore.originalImageURL(for: edited)
+        precondition(store.hasEditDocument(for: edited) && bytes(editedOriginal) == photo)
+        // The pass after editing keeps every pixel of the render.
+        let editedMarked = try await waitForMark(edited, seconds: 30)
+        precondition(editedMarked && pixels(edited) == pixels(rendered) && !OptimizedMark.isCurrent(edited, triedReencoding: true))
+        guard case .optimized(let editedResult) = await optimize(edited), editedResult.isReencoded else {
+            fatalError("Library Optimize didn't re-encode the edited photo")
+        }
+        precondition(bytes(editedOriginal) == photo)
+        print("library-photo edited optimize", editedResult.sizeSummary)
+        try store.revertToOriginal(displayURL: edited)
+        precondition(bytes(edited) == photo && !store.hasEditDocument(for: edited)
+                     && !FileManager.default.fileExists(atPath: ScreenshotHistoryStore.baseImageURL(for: edited).path))
+        print("library-photo edited revert: byte for byte, edits removed")
+    }
+
     static func checkConvertRaces(_ input: URL) async throws {
         let first = ImageOptimizationTarget.webP(quality: nil), other = ImageOptimizationTarget.webP(quality: 80)
         let missing = FileManager.default.homeDirectoryForCurrentUser.appending(path: "missing.png")

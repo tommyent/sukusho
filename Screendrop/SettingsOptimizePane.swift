@@ -153,7 +153,7 @@ struct OptimizeSettingsPane: View {
 
                 OptimizeQualitySlider(title: "JPEG quality", quality: $jpegQuality)
 
-                Text("JPEG quality is for Convert to JPEG, and for Optimize, which re-encodes a JPEG when that saves at least 10%.")
+                Text("JPEG quality is for Convert to JPEG, and for Optimize, which re-encodes a JPEG when that saves at least 10%. In the Library, Revert to Original… brings the original back.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
