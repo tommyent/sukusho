@@ -252,8 +252,10 @@ private struct GlassFrostBacking<S: Shape>: ViewModifier {
 
 extension View {
     /// Glass: apply consistent floating window chrome across every window that has a sidebar or inspector — transparent
-    /// titlebar on macOS 27+, lifted Liquid Glass pill under the window buttons, and floating glass side panes via
-    /// `LibraryFloatingSidebar`. Classic, Chip, Reduce Transparency and Increase Contrast restore the native layout.
+    /// titlebar on macOS 27+, the window buttons measured for the pieces that line up with them and given the title
+    /// pill's glass while no sidebar pane is under them (`GlassWindowButtonFrame`), and floating glass side panes via
+    /// `LibraryFloatingSidebar`. On in every theme
+    /// (`FloatingGlassChrome`); Reduce Transparency and Increase Contrast restore the native layout.
     func glassWindowChrome(
         window: NSWindow? = nil,
         hasSidebar: Bool,
@@ -269,7 +271,7 @@ extension View {
         ))
     }
 
-    /// Glass: place the collapse-sidebar glass circle with shadow inside a floating left sidebar's top-trailing corner.
+    /// Glass: place the Hide Sidebar toggle (`GlassPaneToggleButton`) in a floating left sidebar's top-trailing corner.
     func glassSidebarCollapseOverlay(
         enabled: Bool,
         metrics: GlassWindowButtonMetrics,
@@ -281,6 +283,7 @@ extension View {
                     title: "Hide Sidebar",
                     symbol: "sidebar.left",
                     diameter: metrics.diameter,
+                    inPane: true,
                     action: action
                 )
                 .padding(.top, metrics.topInsideFloatingPane)
@@ -306,6 +309,7 @@ extension View {
                     title: "Hide Inspector",
                     symbol: "sidebar.right",
                     diameter: metrics.diameter,
+                    inPane: true,
                     action: action
                 )
                 .disabled(isDisabled)
@@ -318,8 +322,8 @@ extension View {
         }
     }
 
-    /// Glass: a glass circle with shadow in the window's top-right corner, where the floating inspector's top-right
-    /// corner would be, to bring a hidden inspector back.
+    /// Glass: a toggle (`GlassPaneToggleButton`) in the window's top-right corner, where the floating inspector's
+    /// top-right corner would be, to bring a hidden inspector back.
     func glassInspectorToggleOverlay(
         enabled: Bool,
         isPresented: Binding<Bool>,
@@ -463,38 +467,83 @@ extension FloatingSidebarRow where Icon == Image {
     }
 }
 
-/// Circular Liquid Glass sidebar/inspector toggle button matching the window-button pill's glass, height and shadow.
+/// The floating chrome's sidebar and inspector toggle, in the window title's ink, as tall as the box around the window
+/// buttons (`diameter`). Floating over the picture it wears the title pill's glass, as the window buttons' capsule
+/// does (sd-11go); inside an open floating pane (`inPane`) the pane's glass is its backing, so it adds none. In a
+/// toolbar (`inToolbar`: Settings' Show Sidebar, the editor's and Studio's Show Inspector) its icon sits inside the
+/// glass.
 struct GlassPaneToggleButton: View {
     let title: String
     let symbol: String
     let diameter: CGFloat
+    var inPane = false
+    var inToolbar = false
     let action: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let icon = Label(title, systemImage: symbol)
+            .labelStyle(.iconOnly)
+            .font(.system(size: max(12, diameter * 0.46), weight: .semibold))
+            .foregroundStyle(AppTheme.glassTitleInk(dark: colorScheme == .dark).color)
+            .frame(width: diameter, height: diameter)
         Button(action: action) {
-            Label(title, systemImage: symbol)
-                .labelStyle(.iconOnly)
-                .font(.system(size: max(12, diameter * 0.46), weight: .semibold))
-                .foregroundStyle(Color.primary)
-                .frame(width: diameter, height: diameter)
-                .background {
-                    // The window-button pill's lift (`applyLiftShadow`), drawn in SwiftUI and only outside the circle,
-                    // so no AppKit host has to stop clipping for it and the glass isn't darkened from below.
-                    Circle()
-                        .fill(.black)
-                        .shadow(color: .black.opacity(0.22), radius: 4, y: 2)
-                        .mask {
-                            Rectangle().padding(-16)
-                                .overlay { Circle().fill(.black).blendMode(.destinationOut) }
-                                .compositingGroup()
-                        }
-                        .allowsHitTesting(false)
+            Group {
+                if inPane {
+                    icon
+                } else if inToolbar {
+                    // In a toolbar item a glass background lands above the icon, which then shows through the glass
+                    // (sd-q6eg), so there the icon goes inside the glass view.
+                    CapsuleGlassContaining(content: icon).frame(width: diameter, height: diameter)
+                } else {
+                    icon.background { CapsuleGlass().allowsHitTesting(false) }
                 }
-                .background { CapsuleGlass().allowsHitTesting(false) }
-                .contentShape(Circle())
+            }
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(title)
+    }
+}
+
+/// The title pill's glass with SwiftUI content inside it (its `contentView`), so the content draws above the glass
+/// wherever it's hosted.
+struct CapsuleGlassContaining<Content: View>: NSViewRepresentable {
+    let content: Content
+
+    func makeNSView(context: Context) -> CapsuleGlassView {
+        let glass = CapsuleGlassView()
+        glass.style = .regular
+        glass.contentView = NSHostingView(rootView: content)
+        return glass
+    }
+
+    func updateNSView(_ glass: CapsuleGlassView, context: Context) {
+        (glass.contentView as? NSHostingView<Content>)?.rootView = content
+    }
+}
+
+/// The editor's and Studio's toolbar Show/Hide Inspector. Under the floating chrome the toolbar shows it only while
+/// the inspector is hidden (the inspector's edge has the Hide toggle), as the same toggle (`GlassPaneToggleButton`);
+/// under Reduce Transparency and Increase Contrast it's the native toolbar button.
+struct InspectorToolbarToggle: View {
+    let isPresented: Bool
+    let floatingChrome: Bool
+    let diameter: CGFloat
+    let action: () -> Void
+
+    var body: some View {
+        let title = isPresented ? "Hide Inspector" : "Show Inspector"
+        if floatingChrome {
+            GlassPaneToggleButton(title: title, symbol: "sidebar.right", diameter: diameter, inToolbar: true, action: action)
+        } else {
+            Button(action: action) {
+                Label(title, systemImage: "sidebar.right")
+                    .labelStyle(.iconOnly)
+            }
+            .help(title)
+        }
     }
 }
 
@@ -526,13 +575,13 @@ private struct GlassWindowChromeModifier: ViewModifier {
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
                 if let window = host.window, note.object as? NSWindow === window {
-                    LibraryWindowButtonCapsule.detach(window)
+                    GlassWindowButtonFrame.detach(window)
                     restoreTitlebar(on: window)
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { note in
                 if let window = host.window, note.object as? NSWindow === window {
-                    _ = LibraryWindowButtonCapsule.update(window, shown: false)
+                    _ = GlassWindowButtonFrame.update(window, shown: false)
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
@@ -545,7 +594,7 @@ private struct GlassWindowChromeModifier: ViewModifier {
                     fullScreenRevision += 1
                 }
             }
-            .task(id: "\(floatingChrome)#\(windowID?.hashValue ?? 0)#\(fullScreenRevision)") {
+            .task(id: "\(floatingChrome)#\(windowID?.hashValue ?? 0)#\(fullScreenRevision)#\(hasSidebar && sidebarVisible)") {
                 if #available(macOS 27, *), let window = host.window {
                     if floatingChrome {
                         if titlebarBeforeGlass == nil {
@@ -558,8 +607,10 @@ private struct GlassWindowChromeModifier: ViewModifier {
                     }
                 }
                 let metricsBinding = $metrics
+                // An open sidebar pane backs the window buttons; otherwise they float over the picture on glass.
+                let glass = !(hasSidebar && sidebarVisible)
                 for _ in 0..<10 {
-                    let done = LibraryWindowButtonCapsule.update(host.window, shown: floatingChrome) { measured in
+                    let done = GlassWindowButtonFrame.update(host.window, shown: floatingChrome, glass: glass) { measured in
                         if measured != metricsBinding.wrappedValue { metricsBinding.wrappedValue = measured }
                     }
                     if done { break }

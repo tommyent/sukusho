@@ -270,13 +270,13 @@ private struct RecordingStudioContent: View {
     }
 
     private var inspectorToggleButton: some View {
-        Button {
+        InspectorToolbarToggle(
+            isPresented: isInspectorPresented,
+            floatingChrome: floatingChrome,
+            diameter: glassMetrics.diameter
+        ) {
             isInspectorPresented.toggle()
-        } label: {
-            Label(isInspectorPresented ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.right")
-                .labelStyle(.iconOnly)
         }
-        .help(isInspectorPresented ? "Hide Inspector" : "Show Inspector")
     }
 
     /// The name the recording's Library card shows; a bare movie's is its file name.
