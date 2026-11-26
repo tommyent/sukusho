@@ -1,0 +1,174 @@
+// Built by check-glass-chrome.sh with today's sources (sd-11go): the floating chrome's height, the box around macOS's
+// window buttons and its glass, and the pane toggles with and without glass, in never-shown windows. Prints each
+// check and exits 1 if any fails. Usage: check-glass-chrome <output folder>
+import AppKit
+import SwiftUI
+
+@main enum GlassChromeCheck {
+    static var failures = 0
+
+    static func expect(_ ok: Bool, _ what: String) {
+        print((ok ? "ok    " : "FAIL  ") + what)
+        if !ok { failures += 1 }
+    }
+
+    static func main() {
+        let out = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        geometry()
+        toggles(out: out)
+        hosts()
+        print(failures == 0 ? "Glass chrome check passed" : "Glass chrome check FAILED: \(failures)")
+        exit(failures == 0 ? 0 : 1)
+    }
+
+    /// A window with a unified toolbar, as the Library, Settings, the editor and Studio have; never shown.
+    static func makeWindow(width: CGFloat = 1180, content: NSView = NSView()) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 760),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.toolbar = NSToolbar(identifier: "GlassChromeCheck")
+        window.toolbarStyle = .unified
+        window.titleVisibility = .hidden
+        window.contentView = content
+        window.layoutIfNeeded()
+        return window
+    }
+
+    static func spin() { RunLoop.main.run(until: Date().addingTimeInterval(0.3)) }
+
+    /// Every glass view under `view` that would draw (not hidden, itself or above).
+    static func shownGlass(in view: NSView) -> [NSGlassEffectView] {
+        var found: [NSGlassEffectView] = []
+        func walk(_ view: NSView) {
+            guard !view.isHidden else { return }
+            if let glass = view as? NSGlassEffectView { found.append(glass) }
+            view.subviews.forEach(walk)
+        }
+        walk(view)
+        return found
+    }
+
+    /// The 34 pt box around macOS's own buttons, measured in a real window, and its capsule per state.
+    static func geometry() {
+        let fallback = GlassWindowButtonMetrics.fallback
+        expect(GlassWindowButtonMetrics.height == 34, "the floating chrome is 34 pt tall")
+        expect(fallback.diameter == 34 && fallback.centerY == 26, "the first frame's box is 34 pt, centered on y 26")
+        for width: CGFloat in [620, 1180, 2400] {
+            let window = makeWindow(width: width)
+            var measured: GlassWindowButtonMetrics?
+            let placed = GlassWindowButtonFrame.update(window, shown: true, glass: true) { measured = $0 }
+            spin()
+            guard placed, let measured, let frame = window.contentView?.superview,
+                  let close = window.standardWindowButton(.closeButton) else {
+                expect(false, "\(Int(width)) pt window: the box was placed and measured")
+                continue
+            }
+            let rect = close.convert(close.bounds, to: frame)
+            let closeCenter = frame.isFlipped ? rect.midY : frame.bounds.height - rect.midY
+            expect(measured.diameter == 34, "\(Int(width)) pt window: the box is 34 pt tall (\(measured.diameter))")
+            expect(abs(measured.centerY - closeCenter) <= 0.5,
+                   "\(Int(width)) pt window: centered on the close button (\(measured.centerY) vs \(closeCenter))")
+            let box = frame.subviews.compactMap { $0 as? WindowButtonFrameView }
+            expect(box.count == 1, "\(Int(width)) pt window: one box")
+            expect(box.first.map { shownGlass(in: $0).count } == 1, "\(Int(width)) pt window: floating, it shows a glass capsule")
+            _ = GlassWindowButtonFrame.update(window, shown: true, glass: false)
+            expect(box.first.map { shownGlass(in: $0).isEmpty } == true, "\(Int(width)) pt window: in the sidebar pane, no capsule")
+            expect(box.first?.hitTest(NSPoint(x: 5, y: 5)) == nil, "\(Int(width)) pt window: the box takes no clicks")
+            GlassWindowButtonFrame.detach(window)
+            window.close()
+        }
+    }
+
+    /// A toggle in a never-shown window: whether it shows glass, and its size.
+    static func host(_ view: some View, scheme: ColorScheme = .light) -> (glass: Int, size: NSSize) {
+        let hosting = NSHostingView(rootView: AnyView(view.environment(\.colorScheme, scheme)))
+        hosting.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        let window = makeWindow(content: hosting)
+        hosting.layoutSubtreeIfNeeded()
+        spin()
+        defer { window.close() }
+        // SwiftUI's own size: a hosting view's fittingSize in a toolbar window adds the window's safe area.
+        let size = NSHostingController(rootView: AnyView(view)).sizeThatFits(in: NSSize(width: 1000, height: 1000))
+        return (shownGlass(in: hosting).count, size)
+    }
+
+    /// The toggles over the picture wear the title pill's glass; inside a pane they have none, and on a uniform
+    /// background nothing but the icon is drawn (no disc, ring or shadow).
+    static func toggles(out: URL) {
+        let control = host(CapsuleGlass().frame(width: 80, height: 34))
+        expect(control.glass == 1, "control: the title pill's glass (CapsuleGlass) is found when hosted")
+        for scheme in [ColorScheme.light, .dark] {
+            let name = scheme == .dark ? "dark" : "light"
+            let floating = host(GlassPaneToggleButton(title: "Show Sidebar", symbol: "sidebar.left", diameter: 34) {}, scheme: scheme)
+            expect(floating.glass == 1, "\(name): a floating toggle wears glass")
+            expect(floating.size == NSSize(width: 34, height: 34), "\(name): a floating toggle is 34 x 34 pt (\(floating.size))")
+            let inPane = host(GlassPaneToggleButton(title: "Hide Sidebar", symbol: "sidebar.left", diameter: 34, inPane: true) {}, scheme: scheme)
+            expect(inPane.glass == 0, "\(name): a toggle in a pane wears no glass of its own")
+            expect(inPane.size == NSSize(width: 34, height: 34), "\(name): a toggle in a pane is 34 x 34 pt (\(inPane.size))")
+            bareRender(scheme: scheme, out: out)
+        }
+    }
+
+    /// The in-pane toggle on a uniform grey at 2x: every pixel more than 14 pt from its center is the grey. A control
+    /// with a faint disc behind the same toggle must fail that, or the check would see nothing.
+    static func bareRender(scheme: ColorScheme, out: URL) {
+        let name = scheme == .dark ? "dark" : "light"
+        let toggle = GlassPaneToggleButton(title: "Hide Sidebar", symbol: "sidebar.left", diameter: 34, inPane: true) {}
+        guard let real = render(toggle, scheme: scheme, file: "in-pane-toggle-\(name)-2x.png", out: out),
+              let disc = render(toggle.background(Circle().fill(.black.opacity(0.06))), scheme: scheme,
+                                file: "control-disc-\(name)-2x.png", out: out) else {
+            expect(false, "\(name): the in-pane toggle renders")
+            return
+        }
+        expect(real.size == 68, "\(name): the in-pane toggle renders 68 x 68 px at 2x (\(real.size))")
+        expect(real.inked > 50, "\(name): its icon is drawn (\(real.inked) px)")
+        expect(real.off == 0, "\(name): nothing is drawn more than 14 pt from its center: no disc, ring or shadow (\(real.off) px)")
+        expect(disc.off > 0, "\(name): control: a faint disc behind it is caught (\(disc.off) px)")
+    }
+
+    /// Renders `view` on a uniform grey at 2x and counts the pixels that differ from the grey more than 14 pt from the
+    /// center (`off`) and within it (`inked`).
+    static func render(_ view: some View, scheme: ColorScheme, file: String, out: URL) -> (size: Int, off: Int, inked: Int)? {
+        let grey = Color(.sRGB, red: 0.5, green: 0.5, blue: 0.5)
+        let renderer = ImageRenderer(content: view.background(grey).environment(\.colorScheme, scheme))
+        renderer.scale = 2
+        var image: CGImage?
+        NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance { image = renderer.cgImage }
+        guard let image else { return nil }
+        let width = image.width, height = image.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let flags = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: flags)!
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: out.appending(path: file))
+        let reference = Array(pixels[0..<4])
+        var off = 0, inked = 0
+        let cx = Double(width) / 2, cy = Double(height) / 2
+        for y in 0..<height {
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                let same = zip(pixels[i..<i + 4], reference).allSatisfy { abs(Int($0) - Int($1)) <= 1 }
+                if hypot(Double(x) + 0.5 - cx, Double(y) + 0.5 - cy) > 28 { if !same { off += 1 } } else if !same { inked += 1 }
+            }
+        }
+        return (width == height ? width : -1, off, inked)
+    }
+
+    /// The shared Show and Hide controls every host uses (check-glass-chrome.sh holds each host to them).
+    static func hosts() {
+        let metrics = GlassWindowButtonMetrics.fallback
+        let pane = Color.clear.frame(width: 300, height: 200)
+        expect(host(pane.glassSidebarCollapseOverlay(enabled: true, metrics: metrics) {}).glass == 0,
+               "Hide Sidebar, in the sidebar pane (Library, Settings): no glass of its own")
+        expect(host(pane.glassInspectorCollapseOverlay(enabled: true, metrics: metrics) {}).glass == 0,
+               "Hide Inspector, on the inspector pane (Library, editor, Studio): no glass of its own")
+        expect(host(pane.glassInspectorToggleOverlay(enabled: true, isPresented: .constant(false), metrics: metrics)).glass == 1,
+               "Show Inspector, in the Library's corner: glass")
+        expect(host(InspectorToolbarToggle(isPresented: false, floatingChrome: true, diameter: 34) {}).glass == 1,
+               "Show Inspector, in the editor's and Studio's toolbar: the shared toggle, with glass")
+        expect(host(InspectorToolbarToggle(isPresented: false, floatingChrome: false, diameter: 34) {}).glass == 0,
+               "Show Inspector under Reduce Transparency or Increase Contrast: the native button, no glass")
+    }
+}
