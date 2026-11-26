@@ -252,9 +252,9 @@ private struct GlassFrostBacking<S: Shape>: ViewModifier {
 
 extension View {
     /// Glass: apply consistent floating window chrome across every window that has a sidebar or inspector — transparent
-    /// titlebar on macOS 27+, lifted Liquid Glass pill under the window buttons, and floating glass side panes via
-    /// `LibraryFloatingSidebar`. On in every theme (`FloatingGlassChrome`); Reduce Transparency and Increase Contrast
-    /// restore the native layout.
+    /// titlebar on macOS 27+, the window buttons measured for the pieces that line up with them
+    /// (`GlassWindowButtonFrame`), and floating glass side panes via `LibraryFloatingSidebar`. On in every theme
+    /// (`FloatingGlassChrome`); Reduce Transparency and Increase Contrast restore the native layout.
     func glassWindowChrome(
         window: NSWindow? = nil,
         hasSidebar: Bool,
@@ -270,7 +270,7 @@ extension View {
         ))
     }
 
-    /// Glass: place the collapse-sidebar glass circle with shadow inside a floating left sidebar's top-trailing corner.
+    /// Glass: place the Hide Sidebar toggle (`GlassPaneToggleButton`) in a floating left sidebar's top-trailing corner.
     func glassSidebarCollapseOverlay(
         enabled: Bool,
         metrics: GlassWindowButtonMetrics,
@@ -319,8 +319,8 @@ extension View {
         }
     }
 
-    /// Glass: a glass circle with shadow in the window's top-right corner, where the floating inspector's top-right
-    /// corner would be, to bring a hidden inspector back.
+    /// Glass: a toggle (`GlassPaneToggleButton`) in the window's top-right corner, where the floating inspector's
+    /// top-right corner would be, to bring a hidden inspector back.
     func glassInspectorToggleOverlay(
         enabled: Bool,
         isPresented: Binding<Bool>,
@@ -464,34 +464,27 @@ extension FloatingSidebarRow where Icon == Image {
     }
 }
 
-/// Circular Liquid Glass sidebar/inspector toggle button matching the window-button pill's glass, height and shadow.
+/// The floating chrome's sidebar and inspector toggle: a bare icon in the window title's ink, with no glass behind it,
+/// as macOS's window buttons have none (sd-11go), in a hit area as tall as the box around them (`diameter`).
 struct GlassPaneToggleButton: View {
     let title: String
     let symbol: String
     let diameter: CGFloat
     let action: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let dark = colorScheme == .dark
         Button(action: action) {
             Label(title, systemImage: symbol)
                 .labelStyle(.iconOnly)
                 .font(.system(size: max(12, diameter * 0.46), weight: .semibold))
-                .foregroundStyle(Color.primary)
+                .foregroundStyle(AppTheme.glassTitleInk(dark: dark).color)
+                // A soft shadow against the ink, so the icon still reads over a bright picture; dark ink gets a light
+                // one, tighter and stronger, as a soft light shadow hardly shows over a dark picture.
+                .shadow(color: dark ? .black.opacity(0.5) : .white.opacity(0.9), radius: dark ? 2.5 : 2, y: dark ? 1 : 0)
                 .frame(width: diameter, height: diameter)
-                .background {
-                    // The window-button pill's lift (`applyLiftShadow`), drawn in SwiftUI and only outside the circle,
-                    // so no AppKit host has to stop clipping for it and the glass isn't darkened from below.
-                    Circle()
-                        .fill(.black)
-                        .shadow(color: .black.opacity(0.22), radius: 4, y: 2)
-                        .mask {
-                            Rectangle().padding(-16)
-                                .overlay { Circle().fill(.black).blendMode(.destinationOut) }
-                                .compositingGroup()
-                        }
-                        .allowsHitTesting(false)
-                }
-                .background { CapsuleGlass().allowsHitTesting(false) }
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -527,13 +520,13 @@ private struct GlassWindowChromeModifier: ViewModifier {
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
                 if let window = host.window, note.object as? NSWindow === window {
-                    LibraryWindowButtonCapsule.detach(window)
+                    GlassWindowButtonFrame.detach(window)
                     restoreTitlebar(on: window)
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { note in
                 if let window = host.window, note.object as? NSWindow === window {
-                    _ = LibraryWindowButtonCapsule.update(window, shown: false)
+                    _ = GlassWindowButtonFrame.update(window, shown: false)
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
@@ -560,7 +553,7 @@ private struct GlassWindowChromeModifier: ViewModifier {
                 }
                 let metricsBinding = $metrics
                 for _ in 0..<10 {
-                    let done = LibraryWindowButtonCapsule.update(host.window, shown: floatingChrome) { measured in
+                    let done = GlassWindowButtonFrame.update(host.window, shown: floatingChrome) { measured in
                         if measured != metricsBinding.wrappedValue { metricsBinding.wrappedValue = measured }
                     }
                     if done { break }

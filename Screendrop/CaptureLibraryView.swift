@@ -293,7 +293,7 @@ struct CaptureLibraryView: View {
     // Detail-scoped overlay keeps the title and search pills clear of the floating sidebar and inspector panels.
     private var glassDetailHeader: some View {
         let sidebarHidden = columnVisibility == .detailOnly
-        let headerHeight = max(34, glassMetrics.diameter)
+        let headerHeight = glassMetrics.diameter
         let trailingReserve = inspectorVisible
             ? 12
             : LibraryFloatingSidebar.outerInset + glassMetrics.paneTrailingInset + glassMetrics.diameter + 8
@@ -311,7 +311,7 @@ struct CaptureLibraryView: View {
                 .font(.headline)
                 .lineLimit(1)
                 .padding(.horizontal, 12)
-                .frame(height: 34)
+                .frame(height: headerHeight)
                 .background { CapsuleGlass().allowsHitTesting(false) }
             Spacer(minLength: 12)
             searchField(onGlass: true)
@@ -900,7 +900,7 @@ struct CaptureLibraryView: View {
         }
         .padding(.horizontal, onGlass ? 8 : 0)
         .frame(minWidth: 120, idealWidth: 320, maxWidth: 320)
-        .frame(height: onGlass ? 34 : nil)
+        .frame(height: onGlass ? glassMetrics.diameter : nil)
         .background {
             if onGlass { CapsuleGlass().allowsHitTesting(false) }
         }
@@ -1048,6 +1048,22 @@ private struct LibrarySearchField: NSViewRepresentable {
 
 /// Liquid Glass capsule shared by floating controls.
 final class CapsuleGlassView: NSGlassEffectView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if newSize.height > 0 { cornerRadius = newSize.height / 2 }
+    }
+
+    override func layout() {
+        super.layout()
+        if bounds.height > 0 { cornerRadius = bounds.height / 2 }
+    }
+}
+
+/// An invisible box `GlassWindowButtonMetrics.height` tall around macOS's window buttons, pinned to them, whose frame
+/// is reported as the metrics the pane toggles and the Library's header follow. It draws nothing.
+final class WindowButtonFrameView: NSView {
     var onFrameMetrics: ((GlassWindowButtonMetrics) -> Void)?
     private var lastReportedMetrics: GlassWindowButtonMetrics?
 
@@ -1065,13 +1081,11 @@ final class CapsuleGlassView: NSGlassEffectView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        if newSize.height > 0 { cornerRadius = newSize.height / 2 }
         reportMetricsIfNeeded()
     }
 
     override func layout() {
         super.layout()
-        if bounds.height > 0 { cornerRadius = bounds.height / 2 }
         reportMetricsIfNeeded()
     }
 
@@ -1088,15 +1102,6 @@ final class CapsuleGlassView: NSGlassEffectView {
         lastReportedMetrics = metrics
         DispatchQueue.main.async { onFrameMetrics(metrics) }
     }
-
-    func applyLiftShadow() {
-        wantsLayer = true
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.22)
-        shadow.shadowBlurRadius = 8
-        shadow.shadowOffset = NSSize(width: 0, height: -2)
-        self.shadow = shadow
-    }
 }
 
 struct CapsuleGlass: NSViewRepresentable {
@@ -1110,7 +1115,7 @@ struct CapsuleGlass: NSViewRepresentable {
     func updateNSView(_ view: CapsuleGlassView, context: Context) {}
 }
 
-/// Measured geometry of a window's Glass traffic-light pill, in top-down window coordinates.
+/// Measured geometry of the box around a window's buttons (`WindowButtonFrameView`), in top-down window coordinates.
 struct GlassWindowButtonMetrics: Equatable {
     let top: CGFloat
     let diameter: CGFloat
@@ -1118,24 +1123,34 @@ struct GlassWindowButtonMetrics: Equatable {
     let leading: CGFloat
 
     var centerY: CGFloat { top + diameter / 2 }
-    var topInsideFloatingPane: CGFloat { max(4, top - LibraryFloatingSidebar.verticalInset) }
+    // Floor 0, not 4: the 34 pt box starts 1 pt inside the floating pane, and the hide toggles stay level with it.
+    var topInsideFloatingPane: CGFloat { max(0, top - LibraryFloatingSidebar.verticalInset) }
     var paneTrailingInset: CGFloat { max(6, leading - LibraryFloatingSidebar.outerInset) }
 
-    static let fallback = GlassWindowButtonMetrics(top: 12, diameter: 28, trailing: 86, leading: 14)
+    /// The one height of the floating chrome (sd-11go): the box around macOS's window buttons, the sidebar and inspector
+    /// toggles (which take its measured `diameter`), and the Library's glass title and search pills.
+    static let height: CGFloat = 34
+
+    /// Until the first measurement: macOS's 14 pt buttons with the close button's top at 19 and left at 21, and the
+    /// zoom button's right at 79.
+    static let fallback: GlassWindowButtonMetrics = {
+        let padding = (height - 14) / 2
+        return GlassWindowButtonMetrics(top: 19 - padding, diameter: height, trailing: 79 + padding, leading: 21 - padding)
+    }()
 }
 
-/// Glass: a Liquid Glass capsule under macOS's own close, minimize and zoom buttons ("option A"), matching the title
-/// pill (`CapsuleGlassView`). The standard buttons stay untouched in the titlebar above it, so hover glyphs, the green
-/// button's menu, inactive dimming and VoiceOver/accessibility all stay native.
-enum LibraryWindowButtonCapsule {
-    private static let id = NSUserInterfaceItemIdentifier("LibraryWindowButtonCapsule")
-    private static let padding: CGFloat = 7
+/// Floating chrome: macOS's own close, minimize and zoom buttons stay bare in the titlebar, with no glass behind them
+/// (sd-11go), so hover glyphs, the green button's menu, inactive dimming and VoiceOver/accessibility all stay native.
+/// An invisible `WindowButtonFrameView` pinned around them measures where they sit, for the pieces that line up with
+/// them.
+enum GlassWindowButtonFrame {
+    private static let id = NSUserInterfaceItemIdentifier("GlassWindowButtonFrame")
 
     /// Releases callback closures attached to the window frame when the window closes.
     static func detach(_ window: NSWindow?) {
         guard let frame = window?.contentView?.superview else { return }
-        for case let capsule as CapsuleGlassView in frame.subviews where capsule.identifier == id {
-            capsule.onFrameMetrics = nil
+        for case let box as WindowButtonFrameView in frame.subviews where box.identifier == id {
+            box.onFrameMetrics = nil
         }
     }
 
@@ -1160,29 +1175,28 @@ enum LibraryWindowButtonCapsule {
             return false
         }
         if existing.count == 1,
-           let capsule = existing[0] as? CapsuleGlassView,
-           frame.constraints.contains(where: { $0.firstItem === capsule && $0.isActive }) {
-            capsule.onFrameMetrics = onMetrics
-            capsule.reportMetricsIfNeeded()
+           let box = existing[0] as? WindowButtonFrameView,
+           frame.constraints.contains(where: { $0.firstItem === box && $0.isActive }) {
+            box.onFrameMetrics = onMetrics
+            box.reportMetricsIfNeeded()
             return true
         }
         existing.forEach { $0.removeFromSuperview() }
+        // The same padding on every side, so the box is `GlassWindowButtonMetrics.height` tall around the buttons.
+        let padding = (GlassWindowButtonMetrics.height - close.frame.height) / 2
         var titlebar: NSView = close
         while let up = titlebar.superview, up !== frame { titlebar = up }
         let buttonBounds = close.convert(close.bounds, to: frame).union(zoom.convert(zoom.bounds, to: frame))
-        let capsule = CapsuleGlassView(frame: buttonBounds.insetBy(dx: -padding, dy: -padding))
-        capsule.identifier = id
-        capsule.style = .regular
-        capsule.cornerRadius = capsule.bounds.height / 2
-        capsule.applyLiftShadow()
-        capsule.onFrameMetrics = onMetrics
-        capsule.translatesAutoresizingMaskIntoConstraints = false
-        frame.addSubview(capsule, positioned: .below, relativeTo: titlebar)
+        let box = WindowButtonFrameView(frame: buttonBounds.insetBy(dx: -padding, dy: -padding))
+        box.identifier = id
+        box.onFrameMetrics = onMetrics
+        box.translatesAutoresizingMaskIntoConstraints = false
+        frame.addSubview(box, positioned: .below, relativeTo: titlebar)
         NSLayoutConstraint.activate([
-            capsule.leadingAnchor.constraint(equalTo: close.leadingAnchor, constant: -padding),
-            capsule.trailingAnchor.constraint(equalTo: zoom.trailingAnchor, constant: padding),
-            capsule.topAnchor.constraint(equalTo: close.topAnchor, constant: -padding),
-            capsule.bottomAnchor.constraint(equalTo: close.bottomAnchor, constant: padding),
+            box.leadingAnchor.constraint(equalTo: close.leadingAnchor, constant: -padding),
+            box.trailingAnchor.constraint(equalTo: zoom.trailingAnchor, constant: padding),
+            box.topAnchor.constraint(equalTo: close.topAnchor, constant: -padding),
+            box.bottomAnchor.constraint(equalTo: close.bottomAnchor, constant: padding),
         ])
         let closeRect = close.convert(close.bounds, to: frame)
         let zoomRect = zoom.convert(zoom.bounds, to: frame)
