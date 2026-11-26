@@ -127,7 +127,8 @@ struct SettingsView: View {
                     GlassPaneToggleButton(
                         title: "Show Sidebar",
                         symbol: "sidebar.left",
-                        diameter: glassMetrics.diameter
+                        diameter: glassMetrics.diameter,
+                        inToolbar: true
                     ) {
                         withAnimation { columnVisibility = .all }
                     }

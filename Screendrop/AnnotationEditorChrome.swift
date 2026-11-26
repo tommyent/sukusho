@@ -469,28 +469,58 @@ extension FloatingSidebarRow where Icon == Image {
 
 /// The floating chrome's sidebar and inspector toggle, in the window title's ink, as tall as the box around the window
 /// buttons (`diameter`). Floating over the picture it wears the title pill's glass, as the window buttons' capsule
-/// does (sd-11go); inside an open floating pane (`inPane`) the pane's glass is its backing, so it adds none.
+/// does (sd-11go); inside an open floating pane (`inPane`) the pane's glass is its backing, so it adds none. In a
+/// toolbar (`inToolbar`: Settings' Show Sidebar, the editor's and Studio's Show Inspector) its icon sits inside the
+/// glass.
 struct GlassPaneToggleButton: View {
     let title: String
     let symbol: String
     let diameter: CGFloat
     var inPane = false
+    var inToolbar = false
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let icon = Label(title, systemImage: symbol)
+            .labelStyle(.iconOnly)
+            .font(.system(size: max(12, diameter * 0.46), weight: .semibold))
+            .foregroundStyle(AppTheme.glassTitleInk(dark: colorScheme == .dark).color)
+            .frame(width: diameter, height: diameter)
         Button(action: action) {
-            Label(title, systemImage: symbol)
-                .labelStyle(.iconOnly)
-                .font(.system(size: max(12, diameter * 0.46), weight: .semibold))
-                .foregroundStyle(AppTheme.glassTitleInk(dark: colorScheme == .dark).color)
-                .frame(width: diameter, height: diameter)
-                .background { if !inPane { CapsuleGlass().allowsHitTesting(false) } }
-                .contentShape(Circle())
+            Group {
+                if inPane {
+                    icon
+                } else if inToolbar {
+                    // In a toolbar item a glass background lands above the icon, which then shows through the glass
+                    // (sd-q6eg), so there the icon goes inside the glass view.
+                    CapsuleGlassContaining(content: icon).frame(width: diameter, height: diameter)
+                } else {
+                    icon.background { CapsuleGlass().allowsHitTesting(false) }
+                }
+            }
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(title)
+    }
+}
+
+/// The title pill's glass with SwiftUI content inside it (its `contentView`), so the content draws above the glass
+/// wherever it's hosted.
+struct CapsuleGlassContaining<Content: View>: NSViewRepresentable {
+    let content: Content
+
+    func makeNSView(context: Context) -> CapsuleGlassView {
+        let glass = CapsuleGlassView()
+        glass.style = .regular
+        glass.contentView = NSHostingView(rootView: content)
+        return glass
+    }
+
+    func updateNSView(_ glass: CapsuleGlassView, context: Context) {
+        (glass.contentView as? NSHostingView<Content>)?.rootView = content
     }
 }
 
@@ -506,7 +536,7 @@ struct InspectorToolbarToggle: View {
     var body: some View {
         let title = isPresented ? "Hide Inspector" : "Show Inspector"
         if floatingChrome {
-            GlassPaneToggleButton(title: title, symbol: "sidebar.right", diameter: diameter, action: action)
+            GlassPaneToggleButton(title: title, symbol: "sidebar.right", diameter: diameter, inToolbar: true, action: action)
         } else {
             Button(action: action) {
                 Label(title, systemImage: "sidebar.right")
