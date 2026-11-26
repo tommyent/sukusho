@@ -253,7 +253,8 @@ private struct GlassFrostBacking<S: Shape>: ViewModifier {
 extension View {
     /// Glass: apply consistent floating window chrome across every window that has a sidebar or inspector — transparent
     /// titlebar on macOS 27+, lifted Liquid Glass pill under the window buttons, and floating glass side panes via
-    /// `LibraryFloatingSidebar`. Classic, Chip, Reduce Transparency and Increase Contrast restore the native layout.
+    /// `LibraryFloatingSidebar`. On in every theme (`FloatingGlassChrome`); Reduce Transparency and Increase Contrast
+    /// restore the native layout.
     func glassWindowChrome(
         window: NSWindow? = nil,
         hasSidebar: Bool,

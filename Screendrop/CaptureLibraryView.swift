@@ -1198,10 +1198,10 @@ enum LibraryWindowButtonCapsule {
     }
 }
 
-/// Glass: float the Library's side panes as inset, rounded, lifted glass panes with a subtle light rim and no flat
-/// full-height split divider beside them. The left sidebar needs this only on macOS 27.2+ (macOS 26 already floats it
-/// natively); the right inspector needs it on both macOS 26 and 27.2+. Classic, Chip, Reduce Transparency and Increase
-/// Contrast restore the flush layout untouched.
+/// Floating chrome (`FloatingGlassChrome`, in every theme): float the Library's side panes as inset, rounded, lifted
+/// glass panes with a subtle light rim and no flat full-height split divider beside them. The left sidebar needs this
+/// only on macOS 27.2+ (macOS 26 already floats it natively); the right inspector needs it on both macOS 26 and 27.2+.
+/// Reduce Transparency and Increase Contrast restore the flush layout untouched.
 enum LibraryFloatingSidebar {
     static let outerInset: CGFloat = 8
     static let verticalInset: CGFloat = 8
