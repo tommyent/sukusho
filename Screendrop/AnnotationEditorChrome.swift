@@ -492,6 +492,29 @@ struct GlassPaneToggleButton: View {
     }
 }
 
+/// The editor's and Studio's toolbar Show/Hide Inspector. Under the floating chrome the toolbar shows it only while
+/// the inspector is hidden (the inspector's edge has the Hide toggle), as the same toggle (`GlassPaneToggleButton`);
+/// under Reduce Transparency and Increase Contrast it's the native toolbar button.
+struct InspectorToolbarToggle: View {
+    let isPresented: Bool
+    let floatingChrome: Bool
+    let diameter: CGFloat
+    let action: () -> Void
+
+    var body: some View {
+        let title = isPresented ? "Hide Inspector" : "Show Inspector"
+        if floatingChrome {
+            GlassPaneToggleButton(title: title, symbol: "sidebar.right", diameter: diameter, action: action)
+        } else {
+            Button(action: action) {
+                Label(title, systemImage: "sidebar.right")
+                    .labelStyle(.iconOnly)
+            }
+            .help(title)
+        }
+    }
+}
+
 private struct GlassWindowChromeModifier: ViewModifier {
     let hasSidebar: Bool
     let sidebarVisible: Bool

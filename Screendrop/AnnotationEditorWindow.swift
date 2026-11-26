@@ -348,15 +348,15 @@ private struct AnnotationEditorContent: View {
     }
 
     private var inspectorToggleButton: some View {
-        Button {
+        InspectorToolbarToggle(
+            isPresented: isInspectorPresented,
+            floatingChrome: floatingChrome,
+            diameter: glassMetrics.diameter
+        ) {
             clearInspectorFocus()
             inspectorChoice.wrappedValue.toggle()
-        } label: {
-            Label(isInspectorPresented ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.right")
-                .labelStyle(.iconOnly)
         }
         .keyboardShortcut("i", modifiers: [.command, .option])
-        .help(isInspectorPresented ? "Hide Inspector" : "Show Inspector")
     }
 
     /// The crop controls that replace the trailing actions while cropping.
