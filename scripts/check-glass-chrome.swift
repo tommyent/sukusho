@@ -107,7 +107,39 @@ import SwiftUI
             expect(inPane.glass == 0, "\(name): a toggle in a pane wears no glass of its own")
             expect(inPane.size == NSSize(width: 34, height: 34), "\(name): a toggle in a pane is 34 x 34 pt (\(inPane.size))")
             bareRender(scheme: scheme, out: out)
+            toolbarIcon(scheme: scheme, out: out)
         }
+    }
+
+    /// In a toolbar item a glass background lands above the icon, which then shows through the glass (sd-q6eg), so a
+    /// toolbar toggle draws its icon inside its glass view (`contentView`). Rendered alone on a clear background, that
+    /// content must hold the icon's ink. The control, a toggle with the glass as its background, has none inside its
+    /// glass and must fail.
+    static func toolbarIcon(scheme: ColorScheme, out: URL) {
+        let name = scheme == .dark ? "dark" : "light"
+        func inkInsideGlass(_ view: some View, file: String) -> Int {
+            let hosting = NSHostingView(rootView: AnyView(view.environment(\.colorScheme, scheme)))
+            hosting.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+            let window = makeWindow(content: hosting)
+            hosting.layoutSubtreeIfNeeded()
+            spin()
+            defer { window.close() }
+            guard let glass = shownGlass(in: hosting).first, let content = glass.contentView,
+                  content.bounds.width > 0, let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return 0 }
+            content.cacheDisplay(in: content.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: out.appending(path: file))
+            var ink = 0
+            for y in 0..<rep.pixelsHigh {
+                for x in 0..<rep.pixelsWide where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.1 { ink += 1 }
+            }
+            return ink
+        }
+        let toolbar = inkInsideGlass(GlassPaneToggleButton(title: "Show Inspector", symbol: "sidebar.right", diameter: 34,
+                                                           inToolbar: true) {}, file: "toolbar-toggle-\(name).png")
+        let background = inkInsideGlass(GlassPaneToggleButton(title: "Show Inspector", symbol: "sidebar.right", diameter: 34) {},
+                                        file: "control-background-glass-\(name).png")
+        expect(toolbar > 50, "\(name): a toolbar toggle draws its icon inside its glass, above it (\(toolbar) px of ink)")
+        expect(background == 0, "\(name): control: with the glass as a background nothing is inside the glass (\(background) px)")
     }
 
     /// The in-pane toggle on a uniform grey at 2x: every pixel more than 14 pt from its center is the grey. A control

@@ -3,7 +3,7 @@
 # the box measured around macOS's own buttons in real (never-shown) windows at three widths, the glass capsule under
 # them while they float and none over an open sidebar pane, the toggles' glass over the picture and none inside a
 # pane, a render of the in-pane toggle on a uniform grey that must show the icon and nothing else (no disc, ring or
-# shadow), and the shared Show and Hide controls. Then it holds each host to those shared controls and the Library's
+# shadow), a toolbar toggle's icon drawn inside its glass rather than under it, and the shared Show and Hide controls. Then it holds each host to those shared controls and the Library's
 # header to the measured height, by its source. Never launches the app.
 # Usage: scripts/check-glass-chrome.sh <Dev DerivedData folder>
 set -euo pipefail
@@ -36,6 +36,9 @@ for host in AnnotationEditorWindow.swift RecordingStudioWindow.swift; do
     guard $host 'InspectorToolbarToggle(' "$host: Show Inspector is the shared toolbar toggle"
     refuse $host 'Label(isInspectorPresented ?' "$host: no toolbar inspector button of its own"
 done
+# Toolbar toggles carry their icon inside the glass (a glass background there covers the icon, sd-q6eg).
+guard SettingsView.swift 'inToolbar: true' "Settings: the toolbar's Show Sidebar puts its icon inside the glass"
+guard AnnotationEditorChrome.swift 'diameter: diameter, inToolbar: true' "the editor's and Studio's toolbar toggle puts its icon inside the glass"
 
 OUT=$(mktemp -d /private/tmp/glass-chrome.XXXXXX)
 trap 'trash "$OUT"' EXIT
