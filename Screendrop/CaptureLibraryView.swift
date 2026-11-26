@@ -1061,11 +1061,28 @@ final class CapsuleGlassView: NSGlassEffectView {
     }
 }
 
-/// An invisible box `GlassWindowButtonMetrics.height` tall around macOS's window buttons, pinned to them, whose frame
-/// is reported as the metrics the pane toggles and the Library's header follow. It draws nothing.
+/// A box `GlassWindowButtonMetrics.height` tall around macOS's window buttons, pinned to them, whose frame is reported
+/// as the metrics the pane toggles and the Library's header follow. While the buttons float over the picture it shows
+/// the title pill's glass as their capsule; over an open sidebar pane, whose glass backs them, it draws nothing.
 final class WindowButtonFrameView: NSView {
     var onFrameMetrics: ((GlassWindowButtonMetrics) -> Void)?
     private var lastReportedMetrics: GlassWindowButtonMetrics?
+    private let glass = CapsuleGlassView()
+
+    var showsGlass: Bool {
+        get { !glass.isHidden }
+        set { glass.isHidden = !newValue }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        glass.style = .regular
+        glass.frame = bounds
+        glass.autoresizingMask = [.width, .height]
+        addSubview(glass)
+    }
+
+    required init?(coder: NSCoder) { nil }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -1116,6 +1133,7 @@ struct CapsuleGlass: NSViewRepresentable {
 }
 
 /// Measured geometry of the box around a window's buttons (`WindowButtonFrameView`), in top-down window coordinates.
+/// The floating toggles' glass circles and the Library's title and search pills take its `diameter`.
 struct GlassWindowButtonMetrics: Equatable {
     let top: CGFloat
     let diameter: CGFloat
@@ -1123,7 +1141,8 @@ struct GlassWindowButtonMetrics: Equatable {
     let leading: CGFloat
 
     var centerY: CGFloat { top + diameter / 2 }
-    // Floor 0, not 4: the 34 pt box starts 1 pt inside the floating pane, and the hide toggles stay level with it.
+    // Floor 0, not 4: the 34 pt box starts 1 pt inside the floating pane, and the hide toggles stay level with it
+    // (neither draws glass there: the pane's glass backs them).
     var topInsideFloatingPane: CGFloat { max(0, top - LibraryFloatingSidebar.verticalInset) }
     var paneTrailingInset: CGFloat { max(6, leading - LibraryFloatingSidebar.outerInset) }
 
@@ -1139,10 +1158,10 @@ struct GlassWindowButtonMetrics: Equatable {
     }()
 }
 
-/// Floating chrome: macOS's own close, minimize and zoom buttons stay bare in the titlebar, with no glass behind them
-/// (sd-11go), so hover glyphs, the green button's menu, inactive dimming and VoiceOver/accessibility all stay native.
-/// An invisible `WindowButtonFrameView` pinned around them measures where they sit, for the pieces that line up with
-/// them.
+/// Floating chrome: macOS's own close, minimize and zoom buttons stay untouched in the titlebar, so hover glyphs, the
+/// green button's menu, inactive dimming and VoiceOver/accessibility all stay native. A `WindowButtonFrameView` pinned
+/// around them measures where they sit, and puts the title pill's glass under them while they float over the
+/// picture (sd-11go).
 enum GlassWindowButtonFrame {
     private static let id = NSUserInterfaceItemIdentifier("GlassWindowButtonFrame")
 
@@ -1154,10 +1173,12 @@ enum GlassWindowButtonFrame {
         }
     }
 
-    /// False while the standard window buttons aren't in the window frame and laid out yet.
+    /// False while the standard window buttons aren't in the window frame and laid out yet. `glass`: the buttons float
+    /// over the picture (no open sidebar pane under them), so they get the title pill's glass.
     static func update(
         _ window: NSWindow?,
         shown: Bool,
+        glass: Bool = true,
         onMetrics: ((GlassWindowButtonMetrics) -> Void)? = nil
     ) -> Bool {
         guard let window, let content = window.contentView, let frame = content.superview else { return true }
@@ -1177,6 +1198,7 @@ enum GlassWindowButtonFrame {
         if existing.count == 1,
            let box = existing[0] as? WindowButtonFrameView,
            frame.constraints.contains(where: { $0.firstItem === box && $0.isActive }) {
+            box.showsGlass = glass
             box.onFrameMetrics = onMetrics
             box.reportMetricsIfNeeded()
             return true
@@ -1189,6 +1211,7 @@ enum GlassWindowButtonFrame {
         let buttonBounds = close.convert(close.bounds, to: frame).union(zoom.convert(zoom.bounds, to: frame))
         let box = WindowButtonFrameView(frame: buttonBounds.insetBy(dx: -padding, dy: -padding))
         box.identifier = id
+        box.showsGlass = glass
         box.onFrameMetrics = onMetrics
         box.translatesAutoresizingMaskIntoConstraints = false
         frame.addSubview(box, positioned: .below, relativeTo: titlebar)

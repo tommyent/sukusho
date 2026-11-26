@@ -252,8 +252,9 @@ private struct GlassFrostBacking<S: Shape>: ViewModifier {
 
 extension View {
     /// Glass: apply consistent floating window chrome across every window that has a sidebar or inspector — transparent
-    /// titlebar on macOS 27+, the window buttons measured for the pieces that line up with them
-    /// (`GlassWindowButtonFrame`), and floating glass side panes via `LibraryFloatingSidebar`. On in every theme
+    /// titlebar on macOS 27+, the window buttons measured for the pieces that line up with them and given the title
+    /// pill's glass while no sidebar pane is under them (`GlassWindowButtonFrame`), and floating glass side panes via
+    /// `LibraryFloatingSidebar`. On in every theme
     /// (`FloatingGlassChrome`); Reduce Transparency and Increase Contrast restore the native layout.
     func glassWindowChrome(
         window: NSWindow? = nil,
@@ -282,6 +283,7 @@ extension View {
                     title: "Hide Sidebar",
                     symbol: "sidebar.left",
                     diameter: metrics.diameter,
+                    inPane: true,
                     action: action
                 )
                 .padding(.top, metrics.topInsideFloatingPane)
@@ -307,6 +309,7 @@ extension View {
                     title: "Hide Inspector",
                     symbol: "sidebar.right",
                     diameter: metrics.diameter,
+                    inPane: true,
                     action: action
                 )
                 .disabled(isDisabled)
@@ -464,27 +467,26 @@ extension FloatingSidebarRow where Icon == Image {
     }
 }
 
-/// The floating chrome's sidebar and inspector toggle: a bare icon in the window title's ink, with no glass behind it,
-/// as macOS's window buttons have none (sd-11go), in a hit area as tall as the box around them (`diameter`).
+/// The floating chrome's sidebar and inspector toggle, in the window title's ink, as tall as the box around the window
+/// buttons (`diameter`). Floating over the picture it wears the title pill's glass, as the window buttons' capsule
+/// does (sd-11go); inside an open floating pane (`inPane`) the pane's glass is its backing, so it adds none.
 struct GlassPaneToggleButton: View {
     let title: String
     let symbol: String
     let diameter: CGFloat
+    var inPane = false
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let dark = colorScheme == .dark
         Button(action: action) {
             Label(title, systemImage: symbol)
                 .labelStyle(.iconOnly)
                 .font(.system(size: max(12, diameter * 0.46), weight: .semibold))
-                .foregroundStyle(AppTheme.glassTitleInk(dark: dark).color)
-                // A soft shadow against the ink, so the icon still reads over a bright picture; dark ink gets a light
-                // one, tighter and stronger, as a soft light shadow hardly shows over a dark picture.
-                .shadow(color: dark ? .black.opacity(0.5) : .white.opacity(0.9), radius: dark ? 2.5 : 2, y: dark ? 1 : 0)
+                .foregroundStyle(AppTheme.glassTitleInk(dark: colorScheme == .dark).color)
                 .frame(width: diameter, height: diameter)
+                .background { if !inPane { CapsuleGlass().allowsHitTesting(false) } }
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -562,7 +564,7 @@ private struct GlassWindowChromeModifier: ViewModifier {
                     fullScreenRevision += 1
                 }
             }
-            .task(id: "\(floatingChrome)#\(windowID?.hashValue ?? 0)#\(fullScreenRevision)") {
+            .task(id: "\(floatingChrome)#\(windowID?.hashValue ?? 0)#\(fullScreenRevision)#\(hasSidebar && sidebarVisible)") {
                 if #available(macOS 27, *), let window = host.window {
                     if floatingChrome {
                         if titlebarBeforeGlass == nil {
@@ -575,8 +577,10 @@ private struct GlassWindowChromeModifier: ViewModifier {
                     }
                 }
                 let metricsBinding = $metrics
+                // An open sidebar pane backs the window buttons; otherwise they float over the picture on glass.
+                let glass = !(hasSidebar && sidebarVisible)
                 for _ in 0..<10 {
-                    let done = GlassWindowButtonFrame.update(host.window, shown: floatingChrome) { measured in
+                    let done = GlassWindowButtonFrame.update(host.window, shown: floatingChrome, glass: glass) { measured in
                         if measured != metricsBinding.wrappedValue { metricsBinding.wrappedValue = measured }
                     }
                     if done { break }

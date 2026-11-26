@@ -376,9 +376,10 @@ nonisolated enum ThemeTryOn {
     }
 }
 
-/// True when windows draw the unified floating Liquid Glass chrome (floating glass sidebars/inspectors, bare sidebar and
-/// inspector toggles beside bare window buttons, floating Library header/footer pills, and Liquid Glass filter chips)
-/// across Classic, Chip and Glass. False under Reduce Transparency or Increase Contrast, which restore the flush opaque layout.
+/// True when windows draw the unified floating Liquid Glass chrome (floating glass sidebars/inspectors, glass behind
+/// the window buttons and the pane toggles where they float over the picture, floating Library header/footer pills,
+/// and Liquid Glass filter chips) across Classic, Chip and Glass. False under Reduce Transparency or Increase
+/// Contrast, which restore the flush opaque layout.
 @propertyWrapper struct FloatingGlassChrome: DynamicProperty {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
