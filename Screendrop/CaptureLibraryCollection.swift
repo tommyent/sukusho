@@ -809,13 +809,7 @@ struct LibraryCellContent: View {
                         .modifier(LibraryCardSurface(layout: .grid, selected: selected, hovering: isHovering))
                     }
                 }
-                .onHover { hovering in
-                    isHovering = hovering
-                    if layout == .list, let state = listContext.sheetState {
-                        if hovering { state.hoveredID = listContext.entryID }
-                        else if state.hoveredID == listContext.entryID { state.hoveredID = nil }
-                    }
-                }
+                .onHover { isHovering = $0 }
                 .onChange(of: item.id) { _, _ in isHovering = false }
                 .animation(reduceMotion ? nil : .hover, value: selected)
                 .animation(reduceMotion ? nil : .hover, value: isHovering)

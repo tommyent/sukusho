@@ -844,13 +844,7 @@ private struct CloudUploadCard: View {
                     .opacity(deleting ? 0.5 : 1)
             }
         }
-        .onHover { hovering in
-            isHovering = hovering
-            if layout == .list, let state = listContext.sheetState {
-                if hovering { state.hoveredID = listContext.entryID }
-                else if state.hoveredID == listContext.entryID { state.hoveredID = nil }
-            }
-        }
+        .onHover { isHovering = $0 }
         // Cells are reused for other uploads.
         .onChange(of: upload.id) { _, _ in isHovering = false }
         .accessibilityElement(children: .ignore)

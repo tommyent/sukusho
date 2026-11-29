@@ -361,13 +361,7 @@ private struct CommentRow: View {
         }
         .padding(.horizontal, 12)
         .modifier(LibraryListRowChrome(selected: selected, hovering: isHovering, dividerLeadingInset: 72, deleting: deleting))
-        .onHover { hovering in
-            isHovering = hovering
-            if let state = listContext.sheetState {
-                if hovering { state.hoveredID = listContext.entryID }
-                else if state.hoveredID == listContext.entryID { state.hoveredID = nil }
-            }
-        }
+        .onHover { isHovering = $0 }
         // Cells are reused for other comments.
         .onChange(of: comment.id) { _, _ in isHovering = false }
         .accessibilityElement(children: .ignore)

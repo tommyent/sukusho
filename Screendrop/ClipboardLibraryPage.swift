@@ -314,13 +314,7 @@ struct ClipboardListRow: View {
         }
         .modifier(LibraryListRowChrome(selected: isSelected, hovering: isHovering, dividerLeadingInset: inSavedPage ? 78 : 52))
         .contentShape(Rectangle())
-        .onHover { hovering in
-            isHovering = hovering
-            if let state = listContext.sheetState {
-                if hovering { state.hoveredID = listContext.entryID }
-                else if state.hoveredID == listContext.entryID { state.hoveredID = nil }
-            }
-        }
+        .onHover { isHovering = $0 }
         .onChange(of: entry.id) { _, _ in isHovering = false }
         .help(model.appName(entry.sourceBundleID).map { "From \($0)" } ?? "")
         .accessibilityElement(children: .combine)

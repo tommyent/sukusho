@@ -96,6 +96,21 @@ struct LibraryListRowChrome: ViewModifier {
                 }
             }
             .opacity(deleting ? 0.5 : 1)
+            .onChange(of: hovering, initial: true) { _, isNowHovering in
+                guard let state = context.sheetState else { return }
+                if isNowHovering { state.hoveredID = context.entryID }
+                else if state.hoveredID == context.entryID { state.hoveredID = nil }
+            }
+            .onChange(of: context.entryID) { oldID, _ in
+                if let state = context.sheetState, state.hoveredID == oldID {
+                    state.hoveredID = nil
+                }
+            }
+            .onDisappear {
+                if let state = context.sheetState, state.hoveredID == context.entryID {
+                    state.hoveredID = nil
+                }
+            }
     }
 
     private var previousRowIsHighlighted: Bool {
