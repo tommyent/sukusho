@@ -22,11 +22,11 @@ nonisolated struct CloudUsage: Decodable, Equatable, Sendable {
         return fraction >= 1 ? .full : fraction >= 0.8 ? .nearlyFull : .normal
     }
 
-    /// "1.2 GB of 5 GB used".
+    /// "Cloud: 1.2 GB of 5 GB".
     static func summary(bytes: Int64, threshold: Int64, complete: Bool) -> String {
         let used = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
         let limit = ByteCountFormatter.string(fromByteCount: threshold, countStyle: .file)
-        return complete ? "\(used) of \(limit) used" : "At least \(used) of \(limit) used"
+        return complete ? "Cloud: \(used) of \(limit)" : "Cloud: at least \(used) of \(limit)"
     }
 
     static func request(workerBase: String, token: String) -> URLRequest? {
@@ -62,7 +62,7 @@ enum CloudStoragePreferences {
     }
 }
 
-/// The Cloud page's storage bar: green, then amber from 80% of the
+/// The sidebar's Cloud storage bar: green, then amber from 80% of the
 /// threshold and red at it, with how much is used under it. A warning
 /// only; nothing is blocked or deleted.
 struct CloudUsageBar: View {
@@ -96,7 +96,7 @@ struct CloudUsageBar: View {
         .help("Cloud storage, against the threshold in Settings › Cloud")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Cloud storage")
-        .accessibilityValue(summary)
+        .accessibilityValue(summary.hasPrefix("Cloud: ") ? String(summary.dropFirst("Cloud: ".count)) : summary)
     }
 
     private func color(for level: CloudUsage.Level) -> Color {
