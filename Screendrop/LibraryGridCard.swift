@@ -316,7 +316,7 @@ struct LibraryGridCaption<Title: View>: View {
                         .libraryRaisedIcon(ringed: sourceIcon.ringed)
                 }
                 if let capture, let hit = CaptureLibraryModel.shared.searchHits[capture.id] {
-                    hit.highlighted.lineLimit(1).libraryRaisedText()
+                    hit.compact.highlighted.lineLimit(1).libraryRaisedText()
                 } else {
                     Text(density.showsFullDate ? CaptureLibraryItem.dateTitle(date) : date.formatted(date: .omitted, time: .shortened)).lineLimit(1).libraryRaisedText()
                 }

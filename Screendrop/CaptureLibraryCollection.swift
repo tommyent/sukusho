@@ -897,7 +897,7 @@ struct LibraryCellContent: View {
             }
         } extraLine: {
             if let hit = CaptureLibraryModel.shared.searchHits[item.id] {
-                hit.highlighted.font(.system(size: 11)).lineLimit(1)
+                hit.compact.highlighted.font(.system(size: 11)).lineLimit(1)
             }
         } trailing: {
             LibraryListRightRail(

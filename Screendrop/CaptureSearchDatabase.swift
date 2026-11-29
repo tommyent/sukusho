@@ -95,6 +95,13 @@ nonisolated struct CaptureSearchHit: Sendable, Equatable {
 
     static let start: Character = "\u{E000}", end: Character = "\u{E001}"
 
+    /// A narrow card may truncate any context before a match, even on the same line.
+    var compact: Self {
+        guard let mark = snippet.firstIndex(of: Self.start) else { return self }
+        let line = snippet[mark...].split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return Self(id: id, snippet: (mark == snippet.startIndex ? "" : "…") + line)
+    }
+
     var runs: [(text: String, marked: Bool)] {
         var runs: [(String, Bool)] = [], part = "", marked = false
         for character in snippet {

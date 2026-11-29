@@ -35,6 +35,22 @@ struct CaptureSearchDatabaseTests {
         #expect(try database.search(.init("Istanbul")).isEmpty)
     }
 
+    @Test func punctuationDoesNotHideHitsAndCompactSnippetsStartWithAMarkedWord() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try database.update([.init(id: "note", created: .now, paragraphs: "Cafe receipt\nTom & Jerry\nConnecticut shoreline")], complete: true)
+        for input in ["Tom & Jerry - receipt", "Tom 🙂 Jerry", #"Tom "&" Jerry"#] {
+            let query = CaptureLibraryQuery(input)
+            #expect(query.matches(fields: ["Jerry receipt Tom"]))
+            #expect(try database.search(query).map(\.id) == ["note"])
+        }
+        #expect(CaptureLibraryQuery("- 🙂 &").isEmpty)
+        let hit = try #require(database.search(.init("Connecticut")).first)
+        #expect(hit.compact.runs.first(where: \.marked)?.text == "Connecticut")
+        #expect(hit.compact.snippet.hasPrefix("…" + String(CaptureSearchHit.start)) || hit.compact.snippet.first == CaptureSearchHit.start)
+        let containsNewline = hit.compact.snippet.contains(where: \.isNewline)
+        #expect(!containsNewline)
+    }
+
     @Test func creationDateWinsOverAnOCRDateAndClockTextStaysSearchable() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let calendar = Calendar.current
