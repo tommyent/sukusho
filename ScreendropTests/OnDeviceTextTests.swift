@@ -140,7 +140,9 @@ struct OnDeviceTextTests {
 
     @Test @MainActor func theModelExplainsWhyItCantRun() {
         #expect(OnDeviceText.unavailableReason(.available, settingOn: true) == nil)
-        #expect(OnDeviceText.unavailableReason(.available, settingOn: false)?.contains("Settings › General") == true)
+        let off = OnDeviceText.unavailableReason(.available, settingOn: false)
+        #expect(off?.contains("Settings › Library") == true)
+        #expect(off?.contains("Use Apple Intelligence for titles and tag suggestions") == true)
         #expect(OnDeviceText.unavailableReason(.unavailable(.modelNotReady), settingOn: true)?.contains("downloading") == true)
         #expect(OnDeviceText.unavailableReason(.unavailable(.appleIntelligenceNotEnabled), settingOn: true)?.contains("System Settings") == true)
         #expect(OnDeviceText.unavailableReason(.unavailable(.deviceNotEligible), settingOn: true) == "This Mac can’t run Apple Intelligence.")

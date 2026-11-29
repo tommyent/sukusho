@@ -40,7 +40,7 @@ nonisolated enum OnDeviceText {
     ) -> String? {
         switch availability {
         case .available:
-            return settingOn ? nil : "Turn on “Use Apple Intelligence” in Sukusho’s Settings › General to use this."
+            return settingOn ? nil : "Turn on “Use Apple Intelligence for titles and tag suggestions” in Sukusho’s Settings › Library to use this."
         case .unavailable(.deviceNotEligible):
             return "This Mac can’t run Apple Intelligence."
         case .unavailable(.appleIntelligenceNotEnabled):
