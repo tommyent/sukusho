@@ -210,8 +210,8 @@ struct LibraryListRowChrome: ViewModifier {
         } else if let edge = theme.card.recipe.flatEdge {
             strokeColor = edge.color
             lineWidth = 0.5
-        } else if frost != nil {
-            strokeColor = isDark ? Color.white.opacity(0.13) : Color.black.opacity(0.06)
+        } else if let frost {
+            strokeColor = frost.rim.color
             lineWidth = 0.5
         } else {
             strokeColor = Color.primary.opacity(0.08)
