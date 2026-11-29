@@ -54,6 +54,7 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
     /// The card for an entry, given whether it's selected and a callback for
     /// where its title is drawn (clicking the title renames).
     var sections: [LibraryCollectionSection] = []
+    var listRowHeight: (Entry) -> CGFloat = { _ in LibraryGridMetrics.captureListRowHeight }
     let cell: (Entry, Bool, @escaping (CGRect) -> Void) -> AnyView
     /// The context menu, for the number of selected entries.
     let menu: (Int) -> [LibraryMenuItem]
@@ -168,7 +169,7 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         scrollView.documentView = nil
     }
 
-    final class Coordinator: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate {
+    final class Coordinator: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate, NSCollectionViewDelegateFlowLayout {
         var parent: CaptureLibraryCollection
         weak var collection: LibraryCollectionView?
         var updating = false
@@ -197,6 +198,16 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
 
         func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
             parent.sections.isEmpty ? parent.items.count : parent.sections[section].count
+        }
+
+        func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout,
+                            sizeForItemAt indexPath: IndexPath) -> NSSize {
+            guard let flow = collectionViewLayout as? LibraryCollectionLayout else { return .zero }
+            guard flow.displayLayout == .list else { return flow.itemSize }
+            let height = order.index(at: indexPath)
+                .flatMap { parent.items.indices.contains($0) ? parent.listRowHeight(parent.items[$0]) : nil }
+                ?? LibraryGridMetrics.captureListRowHeight
+            return NSSize(width: flow.listRowWidth, height: height)
         }
 
         func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
@@ -554,6 +565,10 @@ final class LibraryCollectionLayout: NSCollectionViewFlowLayout {
         max(200, collectionView?.enclosingScrollView?.contentSize.width ?? 800)
     }
 
+    var listRowWidth: CGFloat {
+        max(1, availableWidth - 32)
+    }
+
     override func prepare() {
         let width = availableWidth
         preparedWidth = width
@@ -570,7 +585,7 @@ final class LibraryCollectionLayout: NSCollectionViewFlowLayout {
             sectionInset = NSEdgeInsets(top: LibraryGridMetrics.edgeMargin, left: metrics.leftInset,
                                         bottom: LibraryGridMetrics.edgeMargin, right: metrics.rightInset)
         } else {
-            itemSize = CGSize(width: width - 32, height: 76)
+            itemSize = CGSize(width: listRowWidth, height: LibraryGridMetrics.captureListRowHeight)
         }
         super.prepare()
     }

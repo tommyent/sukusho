@@ -1594,6 +1594,11 @@ struct LibraryGridMetricsTests {
             #expect(abs(metrics.pictureHeight - previousPictureHeight) < 0.000001)
         }
     }
+
+    @Test func listRowsUseCompactHeightForClips() {
+        #expect(LibraryGridMetrics.listRowHeight(isClip: true) == 34)
+        #expect(LibraryGridMetrics.listRowHeight(isClip: false) == 76)
+    }
 }
 
 /// Fable #3: a card says its text once, names its kind, and code is recognized by what it says.

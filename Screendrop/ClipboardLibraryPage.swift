@@ -258,7 +258,7 @@ struct ClipboardListRow: View {
                 .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
         }
         .padding(.horizontal, DS.Space.m)
-        .frame(height: 34)
+        .frame(height: LibraryGridMetrics.clipListRowHeight)
         .background(isSelected ? AnyShapeStyle(.tint.opacity(0.22)) : isHovering ? AnyShapeStyle(.quaternary.opacity(0.5)) : AnyShapeStyle(.clear),
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         // Glass: frost under the hover and selection fills, so the title and time never sit on the bare picture.

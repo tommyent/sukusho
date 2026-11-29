@@ -36,7 +36,9 @@ struct LibraryClipCollection: View {
         return CaptureLibraryCollection(items: cards, revision: revision.finalize(), layout: layout, cardWidth: cardWidth,
             selection: selection, isBusy: library.isBusy,
             accessibilityLabel: isSavedPage ? "Saved" : clipboard.showsSnippets ? "Snippets" : "Clipboard",
-            sections: sections, cell: { card, selected, titleFrame in
+            sections: sections,
+            listRowHeight: { LibraryGridMetrics.listRowHeight(isClip: $0.clipEntry != nil) },
+            cell: { card, selected, titleFrame in
                 switch card {
                 case .capture(let item):
                     AnyView(LibraryCellContent(item: item, selected: selected, layout: layout, onTitleFrame: titleFrame))

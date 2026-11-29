@@ -23,6 +23,13 @@ nonisolated struct LibraryGridMetrics: Equatable, Sendable {
     static let captionTopPadding: CGFloat = 8
     /// The original two-row caption plus the space above its title.
     static let captionHeight: CGFloat = 50 + captionTopPadding
+    /// List row heights: captures keep 76 pt; clipboard rows match their 34 pt view so there is no gap between them.
+    static let captureListRowHeight: CGFloat = 76
+    static let clipListRowHeight: CGFloat = 34
+
+    static func listRowHeight(isClip: Bool) -> CGFloat {
+        isClip ? clipListRowHeight : captureListRowHeight
+    }
 
     static func minimumGap(for cellWidth: CGFloat) -> CGFloat { max(20, (cellWidth * 0.2).rounded()) }
     static func maximumGap(for cellWidth: CGFloat) -> CGFloat { max(minimumGap(for: cellWidth), (cellWidth * 0.5).rounded()) }
