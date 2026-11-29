@@ -145,7 +145,7 @@ struct CaptureInsightTests {
         let old = #"{"id":"a","version":1,"fingerprint":"/History/a.png:100.0","paragraphs":["Hello"]}"#
         let entry = try JSONDecoder().decode(CaptureTextEntry.self, from: Data(old.utf8))
         #expect(entry.paragraphs == ["Hello"] && entry.insight == nil && entry.dismissedSuggestions == nil)
-        #expect(entry.isCurrent(fingerprint: "/History/a.png:100.0"))
+        #expect(!entry.isCurrent(fingerprint: "/History/a.png:100.0"))
         var current = entry
         current.insight = insight
         current.dismissedSuggestions = ["safari"]

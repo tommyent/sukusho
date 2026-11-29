@@ -233,10 +233,11 @@ struct LibraryTextIndexChecks {
         }
         try await Task.sleep(for: .seconds(3))
         try check(index.entries[secondID] == nil && index.pendingIDs.isEmpty, "Read while off")
-        try await search("kilimanjaro", expect: [firstID])
+        try await search("kilimanjaro", expect: [])
         UserDefaults.standard.set(true, forKey: ScreendropPreferences.libraryReadsTextKey)
         index.settingsDidChange()
         try await waitUntil("second screenshot read once on") { index.entries[secondID] != nil }
+        try await search("kilimanjaro", expect: [firstID])
         print("CHECK: switch off and on")
 
         // Deleting a capture removes its entry; an empty scan removes nothing.

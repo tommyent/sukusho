@@ -153,6 +153,8 @@ final class CaptureLibraryModel {
     var selection: Set<String> = []
     private(set) var items: [CaptureLibraryItem] = []
     private(set) var visibleItems: [CaptureLibraryItem] = []
+    private(set) var searchHits: [String: CaptureSearchHit] = [:]
+    @ObservationIgnored private var itemsByID: [String: CaptureLibraryItem] = [:]
     private(set) var contentRevision = 0
     private(set) var everydayCount = 0
     private(set) var screenshotCount = 0
@@ -276,22 +278,35 @@ final class CaptureLibraryModel {
             }
             tags = tagCounts.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
             if let tagFilter, tagCounts[tagFilter] == nil { self.tagFilter = nil }
-            updateVisibleItems()
             isLoading = false
             hasLoaded = true
             CaptureLibraryIndex.shared.sync(result, isComplete: historyLoaded && recordingsListed)
+            refreshSearchIndex()
         }
     }
 
     /// New text arrived; a search may now match more captures.
-    func textIndexDidChange() {
+    func textIndexDidChange(item: CaptureLibraryItem? = nil) {
+        if let item, let current = itemsByID[item.id] {
+            CaptureLibraryIndex.shared.indexForSearch([current], complete: false)
+        } else {
+            searchHits = [:]
+            CaptureLibraryIndex.shared.indexForSearch(items, complete: true)
+        }
         if !searchText.isEmpty { updateVisibleItems() }
+    }
+
+    private func refreshSearchIndex() {
+        itemsByID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        CaptureLibraryIndex.shared.indexForSearch(items, complete: true)
+        updateVisibleItems()
     }
 
     /// A model title arrived, or titles were switched on or off.
     func insightsDidChange() {
         items = Self.titled(items)
-        updateVisibleItems()
+        searchHits = [:]
+        refreshSearchIndex()
     }
 
     private static func titled(_ items: [CaptureLibraryItem]) -> [CaptureLibraryItem] {
@@ -305,6 +320,10 @@ final class CaptureLibraryModel {
 
     private func scheduleSearch() {
         searchTask?.cancel()
+        if searchText.isEmpty {
+            updateVisibleItems()
+            return
+        }
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
@@ -315,15 +334,43 @@ final class CaptureLibraryModel {
     private func updateVisibleItems() {
         let query = CaptureLibraryQuery(searchText)
         let filter = filter ?? .all
-        let text = CaptureLibraryIndex.shared.foldedText
-        let visible = items.filter { item in
-            guard LibraryArchive.includes(isSaved: item.isSaved, inSavedPage: LibrarySavedModel.shared.isShown) else { return false }
-            let matchesKind = filter == .all || (filter == .recordings ? item.isVideo : !item.isVideo)
-            let matchesTag = tagFilter.map(item.tags.contains) ?? true
-            return matchesKind && matchesTag && query.matches(
-                fields: [item.name, item.title, item.fileURL.lastPathComponent, item.source?.appName, item.source?.windowTitle]
-                    .compactMap { $0 } + item.tags, foldedText: text[item.id], source: item.source)
-        }.sorted { lhs, rhs in
+        searchTask?.cancel()
+        let saved = LibrarySavedModel.shared.isShown
+        let tag = tagFilter
+        let includes: @Sendable (CaptureLibraryItem) -> Bool = { item in
+            LibraryArchive.includes(isSaved: item.isSaved, inSavedPage: saved)
+                && (filter == .all || (filter == .recordings ? item.isVideo : !item.isVideo))
+                && (tag.map(item.tags.contains) ?? true)
+        }
+        if !query.isEmpty {
+            let byID = itemsByID, index = CaptureLibraryIndex.shared.searchIndex
+            searchTask = Task {
+                let hits = await index.search(query)
+                guard !Task.isCancelled else { return }
+                let result = await Task.detached(priority: .userInitiated) {
+                    var snippets: [String: CaptureSearchHit] = [:]
+                    let visible = hits.compactMap { hit -> CaptureLibraryItem? in
+                        guard let item = byID[hit.id], includes(item),
+                              query.matchesMetadata(source: item.source, tags: item.tags, createdAt: item.createdAt) else { return nil }
+                        if hit.snippet.isEmpty {
+                            let tag = item.tags.first { query.tags.contains(CaptureLibraryQuery.fold($0)) }
+                            let reason = !query.dates.isEmpty ? item.dateTitle : tag ?? item.source?.appName ?? ""
+                            snippets[item.id] = CaptureSearchHit(id: item.id, snippet: "\(CaptureSearchHit.start)\(reason)\(CaptureSearchHit.end)")
+                        } else {
+                            snippets[item.id] = hit
+                        }
+                        return item
+                    }
+                    return (visible, snippets)
+                }.value
+                guard !Task.isCancelled else { return }
+                searchHits = result.1
+                publish(result.0)
+            }
+            return
+        }
+        searchHits = [:]
+        let visible = items.filter(includes).sorted { lhs, rhs in
             switch sortOrder {
             case .newest where lhs.createdAt != rhs.createdAt: return lhs.createdAt > rhs.createdAt
             case .oldest where lhs.createdAt != rhs.createdAt: return lhs.createdAt < rhs.createdAt
@@ -337,6 +384,10 @@ final class CaptureLibraryModel {
             default: return lhs.id < rhs.id
             }
         }
+        publish(visible)
+    }
+
+    private func publish(_ visible: [CaptureLibraryItem]) {
         if visible != visibleItems {
             visibleItems = visible
             visibleIndices = Dictionary(uniqueKeysWithValues: visible.enumerated().map { ($0.element.id, $0.offset) })

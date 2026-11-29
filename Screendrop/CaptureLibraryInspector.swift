@@ -168,6 +168,10 @@ struct CaptureLibraryInspector: View {
     @ViewBuilder
     private func recognizedText(_ item: CaptureLibraryItem) -> some View {
         let index = CaptureLibraryIndex.shared
+        if let hit = model.searchHits[item.id] {
+            Divider()
+            hit.highlighted.font(.callout).textSelection(.enabled)
+        }
         let all = index.entries[item.id]?.displayParagraphs ?? []
         if !all.isEmpty {
             let paragraphs = CaptureLibraryQuery(model.searchText).ordered(all)

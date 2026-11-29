@@ -75,9 +75,41 @@ final class CaptureLibraryIndex {
     @ObservationIgnored private var runner: Task<Void, Never>?
     /// The last write to the store queued; each waits for the one before.
     @ObservationIgnored private var lastWrite: Task<Void, Never>?
-    @ObservationIgnored private let writeFence = CaptureTextIndexWriteFence()
+    @ObservationIgnored let searchIndex: CaptureSearchIndex
+    @ObservationIgnored private let writeFence: CaptureTextIndexWriteFence
 
-    private init() {}
+    private init() {
+        let search = CaptureSearchIndex(url: store.directory.appendingPathComponent("search.sqlite"))
+        searchIndex = search
+        writeFence = CaptureTextIndexWriteFence(purgeDerived: search.purge)
+    }
+
+    func indexForSearch(_ items: [CaptureLibraryItem], complete: Bool) {
+        guard isLoaded, latestItems != nil else { return }
+        let readsText = ScreendropPreferences.libraryReadsText
+        let entries = readsText ? self.entries : [:]
+        let insights = usesIntelligence
+        searchIndex.update(complete: complete) {
+            items.map { item in
+                // Never reindex raw labels from before an image edit that may have covered them.
+                let stored = entries[item.id]
+                let entry = !item.isVideo && stored?.fingerprint != item.thumbnailKey ? nil : stored
+                let insight = CaptureInsightRules.visible(entry?.insight, enabled: insights)
+                var doc = CaptureSearchDocument(id: item.id, created: item.createdAt)
+                doc.name = item.name
+                doc.dateTitle = item.dateTitle
+                doc.app = item.source?.appName ?? ""
+                doc.window = item.source?.windowTitle ?? ""
+                doc.title = CaptureInsightRules.title(customName: item.customName, modelTitle: insight?.title,
+                    sourceTitle: CaptureInsightRules.sourceTitle(appName: item.source?.appName, windowTitle: item.source?.windowTitle),
+                    dateTitle: doc.dateTitle)
+                doc.tags = item.tags.joined(separator: " ")
+                doc.filename = item.fileURL.lastPathComponent
+                doc.includeStoredText(entry, readsText: readsText, insight: insight)
+                return doc
+            }
+        }
+    }
 
     func start() {
         guard !started else { return }
@@ -101,14 +133,20 @@ final class CaptureLibraryIndex {
             foldedText = loaded.mapValues(Self.fold)
             isLoaded = true
             applyEditorHolds()
-            CaptureLibraryModel.shared.textIndexDidChange()
             if let latestItems { sync(latestItems, isComplete: latestIsComplete) } else { CaptureLibraryModel.shared.refresh() }
+            CaptureLibraryModel.shared.textIndexDidChange()
         }
     }
 
     func settingsDidChange() {
         if let latestItems { sync(latestItems, isComplete: latestIsComplete) }
+        if readsText != ScreendropPreferences.libraryReadsText {
+            readsText = ScreendropPreferences.libraryReadsText
+            CaptureLibraryModel.shared.textIndexDidChange()
+        }
     }
+
+    private(set) var readsText = ScreendropPreferences.libraryReadsText
 
     /// Opts older captures in to titles and suggestions.
     func includeExistingCaptures() {
@@ -402,7 +440,7 @@ final class CaptureLibraryIndex {
                         entry.dismissedSuggestions = previous?.dismissedSuggestions
                         entries[item.id] = entry
                         foldedText[item.id] = Self.fold(entry)
-                        CaptureLibraryModel.shared.textIndexDidChange()
+                        CaptureLibraryModel.shared.textIndexDidChange(item: item)
                         await save(entry).value
                     }
                 }
@@ -589,9 +627,17 @@ final class CaptureLibraryIndex {
             guard let lines = await lines(in: await decode(item.fileURL)) else { return .paused }
             frames.append(lines)
         }
-        let transcript = item.session?.effectiveEditDocument()?.subtitleCues.map { $0.map(\.text).joined(separator: " ") }
-        return CaptureTextEntry(id: item.id, fingerprint: item.thumbnailKey, frames: frames, transcript: transcript)
-            .map(ReadOutcome.read) ?? .unreadable
+        let document: RecordingEditDocument?
+        do { document = try item.session?.editDocumentForRendering() } catch { return .unreadable }
+        let masks = document?.redactions ?? []
+        let transcript = CaptureRecordingSearchText.transcript(cues: document?.subtitleCues, words: document?.subtitleWords, masks: masks)
+        guard var entry = CaptureTextEntry(id: item.id, fingerprint: item.thumbnailKey, frames: frames, transcript: transcript)
+        else { return .unreadable }
+        entry.keystrokeText = item.session?.loadPointerCapture().map { CaptureRecordingSearchText.shortcuts($0.keystrokes, masks: masks) }
+        if !item.isVideo {
+            entry.annotationText = CaptureAnnotationSearchText.read(ScreenshotHistoryStore.editDocumentURL(for: item.fileURL))
+        }
+        return .read(entry)
     }
 
     /// What the model looks at: the screenshot, or a recording's first frame (redacted).

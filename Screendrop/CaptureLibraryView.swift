@@ -570,8 +570,8 @@ struct CaptureLibraryView: View {
                     Label("No Results for “\(model.searchText)”", systemImage: "magnifyingglass")
                 } description: {
                     Text(activeFilter == .all
-                        ? "Check the spelling or try a new search."
-                        : "Nothing in \(activeFilter.title) matches. Check the spelling, or search all your captures.")
+                        ? "Try a different word or clear the search."
+                        : "Nothing in \(activeFilter.title) matches. Try searching all your captures.")
                 } actions: {
                     HStack {
                         if activeFilter != .all {
@@ -904,6 +904,14 @@ struct CaptureLibraryView: View {
                 bezel: !onGlass,
                 focusRequest: searchFocusRequest
             )
+            if !model.searchText.isEmpty {
+                Button { LibrarySearchField.Coordinator.clear($model.searchText) } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear Search")
+                .help("Clear Search")
+            }
         }
         .padding(.horizontal, onGlass ? 8 : 0)
         .frame(minWidth: 120, idealWidth: 320, maxWidth: 320)
@@ -985,73 +993,6 @@ private struct FeedCount: View {
     }
 }
 
-/// AppKit's search field in place of `.searchable`, whose system field always
-/// sat at the far right, right of the inspector toggle. The field brings its
-/// own clear button, and Escape clears it.
-private struct LibrarySearchField: NSViewRepresentable {
-    @Binding var text: String
-    let prompt: String
-    let bezel: Bool
-    let focusRequest: Int
-
-    func makeNSView(context: Context) -> NSSearchField {
-        let field = NSSearchField()
-        if !bezel {
-            (field.cell as? NSSearchFieldCell)?.searchButtonCell = nil
-            field.isEditable = true
-            field.isSelectable = true
-            field.isBezeled = false
-            field.isBordered = false
-        }
-        field.focusRingType = .none
-        field.sendsSearchStringImmediately = true
-        field.target = context.coordinator
-        field.action = #selector(Coordinator.search(_:))
-        // ⌘F focuses the field, as with `.searchable`. A monitor rather than
-        // a shortcut: a disabled menu item with ⌘F would take the key first.
-        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak field] event in
-            guard let field, let window = field.window, event.window === window,
-                  event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
-                  event.charactersIgnoringModifiers == "f" else { return event }
-            window.makeFirstResponder(field)
-            return nil
-        }
-        return field
-    }
-
-    func updateNSView(_ field: NSSearchField, context: Context) {
-        context.coordinator.text = $text
-        if field.stringValue != text { field.stringValue = text }
-        field.placeholderString = prompt
-        field.setAccessibilityLabel(prompt)
-        if context.coordinator.focusRequest != focusRequest {
-            context.coordinator.focusRequest = focusRequest
-            DispatchQueue.main.async { [weak field] in
-                guard let field else { return }
-                field.window?.makeFirstResponder(field)
-            }
-        }
-    }
-
-    static func dismantleNSView(_ field: NSSearchField, coordinator: Coordinator) {
-        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(text: $text, focusRequest: focusRequest) }
-
-    final class Coordinator: NSObject {
-        var text: Binding<String>
-        var focusRequest: Int
-        var monitor: Any?
-
-        init(text: Binding<String>, focusRequest: Int) {
-            self.text = text
-            self.focusRequest = focusRequest
-        }
-
-        @objc func search(_ field: NSSearchField) { text.wrappedValue = field.stringValue }
-    }
-}
 
 /// Liquid Glass capsule shared by floating controls.
 final class CapsuleGlassView: NSGlassEffectView {

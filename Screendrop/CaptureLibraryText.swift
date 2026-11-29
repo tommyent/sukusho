@@ -13,7 +13,7 @@ nonisolated struct CaptureTextLine: Sendable, Equatable {
 /// again. It never leaves this Mac.
 nonisolated struct CaptureTextEntry: Codable, Sendable, Equatable {
     /// Bump to read every capture again after the reading changes.
-    static let currentVersion = 1
+    static let currentVersion = 2
 
     var id: String
     var version = Self.currentVersion
@@ -23,6 +23,8 @@ nonisolated struct CaptureTextEntry: Codable, Sendable, Equatable {
     var paragraphs: [String]
     /// A recording's saved captions, joined.
     var transcript: String?
+    var annotationText: String?
+    var keystrokeText: String?
     /// What Apple Intelligence made of it, once asked.
     var insight: CaptureInsight?
     /// Suggested tags the user dismissed, folded.
@@ -48,6 +50,49 @@ nonisolated extension CaptureTextEntry {
         self.init(id: id, fingerprint: fingerprint,
                   paragraphs: read.flatMap(CaptureReadableText.paragraphs).filter { seen.insert($0).inserted },
                   transcript: transcript?.isEmpty == false ? transcript : nil)
+    }
+}
+
+nonisolated enum CaptureRecordingSearchText {
+    static func transcript(cues: [RecordingSubtitleCue]?, words: [RecordingTranscriptWord]?, masks: [RecordingRedaction]) -> String? {
+        cues?.filter { cue in !masks.contains { $0.covers(sourceStart: cue.start, sourceEnd: cue.end) } }
+            .map(\.text).joined(separator: " ")
+            ?? words?.filter { word in !masks.contains { $0.covers(sourceStart: word.start, sourceEnd: word.end) } }
+            .map(\.displayText).joined(separator: " ")
+    }
+
+    static func shortcuts(_ events: [RecordingKeystrokeEvent], masks: [RecordingRedaction]) -> String {
+        events.filter { key in !masks.contains { $0.covers(sourceStart: key.time, sourceEnd: key.time) } }
+            .map(RecordingAgentPromptPlan.shortcutLabel).joined(separator: " ")
+    }
+}
+
+/// Decode just visible labels, without loading embedded images or private base-image metadata.
+nonisolated enum CaptureAnnotationSearchText {
+    private struct Sidecar: Decodable {
+        var version: Int
+        var shapes: [Shape]
+        struct Shape: Decodable {
+            var opacity: Double?
+            var kind: Kind
+        }
+        struct Kind: Decodable {
+            struct Payload: Decodable { var _0: Label }
+            struct Label: Decodable { var text: String?; var label: String? }
+            struct Mask: Decodable {}
+            var text: Payload?
+            var arrow: Payload?
+            var redaction: Mask?
+        }
+    }
+
+    static func read(_ url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url),
+              let sidecar = try? JSONDecoder().decode(Sidecar.self, from: data),
+              (2...3).contains(sidecar.version),
+              !sidecar.shapes.contains(where: { $0.kind.redaction != nil }) else { return nil }
+        return sidecar.shapes.filter { ($0.opacity ?? 1) > 0 }
+            .compactMap { $0.kind.text?._0.text ?? $0.kind.arrow?._0.label }.joined(separator: "\n")
     }
 }
 
@@ -367,6 +412,11 @@ nonisolated struct CaptureTextIndexStore: Sendable {
 nonisolated final class CaptureTextIndexWriteFence: @unchecked Sendable {
     private let lock = NSLock()
     private var generations: [String: UInt64] = [:]
+    private let purgeDerived: @Sendable ([String]) -> Void
+
+    init(purgeDerived: @escaping @Sendable ([String]) -> Void = { _ in }) {
+        self.purgeDerived = purgeDerived
+    }
 
     func generation(for id: String) -> UInt64 {
         lock.withLock { generations[id, default: 0] }
@@ -383,6 +433,7 @@ nonisolated final class CaptureTextIndexWriteFence: @unchecked Sendable {
         lock.withLock {
             for id in ids { generations[id, default: 0] &+= 1 }
             store.remove(ids: ids)
+            purgeDerived(ids)
         }
     }
 }
@@ -390,95 +441,157 @@ nonisolated final class CaptureTextIndexWriteFence: @unchecked Sendable {
 /// Library search text. Plain words match the way the name and tags always
 /// have, ignoring case and accents, so "cafe" finds "Café"; operators such as
 /// `app:chrome` narrow by a field. Every part has to match.
-nonisolated struct CaptureLibraryQuery: Equatable {
-    /// The operators the field understands. Anything else with a colon (a
-    /// URL, `foo:bar`) stays a plain word.
-    static let operatorNames: Set<String> = ["app"]
-
-    /// The plain text between operators, each run matched as typed.
+nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
     let phrases: [String]
     private let foldedPhrases: [String]
-    /// `app:` values, folded.
     let apps: [String]
+    let tags: [String]
+    let dates: [Range<Date>]
 
-    init(_ raw: String) {
-        let parsed = Self.parse(raw)
+    init(_ raw: String, now: Date = .now, calendar: Calendar = .current) {
+        let parsed = Self.parse(raw, now: now, calendar: calendar)
         phrases = parsed.phrases
-        foldedPhrases = parsed.phrases.map(Self.fold)
+        foldedPhrases = phrases.map(Self.wordSequence)
         apps = (parsed.operators["app"] ?? []).map(Self.fold)
+        tags = (parsed.operators["tag"] ?? []).map(Self.fold)
+        dates = parsed.dates
     }
 
-    var isEmpty: Bool { phrases.isEmpty && apps.isEmpty }
+    var isEmpty: Bool { phrases.isEmpty && apps.isEmpty && tags.isEmpty && dates.isEmpty }
 
     static func fold(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                     locale: Locale(identifier: "en_US_POSIX"))
     }
 
-    /// Splits typed text into plain phrases and operator values. An operator
-    /// starts a word; its value, after at most one space, runs to the next
-    /// space or is quoted: `app:"visual studio"`. An operator with no value
-    /// yet is ignored.
-    static func parse(_ raw: String) -> (phrases: [String], operators: [String: [String]]) {
-        var phrases: [String] = []
-        var operators: [String: [String]] = [:]
-        var plain = ""
-        func flush() {
-            let phrase = plain.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !phrase.isEmpty { phrases.append(phrase) }
-            plain = ""
+    // Match consecutive words inside a quoted phrase, including across punctuation as unicode61 does.
+    private static func wordSequence(_ text: String) -> String {
+        CaptureSearchTokenizer.shared.words(in: text)
+    }
+
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)
+    private static let relativePeriods = try! NSRegularExpression(pattern: #"(?i)\b(last week|this week|past week|last month)\b"#)
+
+    private static func detectedInterval(for words: String, date: Date, duration: TimeInterval, now: Date, calendar: Calendar) -> DateInterval? {
+        // A bare clock time searches every capture's displayed time, across days.
+        if words.range(of: #"^\d{1,2}:\d{2}$"#, options: .regularExpression) != nil { return nil }
+        let hasTime = words.range(of: #"\d:\d|[ap]\.?m\.?\b|\bat \d"#, options: .regularExpression) != nil
+        var day = date
+        if let relative = ["yesterday": -1, "today": 0, "tomorrow": 1].first(where: { words.contains($0.key) }) {
+            day = calendar.date(byAdding: .day, value: relative.value, to: now) ?? date
+        } else if hasTime && words.range(of: #"^\d{1,2}(:\d{2})?\s*[ap]m$"#, options: .regularExpression) != nil {
+            day = now
+        } else if words.range(of: #"\b(last|next) "#, options: .regularExpression) != nil {
+            let direction: Calendar.SearchDirection = words.hasPrefix("last ") ? .backward : .forward
+            day = calendar.nextDate(after: calendar.startOfDay(for: now), matching: DateComponents(weekday: calendar.component(.weekday, from: date)),
+                                    matchingPolicy: .nextTime, direction: direction) ?? date
+        } else if words.range(of: #"\b\d{4}\b|\d+[/.-]\d+[/.-]\d+"#, options: .regularExpression) == nil {
+            var parts = calendar.dateComponents([.month, .day], from: date)
+            parts.year = calendar.component(.year, from: now)
+            day = calendar.date(from: parts) ?? date
         }
-        var index = raw.startIndex
-        while index < raw.endIndex {
-            let atWordStart = index == raw.startIndex || raw[raw.index(before: index)].isWhitespace
-            let colon = raw[index...].firstIndex { $0 == ":" || $0.isWhitespace }
-            let name = colon.map { raw[index..<$0].lowercased() } ?? ""
-            guard atWordStart, let colon, raw[colon] == ":", operatorNames.contains(name) else {
-                plain.append(raw[index])
-                index = raw.index(after: index)
-                continue
+        if hasTime {
+            let clock = calendar.dateComponents([.hour, .minute], from: date)
+            day = calendar.date(bySettingHour: clock.hour ?? 0, minute: clock.minute ?? 0, second: 0, of: day) ?? day
+        }
+        if duration > 0 { return DateInterval(start: day, duration: duration) }
+        return calendar.dateInterval(of: hasTime ? .hour : .day, for: day)
+    }
+
+    private static func extractDates(from text: String, now: Date, calendar: Calendar) -> (words: [String], dates: [Range<Date>]) {
+        var dates: [Range<Date>] = [], phrases: [String] = []
+        let range = NSRange(text.startIndex..., in: text)
+        var hits: [(NSRange, DateInterval)] = []
+        for match in relativePeriods.matches(in: text, range: range) {
+            guard let span = Range(match.range, in: text) else { continue }
+            let phrase = text[span].lowercased()
+            let unit: Calendar.Component = phrase == "last month" ? .month : .weekOfYear
+            if phrase == "past week", let start = calendar.date(byAdding: .day, value: -7, to: now) {
+                hits.append((match.range, DateInterval(start: start, end: now)))
+            } else if let anchor = calendar.date(byAdding: unit, value: phrase == "this week" ? 0 : -1, to: now),
+                      let interval = calendar.dateInterval(of: unit, for: anchor) {
+                hits.append((match.range, interval))
             }
-            var valueStart = raw.index(after: colon)
-            // One space after the colon is fine: "app: chrome".
-            if valueStart < raw.endIndex, raw[valueStart] == " " {
-                let next = raw.index(after: valueStart)
-                if next < raw.endIndex, !raw[next].isWhitespace { valueStart = next }
+        }
+        for match in detector?.matches(in: text, range: range) ?? [] {
+            guard let span = Range(match.range, in: text), let date = match.date,
+                  span.lowerBound == text.startIndex || text[text.index(before: span.lowerBound)].isWhitespace,
+                  span.upperBound == text.endIndex || text[span.upperBound].isWhitespace || ".,;!?".contains(text[span.upperBound]),
+                  !hits.contains(where: { NSIntersectionRange($0.0, match.range).length > 0 }) else { continue }
+            if let interval = detectedInterval(for: text[span].lowercased(), date: date, duration: match.duration, now: now, calendar: calendar) {
+                hits.append((match.range, interval))
             }
-            let value: Substring
-            if valueStart < raw.endIndex, raw[valueStart] == "\"" {
-                valueStart = raw.index(after: valueStart)
-                let close = raw[valueStart...].firstIndex(of: "\"") ?? raw.endIndex
-                value = raw[valueStart..<close]
-                index = close < raw.endIndex ? raw.index(after: close) : close
-            } else {
-                let end = raw[valueStart...].firstIndex(where: \.isWhitespace) ?? raw.endIndex
-                value = raw[valueStart..<end]
-                index = end
+        }
+
+        let remaining = NSMutableString(string: text)
+        for (range, interval) in hits.sorted(by: { $0.0.location > $1.0.location }) {
+            dates.append(interval.start..<interval.end)
+            remaining.replaceCharacters(in: range, with: " ")
+        }
+        for token in (remaining as String).split(whereSeparator: \.isWhitespace) {
+            var word = token
+            if word.contains(where: \.isLetter) {
+                while let last = word.last, ".,;:!?".contains(last) { word = word.dropLast() }
             }
-            flush()
-            let trimmed = value.trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty { operators[name, default: []].append(trimmed) }
+            if !word.isEmpty && word.contains(where: { !".,;:!?".contains($0) }) { phrases.append(String(word)) }
+        }
+        return (phrases, dates)
+    }
+
+    static func parse(_ raw: String, now: Date = .now, calendar: Calendar = .current)
+        -> (phrases: [String], operators: [String: [String]], dates: [Range<Date>]) {
+        var phrases: [String] = [], operators: [String: [String]] = [:], dates: [Range<Date>] = []
+        var plain: [Substring] = []
+        func flush() {
+            let text = plain.joined(separator: " ")
+            guard !text.isEmpty else { return }
+            plain.removeAll(keepingCapacity: true)
+            let parsed = extractDates(from: text, now: now, calendar: calendar)
+            dates.append(contentsOf: parsed.dates)
+            phrases.append(contentsOf: parsed.words)
+        }
+        var rest = raw[...]
+        while !rest.isEmpty {
+            if rest.first!.isWhitespace { rest = rest.dropFirst(); continue }
+            let op = ["app:", "tag:"].first { rest.prefix($0.count).lowercased() == $0 }
+            if let op {
+                flush()
+                rest = rest.dropFirst(op.count)
+                if rest.first == " " { rest = rest.dropFirst() }
+            }
+            let quoted = rest.first == "\""
+            if quoted { flush(); rest = rest.dropFirst() }
+            let value = rest.prefix { quoted ? $0 != "\"" : !$0.isWhitespace }
+            rest = rest.dropFirst(value.count)
+            if quoted && !rest.isEmpty { rest = rest.dropFirst() }
+            guard !value.isEmpty else { continue }
+            if let op { operators[String(op.dropLast()), default: []].append(String(value)) }
+            else if quoted { phrases.append(String(value)) }
+            else { plain.append(value) }
         }
         flush()
-        return (phrases, operators)
+        return (phrases, operators, dates)
     }
 
-    /// `fields` are matched as typed; `foldedText` is a capture's recognized
-    /// text, already folded once.
-    func matches(fields: @autoclosure () -> [String], foldedText: String?, source: CaptureSource? = nil) -> Bool {
-        guard apps.allSatisfy({ source?.matchesApp($0) == true }) else { return false }
+    func matchesMetadata(source: CaptureSource?, tags values: [String], createdAt: Date?) -> Bool {
+        apps.allSatisfy { source?.matchesApp($0) == true }
+            && tags.allSatisfy { tag in values.contains { Self.fold($0) == tag } }
+            && (createdAt.map { date in dates.allSatisfy { $0.contains(date) } } ?? true)
+    }
+
+    func matches(fields: @autoclosure () -> [String], foldedText: String? = nil, source: CaptureSource? = nil,
+                 tags: [String] = [], createdAt: Date? = nil) -> Bool {
+        guard matchesMetadata(source: source, tags: tags, createdAt: createdAt) else { return false }
         guard !phrases.isEmpty else { return true }
-        let fields = fields()
-        return zip(phrases, foldedPhrases).allSatisfy { phrase, folded in
-            fields.contains { $0.localizedStandardContains(phrase) } || foldedText?.contains(folded) == true
-        }
+        let words = (fields() + [foldedText].compactMap { $0 }).map { " " + Self.wordSequence($0) + " " }
+        return foldedPhrases.allSatisfy { phrase in !phrase.isEmpty && words.contains { $0.contains(" " + phrase + " ") } }
     }
-
     /// Paragraphs that contain a phrase first, each group in its own order.
     func ordered(_ paragraphs: [String]) -> [String] {
         guard !foldedPhrases.isEmpty else { return paragraphs }
         let hits = paragraphs.map { paragraph in
-            let folded = Self.fold(paragraph)
-            return foldedPhrases.contains { folded.contains($0) }
+            let words = " " + Self.wordSequence(paragraph) + " "
+            return foldedPhrases.contains { !$0.isEmpty && words.contains(" " + $0 + " ") }
         }
         return zip(paragraphs, hits).filter(\.1).map(\.0) + zip(paragraphs, hits).filter { !$0.1 }.map(\.0)
     }
@@ -555,5 +668,6 @@ nonisolated enum CaptureReadableText {
         let alphanumerics = text.unicodeScalars.filter(CharacterSet.alphanumerics.contains)
         guard alphanumerics.count >= 2 else { return false }
         return alphanumerics.contains(where: CharacterSet.letters.contains) || text.count >= 5
+            || text.unicodeScalars.contains { $0.properties.generalCategory == .currencySymbol }
     }
 }

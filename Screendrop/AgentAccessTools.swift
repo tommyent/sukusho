@@ -474,8 +474,8 @@ final class AgentToolbox {
                 .compactMap { $0 } + item.tags
             return (kind == "any" || (kind == "screenshot") == item.isImage)
                 && tags.allSatisfy(item.tags.contains)
-                && since.map { item.createdAt >= $0 } ?? true
-                && query.matches(fields: fields, foldedText: item.foldedText, source: item.source)
+                && (since.map { item.createdAt >= $0 } ?? true)
+                && query.matches(fields: fields, foldedText: item.foldedText, source: item.source, tags: item.tags, createdAt: item.createdAt)
         }.sorted { $0.createdAt > $1.createdAt }
         return ToolResult(object: ["count": matches.count, "items": matches.prefix(limit).map(Self.summary)],
                           summary: "\(matches.count) found")

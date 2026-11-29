@@ -40,8 +40,8 @@ final class LikesLibraryModel {
     /// Likes matching the Library's search, by upload.
     var visibleLikes: [CloudLike] {
         let library = CaptureLibraryModel.shared
-        let query = library.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matching = query.isEmpty ? likes : likes.filter { $0.uploadName.localizedStandardContains(query) }
+        let query = CaptureLibraryQuery(library.searchText)
+        let matching = query.isEmpty ? likes : likes.filter { query.matches(fields: [$0.uploadName], createdAt: $0.createdAt) }
         // The feed arrives newest first; Oldest is the only other order that reads as an inbox.
         return library.sortOrder == .oldest ? matching.reversed() : matching
     }
@@ -213,7 +213,7 @@ struct LikesLibraryPage: View {
             } description: {
                 Text(search.isEmpty
                     ? "Likes people give your share pages appear here."
-                    : "Check the spelling or try a new search.")
+                    : "Try a different word or clear the search.")
             }
             .workspaceTextPlate()
         } else {

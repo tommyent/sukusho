@@ -88,7 +88,7 @@ final class ClipboardHistoryModel {
 
     func sections(filter: ClipboardFilter, query: String, includesSnippets: Bool = false) -> [ClipboardList.Section] {
         ClipboardList.sections(entries, filter: filter, query: CaptureLibraryQuery(query), includesSnippets: includesSnippets,
-                               appName: appName)
+                               readsText: CaptureLibraryIndex.shared.readsText, appName: appName)
     }
 
     /// What the Library's Clipboard page shows; the status bar counts the same.

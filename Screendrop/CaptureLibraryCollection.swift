@@ -895,6 +895,10 @@ struct LibraryCellContent: View {
                     .truncationMode(.tail)
                 LibraryListTagChips(visibleTags: rowMarks.visibleTags, overflowCount: rowMarks.overflowTagCount)
             }
+        } extraLine: {
+            if let hit = CaptureLibraryModel.shared.searchHits[item.id] {
+                hit.highlighted.font(.system(size: 11)).lineLimit(1)
+            }
         } trailing: {
             LibraryListRightRail(
                 marks: rowMarks,
@@ -941,6 +945,7 @@ struct LibraryCellContent: View {
             if let exp = CloudUploadText.expiry(upload.expiresAt) { parts.append(exp) }
         }
         if !item.tags.isEmpty { parts.append("tags: \(item.tags.joined(separator: ", "))") }
+        if let hit = CaptureLibraryModel.shared.searchHits[item.id] { parts.append(hit.runs.map(\.text).joined()) }
         return parts.joined(separator: ", ") + agentPromptDescription(item)
     }
 

@@ -97,7 +97,7 @@ final class AgentLiveBackend: AgentBackend {
                   kind: item.session != nil ? "recording" : item.isVideo ? "video" : "screenshot",
                   createdAt: item.createdAt, width: item.pixelWidth, height: item.pixelHeight, duration: item.duration,
                   tags: item.tags, source: item.source, cloudURL: item.cloudURL, fileURL: item.fileURL,
-                  foldedText: CaptureLibraryIndex.shared.foldedText[item.id])
+                  foldedText: ScreendropPreferences.libraryReadsText ? CaptureLibraryIndex.shared.foldedText[item.id] : nil)
     }
 
     /// The Open With path: a copy in History, then the Library's next scan lists it.

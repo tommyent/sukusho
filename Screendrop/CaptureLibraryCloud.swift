@@ -102,12 +102,13 @@ final class CloudLibraryModel {
     /// Uploads matching the Library's search, in its sort order.
     var visibleUploads: [CloudUpload] {
         let library = CaptureLibraryModel.shared
-        let query = library.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = CaptureLibraryQuery(library.searchText)
         let local = localItems
         let shown = uploads.filter { CloudUploadList.isListed($0, files: showsFiles, received: showsReceived) }
         let matching = query.isEmpty ? shown : shown.filter {
-            $0.name.localizedStandardContains(query) || $0.filename.localizedStandardContains(query)
-                || CloudUploadText.title($0, local: local[$0.id]).localizedStandardContains(query)
+            let capture = local[$0.id]
+            return query.matches(fields: [$0.name, $0.filename, CloudUploadText.title($0, local: capture)],
+                                 source: capture?.source, tags: capture?.tags ?? [], createdAt: $0.createdAt)
         }
         switch library.sortOrder {
         case .oldest: return matching.sorted { $0.createdAt < $1.createdAt }
@@ -643,7 +644,7 @@ struct CloudLibraryPage: View {
                         Label("No Uploads", systemImage: "cloud")
                     }
                 } description: {
-                    Text(!search.isEmpty ? "Check the spelling or try a new search."
+                    Text(!search.isEmpty ? "Try a different word or clear the search."
                         : cloud.showsReceived ? "Request files to get a link anyone can use to send you files. What they send appears here, private to you."
                         : cloud.showsFiles ? "Drop files of any kind here to share a link to them."
                         : "Captures you share to the cloud appear here.")

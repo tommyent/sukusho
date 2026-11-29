@@ -80,6 +80,11 @@ enum LibrarySavedCard: Identifiable {
         let library = CaptureLibraryModel.shared
         let clips = ClipboardHistoryModel.shared.sections(filter: .saved, query: library.searchText)
             .first { $0.title == "Saved" }?.entries ?? []
+        if !CaptureLibraryQuery(library.searchText).isEmpty {
+            let captures = library.visibleItems.filter { filter == .all || filter == ($0.isVideo ? .recordings : .captures) }
+            let matchingClips = filter == .all || filter == .clips ? clips : []
+            return captures.map(LibrarySavedCard.capture) + matchingClips.map(LibrarySavedCard.clip)
+        }
         return LibrarySavedCard.cards(captures: library.visibleItems, clips: clips, filter: filter)
     }
 }

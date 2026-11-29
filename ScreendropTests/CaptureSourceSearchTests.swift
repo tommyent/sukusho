@@ -14,7 +14,7 @@ struct CaptureSourceSearchTests {
         #expect(CaptureLibraryQuery.parse("app:chrome").phrases.isEmpty)
         #expect(CaptureLibraryQuery.parse("app:chrome").operators == ["app": ["chrome"]])
         let mixed = CaptureLibraryQuery.parse("login bug app:safari  stack trace")
-        #expect(mixed.phrases == ["login bug", "stack trace"])
+        #expect(mixed.phrases == ["login", "bug", "stack", "trace"])
         #expect(mixed.operators == ["app": ["safari"]])
         // Operator names ignore case; several values all apply.
         #expect(CaptureLibraryQuery.parse("App:Chrome app:google").operators == ["app": ["Chrome", "google"]])
@@ -40,16 +40,47 @@ struct CaptureSourceSearchTests {
     }
 
     @Test func unknownOperatorsAndColonsStayWords() {
-        #expect(CaptureLibraryQuery.parse("tag:work").phrases == ["tag:work"])
+        #expect(CaptureLibraryQuery.parse("tag:work").operators == ["tag": ["work"]])
         #expect(CaptureLibraryQuery.parse("https://example.com/app:chrome").phrases == ["https://example.com/app:chrome"])
-        #expect(CaptureLibraryQuery.parse("12:30 meeting").phrases == ["12:30 meeting"])
+        #expect(CaptureLibraryQuery.parse("12:30 meeting").phrases == ["12:30", "meeting"])
         #expect(CaptureLibraryQuery.parse("snapp:chrome").phrases == ["snapp:chrome"])
         // Half-typed operators narrow nothing yet.
         let empty = CaptureLibraryQuery.parse("report app:")
         #expect(empty.phrases == ["report"] && empty.operators.isEmpty)
         #expect(CaptureLibraryQuery("app:").isEmpty)
-        // Without operators the query is the text as typed, trimmed.
-        #expect(CaptureLibraryQuery.parse("  two  spaces ").phrases == ["two  spaces"])
+        // Repeated whitespace separates the same words.
+        #expect(CaptureLibraryQuery.parse("  two  spaces ").phrases == ["two", "spaces"])
+    }
+
+    @Test func tokensDatesAndFilters() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.firstWeekday = 2
+        calendar.timeZone = .current
+        func day(_ d: Int, _ h: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: 2024, month: 11, day: d, hour: h))!
+        }
+        func query(_ raw: String) -> CaptureLibraryQuery { .init(raw, now: day(29, 12), calendar: calendar) }
+        #expect(query("Connecticut.").matches(fields: ["Connecticut"]))
+        #expect(query("bug login").matches(fields: ["login", "bug"]))
+        #expect(query(#""stack trace""#).matches(fields: ["See the stack trace"]))
+        #expect(!query(#""stack trace""#).matches(fields: ["trace stack"]))
+        #expect(query("tag:work tag:BLUE").matches(fields: [], tags: ["Work", "blue"]))
+        #expect(!query("tag:work").matches(fields: ["work"], tags: ["home"]))
+        let november = query("app:chrome Nov 15")
+        #expect(november.dates == [day(15)..<day(16)])
+        #expect(november.matches(fields: ["Safari: Invoice"], source: chrome, createdAt: day(15, 22)))
+        #expect(!november.matches(fields: ["Nov 15"], source: chrome, createdAt: day(21)))
+        #expect(!november.matches(fields: [], source: slack, createdAt: day(15)))
+        #expect(query("Nov 15").matches(fields: [], createdAt: nil))
+        #expect(query(#""Nov 15""#).matches(fields: ["note from Nov 15"], createdAt: day(21)))
+        #expect(query("last week").dates == [day(18)..<day(25)])
+        #expect(query("past week").dates == [day(22, 12)..<day(29, 12)])
+        #expect(query("this week").dates.first?.lowerBound == day(25))
+        #expect(query("last month").dates.first?.upperBound == day(1))
+        #expect(query("yesterday").dates == [day(28)..<day(29)])
+        #expect(query("yesterday at 3").dates == [day(28, 15)..<day(28, 16)])
+        #expect(query("8:13").matches(fields: ["Nov 15, 8:13 AM"]))
+        #expect(query("İstanbul 123").matches(fields: ["İstanbul １２３"]))
     }
 
     // MARK: Filtering

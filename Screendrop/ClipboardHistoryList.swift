@@ -77,12 +77,12 @@ nonisolated enum ClipboardList {
     }
 
     /// The Library's own search rules, `app:` included.
-    static func matches(_ entry: ClipboardEntry, query: CaptureLibraryQuery, appName: String?) -> Bool {
+    static func matches(_ entry: ClipboardEntry, query: CaptureLibraryQuery, appName: String?, readsText: Bool = true) -> Bool {
         guard !query.isEmpty else { return true }
         let source = entry.sourceBundleID.map { CaptureSource(bundleIdentifier: $0, appName: appName ?? $0) }
-        return query.matches(fields: [title(of: entry), entry.text ?? "", appName ?? "", entry.readText ?? "",
-                                      entry.keywords.joined(separator: " "), entry.category ?? ""],
-                             foldedText: nil, source: source)
+        return query.matches(fields: [title(of: entry, usesModelTitle: readsText), entry.text ?? "", appName ?? "", readsText ? entry.readText ?? "" : "",
+                                      readsText ? entry.keywords.joined(separator: " ") : "", readsText ? entry.category ?? "" : ""],
+                             source: source, createdAt: entry.lastCopiedAt)
     }
 
     static func sections(
@@ -90,11 +90,12 @@ nonisolated enum ClipboardList {
         filter: ClipboardFilter,
         query: CaptureLibraryQuery,
         includesSnippets: Bool = false,
+        readsText: Bool = true,
         appName: (String?) -> String? = { _ in nil },
         now: Date = .now,
         calendar: Calendar = .current
     ) -> [Section] {
-        let shown = entries.filter { matches($0, filter: filter) && matches($0, query: query, appName: appName($0.sourceBundleID)) }
+        let shown = entries.filter { matches($0, filter: filter) && matches($0, query: query, appName: appName($0.sourceBundleID), readsText: readsText) }
         let pinned = shown.filter { $0.isArchived }.sorted { $0.pinnedAt! > $1.pinnedAt! }
         let rest = shown.filter { !$0.isArchived }.sorted { $0.lastCopiedAt > $1.lastCopiedAt }
         var sections = pinned.isEmpty ? [] : [Section(title: "Saved", entries: pinned)]
@@ -116,7 +117,7 @@ nonisolated enum ClipboardList {
             if !group.isEmpty { sections.append(Section(title: name, entries: group)) }
         }
         if includesSnippets, filter == .all {
-            let snippets = entries.filter { $0.kind == .snippet && matches($0, query: query, appName: appName($0.sourceBundleID)) }
+            let snippets = entries.filter { $0.kind == .snippet && matches($0, query: query, appName: appName($0.sourceBundleID), readsText: readsText) }
             if !snippets.isEmpty { sections.append(Section(title: "Snippets", entries: snippets.sorted { title(of: $0) < title(of: $1) })) }
         }
         return sections
@@ -128,11 +129,11 @@ nonisolated enum ClipboardList {
 
     /// One line for the list: "Image (2880×1800)", a colour's hex, a text's
     /// first line, file names, or a snippet's name.
-    static func title(of entry: ClipboardEntry) -> String {
+    static func title(of entry: ClipboardEntry, usesModelTitle: Bool = true) -> String {
         switch entry.kind {
         case .image:
             // The model's title, or the Library's name for a capture; plain without them.
-            if let title = entry.modelTitle, !title.isEmpty { return title }
+            if usesModelTitle, let title = entry.modelTitle, !title.isEmpty { return title }
             return entry.pixelWidth > 0 ? "Image (\(entry.pixelWidth) × \(entry.pixelHeight))" : "Image"
         case .files:
             let names = (entry.text ?? "").split(separator: "\n").map { ($0 as NSString).lastPathComponent }

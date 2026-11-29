@@ -42,10 +42,9 @@ final class CommentsLibraryModel {
     /// Comments matching the Library's search: text, author or upload.
     var visibleComments: [CloudComment] {
         let library = CaptureLibraryModel.shared
-        let query = library.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = CaptureLibraryQuery(library.searchText)
         let matching = query.isEmpty ? comments : comments.filter {
-            $0.text.localizedStandardContains(query) || $0.authorName.localizedStandardContains(query)
-                || $0.uploadName.localizedStandardContains(query)
+            query.matches(fields: [$0.text, $0.authorName, $0.uploadName], createdAt: $0.createdAt)
         }
         // The feed arrives newest first; Oldest is the only other order that reads as an inbox.
         return library.sortOrder == .oldest ? matching.reversed() : matching
@@ -244,7 +243,7 @@ struct CommentsLibraryPage: View {
                 } description: {
                     Text(search.isEmpty
                         ? "Comments people leave on your share pages appear here."
-                        : "Check the spelling or try a new search.")
+                        : "Try a different word or clear the search.")
                 }
                 .workspaceTextPlate()
             } else {

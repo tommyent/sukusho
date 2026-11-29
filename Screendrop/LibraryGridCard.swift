@@ -315,7 +315,11 @@ struct LibraryGridCaption<Title: View>: View {
                     Image(nsImage: sourceIcon.image).resizable().frame(width: 13, height: 13)
                         .libraryRaisedIcon(ringed: sourceIcon.ringed)
                 }
-                Text(density.showsFullDate ? CaptureLibraryItem.dateTitle(date) : date.formatted(date: .omitted, time: .shortened)).lineLimit(1).libraryRaisedText()
+                if let capture, let hit = CaptureLibraryModel.shared.searchHits[capture.id] {
+                    hit.highlighted.lineLimit(1).libraryRaisedText()
+                } else {
+                    Text(density.showsFullDate ? CaptureLibraryItem.dateTitle(date) : date.formatted(date: .omitted, time: .shortened)).lineLimit(1).libraryRaisedText()
+                }
                 Spacer(minLength: 0)
                 if let saveAction {
                     Button(action: saveAction) {
