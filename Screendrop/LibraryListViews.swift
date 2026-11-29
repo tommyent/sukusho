@@ -359,6 +359,7 @@ struct LibraryListClipTile: View {
                     theme.card.well.color
                     ClipboardThumbnail(url: url, maxPixelSize: 64)
                 }
+                .frame(width: 30, height: 30)
                 .clipShape(shape)
                 .overlay { shape.strokeBorder(theme.card.pictureEdge?.color ?? Color.primary.opacity(isDark ? 0.2 : 0.12), lineWidth: 0.5) }
                 .overlay(alignment: .bottomTrailing) {
