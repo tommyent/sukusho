@@ -69,6 +69,13 @@ final class ShakeToUpload {
         }
     }
 
+    /// A drop target on the unified 2-row Drop Grid: Row 1 quick actions, Row 2 saved chains, or Stage Tray.
+    enum ShelfTarget: Hashable {
+        case quick(Tile)
+        case chain(UUID)
+        case stageTray
+    }
+
     /// What the shelf does with the files it holds, once they are optimized.
     enum Finish {
         case share, upload, gallery, copy, save(replacing: Bool, askWhere: Bool = false), done
@@ -78,8 +85,14 @@ final class ShakeToUpload {
     var holding: ShelfOptimization? { stage.holding }
     @ObservationIgnored private let stage = ShelfStage()
 
-    /// The tile a drag is over, for its highlight.
-    private(set) var targeted: Tile?
+    /// The target tile a drag is over, for its highlight.
+    private(set) var targeted: ShelfTarget?
+
+    /// Whether the drop panel is currently visible (used by `MenuBarDropMonitor`).
+    var isPanelOpen: Bool { panel != nil }
+
+    /// Current Quartz-backed pointer position in AppKit screen coordinates.
+    static var currentPointer: CGPoint { pointer }
 
     @ObservationIgnored private var monitor: Any?
     @ObservationIgnored private var detector = ShakeDetector()
@@ -88,8 +101,10 @@ final class ShakeToUpload {
     /// Whether this press drags files; nil until a drag begins.
     @ObservationIgnored private var pressDragsFiles: Bool?
     @ObservationIgnored private var panel: NSPanel?
-    /// The shelf, before a drop; Share Options take its place after one.
+    /// The shelf, before a drop; Share Options, Stage Tray or run progress take its place after one.
     @ObservationIgnored private var showsShelf = false
+    /// True when the panel is currently showing a `DropPipelineRun` (closing keeps background runs alive on the menu bar).
+    @ObservationIgnored private var showsPipelineRun = false
     @ObservationIgnored private var dragEndTimer: Timer?
     @ObservationIgnored private var releasedAt: Date?
 
@@ -167,8 +182,43 @@ final class ShakeToUpload {
     }
 
     private func showShelf() {
+        presentShelf(menuBarAnchor: nil)
+    }
+
+    /// Opens the unified Drop Grid directly below Sukusho's menu bar icon when dragged files enter it.
+    func showShelfUnderMenuBar(anchor: CGRect) {
+        guard panel == nil else { return }
+        presentShelf(menuBarAnchor: anchor)
+    }
+
+    /// Opens (or refreshes) the floating progress/result panel for the active or last chained drop run.
+    func showActivePipelineRun() {
+        guard let run = DropZoneCoordinator.shared.activeRun else { return }
+        let anchor = MenuBarDropMonitor.statusItemFrame
+        let targetPanel: NSPanel
+        if let existing = panel {
+            targetPanel = existing
+        } else {
+            let made = ShakeShelfPanel(contentRect: CGRect(x: 0, y: 0, width: 380, height: 240),
+                                       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            made.isOpaque = false
+            made.backgroundColor = .clear
+            made.hasShadow = false
+            made.ignoresMouseEvents = false
+            made.hidesOnDeactivate = false
+            made.isReleasedWhenClosed = false
+            made.level = .statusBar
+            made.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            PreviewWindowCaptureExclusion.shared.register(window: made)
+            panel = made
+            targetPanel = made
+        }
+        showPipelineRun(run, in: targetPanel, menuBarAnchor: anchor)
+    }
+
+    private func presentShelf(menuBarAnchor: CGRect?) {
         // Read here only to say what is being dragged and which tiles fit it. What gets worked on is read
-        // again from the drop itself (ShelfDropTarget).
+        // again from the drop itself (ShelfDropView).
         let files = ShakeShelfFiles.fileURLs(on: NSPasteboard(name: .drag))
         guard !files.isEmpty else { return }
         let offersCloud = offersCloud
@@ -179,12 +229,16 @@ final class ShakeToUpload {
             case .optimize, .webP: true
             }
         }
-        let view = ShakeShelfView(tiles: tiles, files: files,
-                                  isUploading: CloudUploader.shared.isConfigured && CloudLibraryModel.shared.fileUploads != nil)
+        let chains = DropPipelineStore.shared.shelfPipelines(offersCloud: offersCloud, limit: 3)
+        let view = ShakeShelfView(
+            tiles: tiles,
+            chains: chains,
+            files: files,
+            isUploading: CloudUploader.shared.isConfigured && CloudLibraryModel.shared.fileUploads != nil
+        )
         let size = NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 2000, height: 2000))
-        // The first tile is Share…, so a drop right where the shake ended asks first, or Optimize without Cloud.
-        // It opens under the pointer, on every macOS: what macOS 26 needed was the drop view registered before
-        // the panel is shown (seen on the test Mac, 26.5.1: with that, a drop is taken under the pointer too).
+        // When summoned by shake, the first tile opens under the pointer; when summoned from the menu bar,
+        // the grid hangs cleanly right below the menu bar icon.
         let pointer = Self.pointer
         var gap: CGFloat = 0
         var style: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
@@ -206,18 +260,19 @@ final class ShakeToUpload {
         }
         #endif
         let tileCenter = CGPoint(x: ShakeShelfView.margin + ShakeShelfView.inset + ShakeShelfView.tileSize.width / 2,
-                                 y: ShakeShelfView.margin + ShakeShelfView.inset + ShakeShelfView.tileSize.height / 2)
+                                 y: ShakeShelfView.margin + ShakeShelfView.inset + 18 + ShakeShelfView.tileSize.height / 2)
         var origin = CGPoint(x: pointer.x - tileCenter.x, y: pointer.y - (size.height - tileCenter.y))
         let screen = (NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main)?.visibleFrame
-        if opensAtCenter, let screen {
+        if let anchor = menuBarAnchor {
+            origin = CGPoint(x: anchor.midX - size.width / 2, y: anchor.minY - size.height + ShakeShelfView.margin - 4)
+        } else if opensAtCenter, let screen {
             origin = CGPoint(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2)
         } else if gap > 0 {
-            // The window's own edge is `gap` from the pointer, so the pointer starts outside it. Below the
-            // pointer, where the tiles come first; above it when there is no room below.
             let below = pointer.y - gap - size.height
             origin.y = below >= (screen?.minY ?? below) ? below : pointer.y + gap
         }
-        let frame = Self.onScreen(CGRect(origin: origin, size: size), near: pointer)
+        let anchorPoint = menuBarAnchor.map { CGPoint(x: $0.midX, y: $0.minY) } ?? pointer
+        let frame = Self.onScreen(CGRect(origin: origin, size: size), near: anchorPoint)
         let panel = ShakeShelfPanel(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -228,7 +283,7 @@ final class ShakeToUpload {
         panel.level = level
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         PreviewWindowCaptureExclusion.shared.register(window: panel)
-        shelfNote("panel made: frame \(NSStringFromRect(frame)), pointer \(NSStringFromPoint(pointer)), gap \(gap), center \(opensAtCenter), "
+        shelfNote("panel made: frame \(NSStringFromRect(frame)), pointer \(NSStringFromPoint(pointer)), menuBar \(menuBarAnchor != nil), "
             + "style \(style.rawValue), level \(level.rawValue), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
         // The drop view is in place, registered and laid out, before the panel is on screen.
         install(view, in: panel, takesDrops: true)
@@ -236,10 +291,11 @@ final class ShakeToUpload {
         panel.orderFrontRegardless()
         self.panel = panel
         showsShelf = true
+        showsPipelineRun = false
         let tileNames = tiles.map(\.title).joined(separator: ", ")
         shelfNote("panel shown: visible \(panel.isVisible), frame \(NSStringFromRect(panel.frame)), level \(panel.level.rawValue), "
             + "ignoresMouseEvents \(panel.ignoresMouseEvents), on active space \(panel.isOnActiveSpace), key \(panel.isKeyWindow), "
-            + "app active \(NSApp.isActive), policy \(NSApp.activationPolicy().rawValue), tiles \(tileNames)")
+            + "app active \(NSApp.isActive), policy \(NSApp.activationPolicy().rawValue), tiles \(tileNames), chains \(chains.count)")
 
         // Often enough to catch a tap of Esc.
         let timer = Timer(timeInterval: 0.03, repeats: true) { _ in
@@ -248,8 +304,8 @@ final class ShakeToUpload {
         RunLoop.main.add(timer, forMode: .common)
         dragEndTimer = timer
         // The panel never takes focus while the drag goes on, so VoiceOver wouldn't read it otherwise.
-        AccessibilityNotification.Announcement("Sukusho shelf for \(files.count == 1 ? "1 file" : "\(files.count) files"). Drop on: "
-            + tiles.map(\.spokenTitle).joined(separator: ", ")).post()
+        AccessibilityNotification.Announcement("Sukusho drop grid for \(files.count == 1 ? "1 file" : "\(files.count) files"). Drop on: "
+            + (tiles.map(\.spokenTitle) + chains.map(\.name) + ["Stage Tray"]).joined(separator: ", ")).post()
     }
 
     /// Esc, or the drag ended somewhere else: a drop on the shelf comes just after the release, so it waits a moment for one.
@@ -277,17 +333,17 @@ final class ShakeToUpload {
         }
     }
 
-    /// The tile the drag is over, or nil for none.
-    func setTargeted(_ tile: Tile?) {
-        if targeted != tile { targeted = tile }
+    /// The target the drag is over, or nil for none.
+    func setTargeted(_ target: ShelfTarget?) {
+        if targeted != target { targeted = target }
     }
 
-    func drop(_ urls: [URL], on tile: Tile) {
-        shelfNote("drop handed on: \(urls.count) files on \(tile.title), shelf showing \(showsShelf)")
+    func drop(_ urls: [URL], on target: ShelfTarget) {
+        shelfNote("drop handed on: \(urls.count) files on \(target), shelf showing \(showsShelf)")
         guard showsShelf, let shelf = panel else { return }
         // The drop has come, so the shelf stops waiting for one.
         stopWatchingDrag()
-        let skipsOptions = NSEvent.modifierFlags.contains(.option)
+        let optionHeld = NSEvent.modifierFlags.contains(.option)
         Task {
             // Nothing about the dropped files is read on the main actor, not even which of them are folders:
             // a read can wait on a macOS prompt (ShelfOptimization.init).
@@ -296,20 +352,98 @@ final class ShakeToUpload {
             guard showsShelf, panel === shelf else { return }
             // As the Files page says it; the files go on without the folders.
             if files.count < urls.count {
-                let optimizes = tile == .optimize || tile == .webP
-                CaptureTextFeedbackPresenter.shared.showDone(optimizes ? "Folders Are Left Out" : "Folders Can’t Be Shared",
+                let isLocalWork: Bool = switch target {
+                case .quick(let t): t == .optimize || t == .webP
+                case .chain, .stageTray: true
+                }
+                CaptureTextFeedbackPresenter.shared.showDone(isLocalWork ? "Folders Are Left Out" : "Folders Can’t Be Shared",
                                                              detail: "Drop the files inside them instead.",
                                                              symbol: "folder", displayID: Self.display)
             }
             guard !files.isEmpty else { return dismiss() }
-            if tile == .optimize || tile == .webP { return showHolding(files, format: tile == .webP ? .webP : .same) }
-            let gallery = tile == .gallery
-            if tile == .upload || skipsOptions {
-                start(files, gallery: gallery, options: .savedDefaults)
-            } else {
-                showOptions(files, gallery: gallery)
+            switch target {
+            case .quick(let tile):
+                if tile == .optimize || tile == .webP { return showHolding(files, format: tile == .webP ? .webP : .same) }
+                let gallery = tile == .gallery
+                if tile == .upload || optionHeld {
+                    start(files, gallery: gallery, options: .savedDefaults)
+                } else {
+                    showOptions(files, gallery: gallery)
+                }
+            case .chain(let id):
+                guard let pipeline = DropPipelineStore.shared.pipeline(id: id) else { return dismiss() }
+                runPipeline(files, pipeline: pipeline, optionHeld: optionHeld)
+            case .stageTray:
+                showStageTray(files)
             }
         }
+    }
+
+    private func showStageTray(_ files: [URL]) {
+        guard let panel else { return }
+        stopWatchingDrag()
+        showsShelf = false
+        showsPipelineRun = false
+        targeted = nil
+        let view = DropStageTrayView(
+            files: files,
+            offersCloud: offersCloud,
+            workerSupportsGalleries: CloudLibraryModel.shared.supportsGalleries,
+            onRun: { [weak self] pipeline, optionHeld in
+                self?.runPipeline(files, pipeline: pipeline, optionHeld: optionHeld)
+            },
+            onCancel: { [weak self] in self?.dismiss() }
+        )
+        let size = NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 2000, height: 2000))
+        let top = CGPoint(x: panel.frame.midX, y: panel.frame.maxY)
+        install(view, in: panel)
+        panel.setFrame(Self.onScreen(CGRect(x: top.x - size.width / 2, y: top.y - size.height, width: size.width, height: size.height),
+                                     near: top), display: true)
+        panel.makeKey()
+    }
+
+    private func runPipeline(_ files: [URL], pipeline: DropPipeline, optionHeld: Bool) {
+        guard let panel else { return }
+        let run = DropZoneCoordinator.shared.startRun(files: files, pipeline: pipeline, optionOverridesShare: optionHeld)
+        showPipelineRun(run, in: panel, menuBarAnchor: nil)
+    }
+
+    private func showPipelineRun(_ run: DropPipelineRun, in targetPanel: NSPanel, menuBarAnchor: CGRect?) {
+        stopWatchingDrag()
+        showsShelf = false
+        showsPipelineRun = true
+        targeted = nil
+        let view = ShakeShelfPipelineRunHost(run: run) { [weak self] in
+            self?.closePipelinePanel()
+        }
+        let size = NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 2000, height: 2000))
+        let anchorPoint: CGPoint
+        let origin: CGPoint
+        if let anchor = menuBarAnchor {
+            anchorPoint = CGPoint(x: anchor.midX, y: anchor.minY)
+            origin = CGPoint(x: anchor.midX - size.width / 2, y: anchor.minY - size.height + ShakeShelfView.margin - 4)
+        } else {
+            let top = CGPoint(x: targetPanel.frame.midX, y: targetPanel.frame.maxY)
+            anchorPoint = top
+            origin = CGPoint(x: top.x - size.width / 2, y: top.y - size.height)
+        }
+        install(view, in: targetPanel)
+        targetPanel.setFrame(Self.onScreen(CGRect(origin: origin, size: size), near: anchorPoint), display: true)
+        targetPanel.orderFrontRegardless()
+        targetPanel.makeKey()
+    }
+
+    /// Closes the pipeline run panel; if a run is still active, it keeps running in the background
+    /// with live progress on the menu bar icon.
+    private func closePipelinePanel() {
+        if let run = DropZoneCoordinator.shared.activeRun, !run.phase.isActive {
+            DropZoneCoordinator.shared.clearFinishedRun()
+        }
+        panel?.orderOut(nil)
+        panel = nil
+        showsShelf = false
+        showsPipelineRun = false
+        targeted = nil
     }
 
     private func showOptions(_ files: [URL], gallery: Bool) {
@@ -352,9 +486,11 @@ final class ShakeToUpload {
             + (files.count == 1 ? "1 file" : "\(files.count) files") + " on the Sukusho shelf.").post()
     }
 
-    /// Esc on the list is Done; anywhere else it puts the shelf away.
+    /// Esc on the list is Done; on a pipeline run it tucks the panel; anywhere else it puts the shelf away.
     func escape() {
-        if holding != nil { finishHolding(.done) } else { dismiss() }
+        if holding != nil { finishHolding(.done) }
+        else if showsPipelineRun { closePipelinePanel() }
+        else { dismiss() }
     }
 
     func finishHolding(_ finish: Finish) {
@@ -540,6 +676,7 @@ final class ShakeToUpload {
         panel?.orderOut(nil)
         panel = nil
         showsShelf = false
+        showsPipelineRun = false
         targeted = nil
         detector.reset()
     }
@@ -625,14 +762,17 @@ private final class ShakeShelfPanel: NSPanel {
     }
 }
 
-/// One glass panel of drop tiles, with what's being dragged below them.
+/// Unified 2-row Liquid Glass Drop Grid:
+/// Row 1 holds today's quick one-shot tiles; Row 2 holds saved chains plus the Stage Tray tile.
 private struct ShakeShelfView: View {
-    static let tileSize = CGSize(width: 88, height: 72)
+    static let tileSize = CGSize(width: 92, height: 70)
+    static let chainTileSize = CGSize(width: 92, height: 78)
     static let inset = DS.Space.ml
     /// Room around the glass for its shadow.
     static let margin = DS.Space.l
 
     let tiles: [ShakeToUpload.Tile]
+    let chains: [DropPipeline]
     let files: [URL]
     /// Cloud is set up but busy, so the sharing tiles are left out this time.
     var isUploading = false
@@ -640,17 +780,48 @@ private struct ShakeShelfView: View {
     @State private var appeared = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var columnsCount: Int {
+        max(tiles.count, chains.count + 1)
+    }
+
     var body: some View {
-        VStack(spacing: DS.Space.m) {
-            HStack(spacing: DS.Space.m) {
-                ForEach(tiles, id: \.self) { tile($0) }
+        VStack(alignment: .leading, spacing: DS.Space.m) {
+            HStack {
+                sectionEyebrow("Quick Actions")
+                Spacer(minLength: 8)
+                if tiles.contains(.share) {
+                    Text("⌥ Skips Share Options")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Palette.secondaryLabel)
+                }
             }
+
+            HStack(spacing: DS.Space.m) {
+                ForEach(tiles, id: \.self) { quickTile($0) }
+            }
+
+            Divider()
+                .opacity(0.45)
+
+            HStack {
+                sectionEyebrow("Saved Chains")
+                Spacer(minLength: 8)
+                Text("Edit in Library › Drop Zone")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Palette.secondaryLabel)
+            }
+
+            HStack(spacing: DS.Space.m) {
+                ForEach(chains) { chainTile($0) }
+                stageTrayTile
+            }
+
             Text(caption)
                 .font(shelf.targeted != nil ? DS.TypeScale.labelSemibold : DS.TypeScale.label)
                 .foregroundStyle(shelf.targeted != nil ? Palette.label : Palette.secondaryLabel)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: CGFloat(tiles.count) * Self.tileSize.width)
+                .frame(maxWidth: CGFloat(columnsCount) * Self.tileSize.width + CGFloat(max(0, columnsCount - 1)) * DS.Space.m, alignment: .center)
                 .accessibilityHidden(true)
         }
         .padding(Self.inset)
@@ -662,24 +833,52 @@ private struct ShakeShelfView: View {
         }
     }
 
+    private func sectionEyebrow(_ text: String) -> some View {
+        Text(text.uppercased())
+            .font(.system(size: 9.5, weight: .bold))
+            .tracking(0.4)
+            .foregroundStyle(Palette.secondaryLabel)
+    }
+
     private var caption: String {
-        ShakeShelfDrop.caption(
+        switch shelf.targeted {
+        case .quick(let tile):
+            return ShakeShelfDrop.caption(
+                fileNames: files.map(\.lastPathComponent),
+                targetedTitle: tile.title,
+                targetedIsShare: tile == .share,
+                offersShare: tiles.contains(.share),
+                isUploading: isUploading
+            )
+        case .chain(let id):
+            if let chain = chains.first(where: { $0.id == id }) {
+                let what = files.count == 1 ? files[0].lastPathComponent : "\(files.count) files"
+                let steps = chain.stepChips().joined(separator: " → ")
+                return "\(chain.name) · \(what) · \(steps)"
+            }
+        case .stageTray:
+            let what = files.count == 1 ? files[0].lastPathComponent : "\(files.count) files"
+            return "Stage Tray · \(what) · Pick steps & run"
+        case nil:
+            break
+        }
+        return ShakeShelfDrop.caption(
             fileNames: files.map(\.lastPathComponent),
-            targetedTitle: shelf.targeted?.title,
-            targetedIsShare: shelf.targeted == .share,
+            targetedTitle: nil,
+            targetedIsShare: false,
             offersShare: tiles.contains(.share),
             isUploading: isUploading
         )
     }
 
-    private func tile(_ tile: ShakeToUpload.Tile) -> some View {
-        let isTargeted = shelf.targeted == tile
+    private func quickTile(_ tile: ShakeToUpload.Tile) -> some View {
+        let target = ShakeToUpload.ShelfTarget.quick(tile)
+        let isTargeted = shelf.targeted == target
         let isDimmed = shelf.targeted != nil && !isTargeted
-        // Concentric with the panel's corners.
         let tileShape = RoundedRectangle(cornerRadius: DS.Radius.panel - Self.inset, style: .continuous)
         return VStack(spacing: DS.Space.s) {
             Image(systemName: tile.symbol)
-                .font(.system(size: 20, weight: isTargeted ? .semibold : .medium))
+                .font(.system(size: 19, weight: isTargeted ? .semibold : .medium))
             Text(tile.title)
                 .font(DS.TypeScale.labelSemibold)
                 .lineLimit(1)
@@ -692,30 +891,102 @@ private struct ShakeShelfView: View {
         .scaleEffect(isTargeted && !reduceMotion ? 1.04 : 1)
         .opacity(isDimmed ? 0.55 : 1)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shelf.targeted)
-        // Placed after `.scaleEffect` so hit-test bounds stay fixed at the tile's resting rect.
-        .overlay(ShelfTileMarker(tile: tile))
+        .overlay(ShelfTileMarker(target: target))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(tile.spokenTitle)
         .accessibilityHint("Drop the dragged files here")
+    }
+
+    private func chainTile(_ chain: DropPipeline) -> some View {
+        let target = ShakeToUpload.ShelfTarget.chain(chain.id)
+        let isTargeted = shelf.targeted == target
+        let isDimmed = shelf.targeted != nil && !isTargeted
+        let tileShape = RoundedRectangle(cornerRadius: DS.Radius.panel - Self.inset, style: .continuous)
+        return VStack(spacing: 4) {
+            Image(systemName: chain.symbol)
+                .font(.system(size: 16, weight: isTargeted ? .semibold : .medium))
+            Text(chain.name)
+                .font(DS.TypeScale.labelSemibold)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            Text(chain.gridSubtitle)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(isTargeted ? Palette.onAccent.opacity(0.92) : Palette.secondaryLabel)
+                .lineLimit(1)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background((isTargeted ? Palette.onAccent.opacity(0.20) : Palette.selectedFill),
+                            in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        }
+        .padding(.horizontal, 5)
+        .foregroundStyle(isTargeted ? Palette.onAccent : Palette.label)
+        .frame(width: Self.chainTileSize.width, height: Self.chainTileSize.height)
+        .background(isTargeted ? Palette.accent : Palette.selectedFill, in: tileShape)
+        .overlay(tileShape.strokeBorder(Palette.onAccent.opacity(isTargeted ? 0.9 : 0), lineWidth: 2))
+        .shadow(color: isTargeted ? Palette.accent.opacity(0.55) : .clear, radius: 6)
+        .scaleEffect(isTargeted && !reduceMotion ? 1.04 : 1)
+        .opacity(isDimmed ? 0.55 : 1)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shelf.targeted)
+        .overlay(ShelfTileMarker(target: target))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(chain.name): \(chain.stepChips().joined(separator: ", "))")
+        .accessibilityHint("Drop the dragged files to run this chain")
+    }
+
+    private var stageTrayTile: some View {
+        let target = ShakeToUpload.ShelfTarget.stageTray
+        let isTargeted = shelf.targeted == target
+        let isDimmed = shelf.targeted != nil && !isTargeted
+        let tileShape = RoundedRectangle(cornerRadius: DS.Radius.panel - Self.inset, style: .continuous)
+        return VStack(spacing: 4) {
+            Image(systemName: "plus.square.dashed")
+                .font(.system(size: 17, weight: isTargeted ? .semibold : .medium))
+            Text("Stage Tray")
+                .font(DS.TypeScale.labelSemibold)
+                .lineLimit(1)
+            Text("Pick steps…")
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(isTargeted ? Palette.onAccent.opacity(0.92) : Palette.secondaryLabel)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 5)
+        .foregroundStyle(isTargeted ? Palette.onAccent : Palette.label)
+        .frame(width: Self.chainTileSize.width, height: Self.chainTileSize.height)
+        .background(isTargeted ? Palette.accent : Palette.fill, in: tileShape)
+        .overlay {
+            if isTargeted {
+                tileShape.strokeBorder(Palette.onAccent.opacity(0.9), lineWidth: 2)
+            } else {
+                tileShape.strokeBorder(Palette.strongHairline, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
+        }
+        .shadow(color: isTargeted ? Palette.accent.opacity(0.55) : .clear, radius: 6)
+        .scaleEffect(isTargeted && !reduceMotion ? 1.04 : 1)
+        .opacity(isDimmed ? 0.55 : 1)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shelf.targeted)
+        .overlay(ShelfTileMarker(target: target))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Stage Tray, build a custom chain on the spot")
+        .accessibilityHint("Drop files here to pick steps before running")
     }
 }
 
 /// Says where a tile is, for the drop view: a bare AppKit view over the tile that takes no events itself.
 private struct ShelfTileMarker: NSViewRepresentable {
-    let tile: ShakeToUpload.Tile
+    let target: ShakeToUpload.ShelfTarget
 
     func makeNSView(context: Context) -> MarkerView {
         let view = MarkerView()
-        view.tile = tile
+        view.target = target
         return view
     }
 
     func updateNSView(_ view: MarkerView, context: Context) {
-        view.tile = tile
+        view.target = target
     }
 
     final class MarkerView: NSView {
-        var tile = ShakeToUpload.Tile.optimize
+        var target = ShakeToUpload.ShelfTarget.quick(.optimize)
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -749,16 +1020,11 @@ private final class ShelfPillHitBacking: NSView {
 }
 
 /// The shelf's drop target: one AppKit view covering the visible glass pill, registered for file drags before
-/// the panel is on screen. SwiftUI's `dropDestination(for: URL.self)` was on each tile until the owner's first
-/// try by hand, on macOS 26.5.1, where its action was never called; a dragging destination made by each tile as
-/// SwiftUI laid it out worked on macOS 27 and still got no drag on 26. Registered before the panel shows, this
-/// one takes drops on 26.5.1 wherever the shelf opens (seen on the test Mac). It finds the tile under the drag
-/// from the tiles' markers, keeps drag ownership across the whole pill (including inset, tile gaps and caption)
-/// so drags never fall through to windows behind it, and reads the files from the drop's own pasteboard inside
-/// the drop.
+/// the panel is on screen. Finds any Row 1 quick tile, Row 2 saved chain, or Stage Tray from its marker, keeps
+/// drag ownership across the whole pill so Finder behind never lights up, and reads files inside the drop.
 private final class ShelfDropView: NSView {
     private let cornerRadius: CGFloat
-    private var lastTile: ShakeToUpload.Tile?
+    private var lastTarget: ShakeToUpload.ShelfTarget?
 
     init(frame: CGRect, cornerRadius: CGFloat) {
         self.cornerRadius = cornerRadius
@@ -774,30 +1040,30 @@ private final class ShelfDropView: NSView {
         return path.contains(local) ? self : nil
     }
 
-    private func tile(for sender: NSDraggingInfo) -> ShakeToUpload.Tile? {
+    private func target(for sender: NSDraggingInfo) -> ShakeToUpload.ShelfTarget? {
         guard let root = superview else { return nil }
         let point = convert(sender.draggingLocation, from: nil)
         let markers = ShelfTileMarker.MarkerView.all(under: root)
         let rects = markers.map { $0.convert($0.bounds, to: self) }
-        return ShakeShelfDrop.tileIndex(at: point, in: rects).map { markers[$0].tile }
+        return ShakeShelfDrop.tileIndex(at: point, in: rects).map { markers[$0].target }
     }
 
     private func clearTarget() {
-        lastTile = nil
+        lastTarget = nil
         ShakeToUpload.shared.setTargeted(nil)
     }
 
     /// Over a tile, report `.copy` (when allowed); elsewhere inside the pill, keep `.generic` so Finder behind
     /// the shelf never lights up while the pointer crosses the inset, tile gaps or caption.
     private func follow(_ sender: NSDraggingInfo, _ what: String) -> NSDragOperation {
-        let tile = tile(for: sender)
-        if what != "updated" || tile != lastTile {
-            shelfNote("drag \(what): at \(NSStringFromPoint(convert(sender.draggingLocation, from: nil))), tile \(tile?.title ?? "none"), "
+        let hit = target(for: sender)
+        if what != "updated" || hit != lastTarget {
+            shelfNote("drag \(what): at \(NSStringFromPoint(convert(sender.draggingLocation, from: nil))), target \(String(describing: hit)), "
                 + "source allows \(sender.draggingSourceOperationMask.rawValue), markers \(ShelfTileMarker.MarkerView.all(under: superview ?? self).count)")
         }
-        lastTile = tile
-        ShakeToUpload.shared.setTargeted(tile)
-        return ShakeShelfDrop.dragOperation(overTile: tile != nil, sourceMask: sender.draggingSourceOperationMask)
+        lastTarget = hit
+        ShakeToUpload.shared.setTargeted(hit)
+        return ShakeShelfDrop.dragOperation(overTile: hit != nil, sourceMask: sender.draggingSourceOperationMask)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -823,21 +1089,52 @@ private final class ShelfDropView: NSView {
     }
 
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let tile = tile(for: sender)
-        shelfNote("prepare for drop: tile \(tile?.title ?? "none")")
-        return tile != nil
+        let hit = target(for: sender)
+        shelfNote("prepare for drop: target \(String(describing: hit))")
+        return hit != nil
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let files = ShakeShelfFiles.fileURLs(on: sender.draggingPasteboard)
-        let tile = tile(for: sender)
-        shelfNote("perform drop: tile \(tile?.title ?? "none"), \(files.count) files")
+        let hit = target(for: sender)
+        shelfNote("perform drop: target \(String(describing: hit)), \(files.count) files")
         clearTarget()
-        guard let tile, !files.isEmpty else { return false }
+        guard let hit, !files.isEmpty else { return false }
         // Once the drop is over: the shelf swaps its content and moves its window, which is not for the
         // middle of a drag session.
-        DispatchQueue.main.async { ShakeToUpload.shared.drop(files, on: tile) }
+        DispatchQueue.main.async { ShakeToUpload.shared.drop(files, on: hit) }
         return true
+    }
+}
+
+/// Hosts `DropPipelineRunCard` inside the floating Glass panel, seamlessly switching to
+/// `CloudUploadOptionsPopover` when a chain pauses for Share Options (or Option-drop).
+private struct ShakeShelfPipelineRunHost: View {
+    let run: DropPipelineRun
+    let onDismiss: () -> Void
+
+    var body: some View {
+        Group {
+            if case .needsShareOptions(let files, let gallery) = run.phase {
+                CloudUploadOptionsPopover(
+                    suggestedTitle: gallery ? "\(files.count) images" : "",
+                    showsTitle: gallery || files.count == 1,
+                    encryptionUnavailable: gallery ? "Galleries can’t be end-to-end encrypted yet." : CloudShareSeal.unavailableReason(fileURLs: files),
+                    onCancel: {
+                        run.stop()
+                        onDismiss()
+                    }
+                ) { options in
+                    DropZoneCoordinator.shared.resumeShare(for: run, files: files, gallery: gallery, options: options)
+                }
+            } else {
+                DropPipelineRunCard(run: run, compact: true, onDismiss: onDismiss)
+                    .padding(DS.Space.l)
+                    .frame(width: 368)
+            }
+        }
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
+        .padding(ShakeShelfView.margin)
     }
 }
 

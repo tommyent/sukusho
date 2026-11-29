@@ -19,8 +19,10 @@ struct ScreendropApp: App {
     var body: some Scene {
         let _ = configurePreviewPresentation()
 
-        MenuBarExtra("Sukusho", image: "MenuBarIcon", isInserted: $showMenuBarIcon.ignoringUnchangedWrites()) {
+        MenuBarExtra(isInserted: $showMenuBarIcon.ignoringUnchangedWrites()) {
             MenuBarView()
+        } label: {
+            MenuBarIconLabel()
         }
 
         Window("Sukusho Library", id: "CAPTURE_LIBRARY") {
@@ -316,6 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CaptureLibraryIndex.shared.start()
         FileRequestsModel.shared.start()
         ShakeToUpload.shared.update()
+        MenuBarDropMonitor.shared.start()
         // Results the last session left for a paste or an upload: nothing needs them now.
         try? FileManager.default.removeItem(at: ImageOptimizer.shared.outputDirectory)
         AgentAccess.shared.start()

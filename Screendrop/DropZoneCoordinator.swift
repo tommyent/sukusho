@@ -1,0 +1,271 @@
+//
+//  DropZoneCoordinator.swift
+//  Screendrop
+//
+//  Wires `DropPipelineRun` to Sukusho's live services (ImageOptimizer,
+//  PixelBuffer, ImageTextRecognizer, ShelfFileSave, VideoFileActions,
+//  CloudLibraryModel), tracks the active/recent run for the menu bar icon
+//  progress ring and Library Drop Zone, and monitors file drags over
+//  Sukusho's menu bar icon so dropping there opens the unified Drop Grid
+//  without requiring a shake.
+//
+
+import AppKit
+import SwiftUI
+
+@MainActor
+@Observable
+final class DropZoneCoordinator {
+    static let shared = DropZoneCoordinator()
+
+    private(set) var activeRun: DropPipelineRun?
+    /// Observed by the Library Drop Zone & floating panel when Share Options need confirmation.
+    var pendingShareRunID: UUID?
+
+    private init() {}
+
+    var isRunning: Bool {
+        activeRun?.phase.isActive == true
+    }
+
+    /// 0...1 while a chained drop run is active; nil when idle (menu bar shows the normal icon).
+    var menuBarFraction: Double? {
+        guard let run = activeRun, run.phase.isActive else { return nil }
+        return run.fraction
+    }
+
+    func liveExecutor() -> DropPipelineExecutor {
+        let exportDirectory = ScreendropPreferences.exportDirectory
+        let supportsGalleries = CloudLibraryModel.shared.supportsGalleries
+        return DropPipelineExecutor(
+            defaultWebPLossless: {
+                UserDefaults.standard.object(forKey: OptimizePreferences.webPLosslessKey) as? Bool ?? true
+            },
+            webPQuality: {
+                Int((UserDefaults.standard.object(forKey: OptimizePreferences.webPQualityKey) as? NSNumber)?.doubleValue
+                    ?? OptimizePreferences.defaultQuality)
+            },
+            jpegQuality: {
+                Int((UserDefaults.standard.object(forKey: OptimizePreferences.jpegQualityKey) as? NSNumber)?.doubleValue
+                    ?? OptimizePreferences.defaultQuality)
+            },
+            effort: { OptimizePreferences.effort },
+            defaultExportFolder: { exportDirectory },
+            resizeImage: { url, maxEdge in
+                await DropPipelineExecutor.defaultResize(url: url, maxPixelSize: maxEdge)
+            },
+            optimizeFile: { url, target, effort in
+                try await ImageOptimizer.shared.optimize(url, to: target, effort: effort)
+            },
+            optimizeImage: { image, name, target, effort in
+                try await ImageOptimizer.shared.optimize(image, named: name, to: target, effort: effort)
+            },
+            recognizeText: { url in
+                await ImageTextRecognizer.recognizeText(at: url)
+            },
+            saveFile: { result, original, sourceID, outputID, replacing, folder in
+                ShelfFileSave.save(result, of: original, identity: sourceID, outputIdentity: outputID,
+                                   replacing: replacing, in: folder)
+            },
+            copyFiles: { urls in
+                try MainActor.assumeIsolated {
+                    try VideoFileActions.copyFilesToClipboard(from: urls)
+                }
+            },
+            copyText: { text in
+                DispatchQueue.main.async {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(text, forType: .string)
+                }
+            },
+            uploadFiles: { files, isGallery, _ in
+                await Self.uploadToCloud(files: files, gallery: isGallery, options: .savedDefaults)
+            },
+            canShareGallery: { files in
+                ShakeShelfFiles.canShareGallery(files, workerSupportsGalleries: supportsGalleries)
+            }
+        )
+    }
+
+    @discardableResult
+    func startRun(files: [URL], pipeline: DropPipeline, optionOverridesShare: Bool = false) -> DropPipelineRun {
+        activeRun?.stop()
+        activeRun?.discard()
+        let run = DropPipelineRun(
+            files: files,
+            pipeline: pipeline,
+            optionOverridesShare: optionOverridesShare,
+            executor: liveExecutor()
+        )
+        activeRun = run
+        run.start()
+        watchCompletion(of: run)
+        return run
+    }
+
+    func resumeShare(for run: DropPipelineRun, files: [URL], gallery: Bool, options: CloudUploadOptions) {
+        run.resumeShare(files: files, gallery: gallery) { uploadFiles, isGallery in
+            await Self.uploadToCloud(files: uploadFiles, gallery: isGallery, options: options)
+        }
+    }
+
+    func clearFinishedRun() {
+        guard let run = activeRun, !run.phase.isActive else { return }
+        run.discard()
+        activeRun = nil
+    }
+
+    private func watchCompletion(of run: DropPipelineRun) {
+        Task { [weak self, weak run] in
+            while let run, run.phase.isActive {
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+            guard let self, let run, self.activeRun === run else { return }
+            if case .completed(let summary) = run.phase, !summary.recoveryURLs.isEmpty {
+                Self.presentRecoveryAlert(summary: summary)
+            }
+        }
+    }
+
+    private static func presentRecoveryAlert(summary: DropPipelineRun.Summary) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = summary.isFailure
+            ? summary.title
+            : (summary.recoveryURLs.count == 1 ? "Original Couldn’t Be Moved to the Trash"
+                : "Originals Couldn’t Be Moved to the Trash")
+        alert.informativeText = summary.detail
+        alert.addButton(withTitle: "Reveal in Finder")
+        alert.addButton(withTitle: "OK")
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.activateFileViewerSelecting(summary.recoveryURLs)
+        }
+    }
+
+    private static func uploadToCloud(files: [URL], gallery: Bool, options: CloudUploadOptions) async -> (copied: Int, failed: Bool) {
+        await MainActor.run {
+            CloudUploader.shared.isConfigured && CloudLibraryModel.shared.fileUploads == nil
+        } ? await withCheckedContinuation { continuation in
+            Task { @MainActor in
+                let cloud = CloudLibraryModel.shared
+                if gallery {
+                    cloud.shareGallery(files, options: options) { link in
+                        continuation.resume(returning: (link != nil ? 1 : 0, link == nil))
+                    }
+                } else {
+                    cloud.uploadFiles(files, options: options) { copied, failed in
+                        continuation.resume(returning: (copied, failed))
+                    }
+                }
+            }
+        } : (0, true)
+    }
+}
+
+/// Watches file drags across the screen and opens the unified Drop Grid below Sukusho's
+/// menu bar icon whenever dragged files enter the icon's frame — no shake needed.
+@MainActor
+final class MenuBarDropMonitor {
+    static let shared = MenuBarDropMonitor()
+
+    private var monitor: Any?
+    private var dragCountAtPress = 0
+    private var pressDragsFiles: Bool?
+
+    private init() {}
+
+    func start() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged]) { event in
+            let isPress = event.type == .leftMouseDown
+            MainActor.assumeIsolated { MenuBarDropMonitor.shared.handle(isPress: isPress) }
+        }
+    }
+
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    /// Screen frame of Sukusho's visible `NSStatusBarWindow`, if the menu bar icon is shown.
+    static var statusItemFrame: CGRect? {
+        NSApp.windows.first { window in
+            window.isVisible && String(describing: type(of: window)).contains("StatusBar")
+        }?.frame
+    }
+
+    private func handle(isPress: Bool) {
+        let pasteboard = NSPasteboard(name: .drag)
+        if isPress {
+            dragCountAtPress = pasteboard.changeCount
+            pressDragsFiles = nil
+            return
+        }
+        guard !ShakeToUpload.shared.isPanelOpen else { return }
+        if pressDragsFiles == nil, pasteboard.changeCount != dragCountAtPress,
+           let types = pasteboard.types, !types.isEmpty {
+            pressDragsFiles = types.contains(.fileURL)
+        }
+        guard pressDragsFiles == true, let statusFrame = Self.statusItemFrame else { return }
+        // Generous hit area extending 8 pt below the menu bar icon so dragging up to it feels natural.
+        let triggerRect = CGRect(
+            x: statusFrame.minX - 6,
+            y: statusFrame.minY - 8,
+            width: statusFrame.width + 12,
+            height: statusFrame.height + 10
+        )
+        let pointer = ShakeToUpload.currentPointer
+        guard triggerRect.contains(pointer) else { return }
+        ShakeToUpload.shared.showShelfUnderMenuBar(anchor: statusFrame)
+    }
+}
+
+/// Renders Sukusho's normal template menu bar icon at rest, or a crisp 18×18 template
+/// circular progress ring while a chained drop run is executing.
+struct MenuBarIconLabel: View {
+    @State private var coordinator = DropZoneCoordinator.shared
+
+    var body: some View {
+        if let fraction = coordinator.menuBarFraction {
+            Image(nsImage: Self.progressRingImage(fraction: fraction))
+                .accessibilityLabel("Sukusho Drop Zone, \(Int((fraction * 100).rounded())) percent complete")
+        } else {
+            Image("MenuBarIcon")
+                .accessibilityLabel("Sukusho")
+        }
+    }
+
+    static func progressRingImage(fraction: Double) -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let clamped = min(max(fraction, 0.04), 1.0)
+        let image = NSImage(size: size, flipped: false) { rect in
+            let center = NSPoint(x: rect.midX, y: rect.midY)
+            let radius: CGFloat = 6.5
+
+            // Subtle track ring
+            let track = NSBezierPath()
+            track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+            track.lineWidth = 2.0
+            NSColor.black.withAlphaComponent(0.32).setStroke()
+            track.stroke()
+
+            // Active clockwise arc starting from 12 o'clock (90° in AppKit coordinates)
+            let arc = NSBezierPath()
+            arc.appendArc(withCenter: center, radius: radius, startAngle: 90, endAngle: 90 - CGFloat(clamped * 360), clockwise: true)
+            arc.lineWidth = 2.4
+            arc.lineCapStyle = .round
+            NSColor.black.setStroke()
+            arc.stroke()
+
+            // Center dot
+            let dot = NSBezierPath(ovalIn: NSRect(x: center.x - 1.8, y: center.y - 1.8, width: 3.6, height: 3.6))
+            NSColor.black.setFill()
+            dot.fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
