@@ -133,4 +133,21 @@ nonisolated enum ShakeShelfDrop {
         if sourceMask.contains(.copy) { return .copy }
         return sourceMask
     }
+
+    /// The index of the tile rect containing `point`, or nil over gaps, inset or caption.
+    static func tileIndex(at point: CGPoint, in rects: [CGRect]) -> Int? {
+        rects.firstIndex { $0.contains(point) }
+    }
+
+    /// The shelf caption below the tiles: names the targeted button while hovering so a large Finder
+    /// drag thumbnail can't hide which action will run.
+    static func caption(fileNames: [String], targetedTitle: String?, targetedIsShare: Bool,
+                        offersShare: Bool, isUploading: Bool) -> String {
+        let what = fileNames.count == 1 ? fileNames[0] : "\(fileNames.count) files"
+        if let targetedTitle {
+            return targetedIsShare ? "\(targetedTitle) · \(what) · ⌥ skips options" : "\(targetedTitle) · \(what)"
+        }
+        if isUploading { return "\(what) · still uploading the last ones" }
+        return offersShare ? "\(what) · ⌥ skips options" : what
+    }
 }

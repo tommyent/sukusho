@@ -162,4 +162,33 @@ struct ShakeDetectorTests {
         #expect(ShakeShelfDrop.dragOperation(overTile: true, sourceMask: []) == [])
         #expect(ShakeShelfDrop.dragOperation(overTile: false, sourceMask: []) == [])
     }
+
+    @Test func shelfHoverHitTestingAndCaptionTrackTargetedTile() {
+        let tiles = [
+            CGRect(x: 10, y: 32, width: 88, height: 72),
+            CGRect(x: 106, y: 32, width: 88, height: 72),
+            CGRect(x: 202, y: 32, width: 88, height: 72),
+            CGRect(x: 298, y: 32, width: 88, height: 72),
+        ]
+        #expect(ShakeShelfDrop.tileIndex(at: CGPoint(x: 54, y: 68), in: tiles) == 0)
+        #expect(ShakeShelfDrop.tileIndex(at: CGPoint(x: 150, y: 68), in: tiles) == 1)
+        #expect(ShakeShelfDrop.tileIndex(at: CGPoint(x: 246, y: 68), in: tiles) == 2)
+        #expect(ShakeShelfDrop.tileIndex(at: CGPoint(x: 342, y: 68), in: tiles) == 3)
+        // Gaps between tiles, inset border, and caption strip select no tile.
+        #expect(ShakeShelfDrop.tileIndex(at: CGPoint(x: 102, y: 68), in: tiles) == nil)
+        #expect(ShakeShelfDrop.tileIndex(at: CGPoint(x: 4, y: 68), in: tiles) == nil)
+        #expect(ShakeShelfDrop.tileIndex(at: CGPoint(x: 54, y: 16), in: tiles) == nil)
+
+        // Caption identifies the hovered button and clears back to the default when hover leaves.
+        #expect(ShakeShelfDrop.caption(fileNames: ["shot.png"], targetedTitle: "Optimize", targetedIsShare: false,
+                                       offersShare: true, isUploading: false) == "Optimize · shot.png")
+        #expect(ShakeShelfDrop.caption(fileNames: ["shot.png"], targetedTitle: "Share…", targetedIsShare: true,
+                                       offersShare: true, isUploading: false) == "Share… · shot.png · ⌥ skips options")
+        #expect(ShakeShelfDrop.caption(fileNames: ["a.png", "b.png"], targetedTitle: "WebP", targetedIsShare: false,
+                                       offersShare: true, isUploading: false) == "WebP · 2 files")
+        #expect(ShakeShelfDrop.caption(fileNames: ["shot.png"], targetedTitle: nil, targetedIsShare: false,
+                                       offersShare: true, isUploading: false) == "shot.png · ⌥ skips options")
+        #expect(ShakeShelfDrop.caption(fileNames: ["shot.png"], targetedTitle: nil, targetedIsShare: false,
+                                       offersShare: false, isUploading: true) == "shot.png · still uploading the last ones")
+    }
 }

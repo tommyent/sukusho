@@ -316,6 +316,7 @@ final class ShakeToUpload {
         guard let panel else { return }
         stopWatchingDrag()
         showsShelf = false
+        targeted = nil
         let view = ShakeShelfOptions(files: files, gallery: gallery)
         let size = NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 2000, height: 2000))
         let top = CGPoint(x: panel.frame.midX, y: panel.frame.maxY)
@@ -645,8 +646,8 @@ private struct ShakeShelfView: View {
                 ForEach(tiles, id: \.self) { tile($0) }
             }
             Text(caption)
-                .font(DS.TypeScale.label)
-                .foregroundStyle(Palette.secondaryLabel)
+                .font(shelf.targeted != nil ? DS.TypeScale.labelSemibold : DS.TypeScale.label)
+                .foregroundStyle(shelf.targeted != nil ? Palette.label : Palette.secondaryLabel)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: CGFloat(tiles.count) * Self.tileSize.width)
@@ -662,26 +663,36 @@ private struct ShakeShelfView: View {
     }
 
     private var caption: String {
-        let what = files.count == 1 ? files[0].lastPathComponent : "\(files.count) files"
-        if isUploading { return "\(what) · still uploading the last ones" }
-        return tiles.contains(.share) ? "\(what) · ⌥ skips options" : what
+        ShakeShelfDrop.caption(
+            fileNames: files.map(\.lastPathComponent),
+            targetedTitle: shelf.targeted?.title,
+            targetedIsShare: shelf.targeted == .share,
+            offersShare: tiles.contains(.share),
+            isUploading: isUploading
+        )
     }
 
     private func tile(_ tile: ShakeToUpload.Tile) -> some View {
         let isTargeted = shelf.targeted == tile
+        let isDimmed = shelf.targeted != nil && !isTargeted
+        // Concentric with the panel's corners.
+        let tileShape = RoundedRectangle(cornerRadius: DS.Radius.panel - Self.inset, style: .continuous)
         return VStack(spacing: DS.Space.s) {
             Image(systemName: tile.symbol)
-                .font(.system(size: 20, weight: .medium))
+                .font(.system(size: 20, weight: isTargeted ? .semibold : .medium))
             Text(tile.title)
                 .font(DS.TypeScale.labelSemibold)
                 .lineLimit(1)
         }
         .foregroundStyle(isTargeted ? Palette.onAccent : Palette.label)
         .frame(width: Self.tileSize.width, height: Self.tileSize.height)
-        // Concentric with the panel's corners.
-        .background(isTargeted ? Palette.accent : Palette.selectedFill,
-                    in: RoundedRectangle(cornerRadius: DS.Radius.panel - Self.inset, style: .continuous))
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isTargeted)
+        .background(isTargeted ? Palette.accent : Palette.selectedFill, in: tileShape)
+        .overlay(tileShape.strokeBorder(Palette.onAccent.opacity(isTargeted ? 0.9 : 0), lineWidth: 2))
+        .shadow(color: isTargeted ? Palette.accent.opacity(0.55) : .clear, radius: 6)
+        .scaleEffect(isTargeted && !reduceMotion ? 1.04 : 1)
+        .opacity(isDimmed ? 0.55 : 1)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shelf.targeted)
+        // Placed after `.scaleEffect` so hit-test bounds stay fixed at the tile's resting rect.
         .overlay(ShelfTileMarker(tile: tile))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(tile.spokenTitle)
@@ -766,7 +777,14 @@ private final class ShelfDropView: NSView {
     private func tile(for sender: NSDraggingInfo) -> ShakeToUpload.Tile? {
         guard let root = superview else { return nil }
         let point = convert(sender.draggingLocation, from: nil)
-        return ShelfTileMarker.MarkerView.all(under: root).first { $0.convert($0.bounds, to: self).contains(point) }?.tile
+        let markers = ShelfTileMarker.MarkerView.all(under: root)
+        let rects = markers.map { $0.convert($0.bounds, to: self) }
+        return ShakeShelfDrop.tileIndex(at: point, in: rects).map { markers[$0].tile }
+    }
+
+    private func clearTarget() {
+        lastTile = nil
+        ShakeToUpload.shared.setTargeted(nil)
     }
 
     /// Over a tile, report `.copy` (when allowed); elsewhere inside the pill, keep `.generic` so Finder behind
@@ -792,13 +810,16 @@ private final class ShelfDropView: NSView {
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
         shelfNote("drag exited")
-        lastTile = nil
-        ShakeToUpload.shared.setTargeted(nil)
+        clearTarget()
     }
 
     override func draggingEnded(_ sender: NSDraggingInfo) {
         shelfNote("drag ended")
-        ShakeToUpload.shared.setTargeted(nil)
+        clearTarget()
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        clearTarget()
     }
 
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
@@ -811,6 +832,7 @@ private final class ShelfDropView: NSView {
         let files = ShakeShelfFiles.fileURLs(on: sender.draggingPasteboard)
         let tile = tile(for: sender)
         shelfNote("perform drop: tile \(tile?.title ?? "none"), \(files.count) files")
+        clearTarget()
         guard let tile, !files.isEmpty else { return false }
         // Once the drop is over: the shelf swaps its content and moves its window, which is not for the
         // middle of a drag session.
