@@ -1340,8 +1340,41 @@ struct ClipboardListTests {
         #expect(ClipboardList.typeName(of: entry(.text, "#FFF")) == "Color")
     }
 
-    @Test func textFromTerminalsIsCode() {
-        #expect(ClipboardList.looksLikeCode(entry(.text, "swift test", source: "com.superlogical.rex")))
+    @Test func terminalProseStaysTextAndCommandsStayCode() {
+        let terminals = ["com.superlogical.rex", "com.apple.Terminal", "com.mitchellh.ghostty"]
+        let commands = [
+            "swift test",
+            "ls -la",
+            "git -C ~/repo branch -d feat/x",
+            "! git status",
+            "xcodebuild test -scheme App",
+            "xcodebuild test \\\n  -project App.xcodeproj \\\n  -scheme App",
+            "set -e\ncd ~/repo\ngit status\nswift test",
+            "# build and check\nBETA=1 ./scripts/release.sh --dry-run",
+            "open .",
+            "git commit -m \"Fix the list row height.\"",
+        ]
+        for command in commands {
+            for app in terminals {
+                #expect(ClipboardList.looksLikeCode(entry(.text, command, source: app)), "\(app): \(command)")
+            }
+        }
+        let prose = [
+            "Use cua-driver to take a look at this app and check the list view",
+            "use cua-driver to take a look at this app and check the list view",
+            "r. It could take screenshots with it, video recordings.",
+            "find the button on the left and click it.",
+            "git is helpful for branching.",
+            "open the settings window and toggle the switch",
+            "edit ClipboardHistoryList.swift to fix prose detection",
+            "Use cua-driver to inspect the window.\nCheck the list view for empty gaps.",
+            "MozJPEG",
+        ]
+        for sentence in prose {
+            for app in terminals {
+                #expect(!ClipboardList.looksLikeCode(entry(.text, sentence, source: app)), "\(app): \(sentence)")
+            }
+        }
         #expect(!ClipboardList.looksLikeCode(entry(.text, "swift test", source: "com.google.Chrome")))
         #expect(!ClipboardList.looksLikeCode(entry(.text, "https://example.com", source: "com.superlogical.rex")))
     }
@@ -1662,8 +1695,10 @@ struct ClipboardCardTextTests {
         }
         #expect(!ClipboardList.isCodeLike("Let me know if the fix works.\nThanks!"))
         #expect(!ClipboardList.isCodeLike("hello@example.com"))
-        // From a code app, any plain text counts, as before.
+        // From a code app, shell commands count as code while prose stays plain text.
         #expect(ClipboardList.clipKind(of: text("ls -la", from: "com.apple.Terminal")) == .code)
+        #expect(ClipboardList.clipKind(of: text("Use cua-driver to take a look at this app and check the list view", from: "com.superlogical.rex")) == .text)
+        #expect(ClipboardList.clipKind(of: text("r. It could take screenshots with it, video recordings.", from: "com.superlogical.rex")) == .text)
     }
 
     /// Fable #3: rgb() and hsl() get a swatch, as hex does.
