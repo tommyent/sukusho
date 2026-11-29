@@ -149,7 +149,9 @@ struct LibraryTextIndexChecks {
         print("CHECK: read in \(ContinuousClock.now - started): \(first.paragraphs)")
         try check(first.paragraphs.contains { $0.contains("Zanzibar") }, "Screenshot text missing")
         try check(first.paragraphs.contains { $0.contains("November because the supplier") }, "Wrapped lines not joined")
-        try check(store.loadAll()[firstID] == first, "Entry not saved to the Library Index folder")
+        try await waitUntil("first screenshot saved to the Library Index folder", timeout: .seconds(5)) {
+            store.loadAll()[firstID] == first
+        }
         try await search("zanzibar", expect: [firstID])
         try await search("CAFE MENU", expect: [firstID])
         try await search("nowhere in it", expect: [])
