@@ -168,6 +168,8 @@ nonisolated struct DropPipeline: Identifiable, Codable, Equatable, Sendable {
     /// When converting to WebP or JPEG (and not replacing originals), also run an Optimize pass
     /// in the source format so both the optimized original and the converted copy are produced.
     var keepOptimizedOriginal: Bool
+    /// When converting to JPEG, leave images containing transparent pixels untouched instead of flattening them onto white.
+    var skipTransparentImages: Bool
     /// Run Vision OCR on each readable image and copy the recognized text.
     var extractOCRText: Bool
     var finish: DropPipelineFinish
@@ -181,6 +183,7 @@ nonisolated struct DropPipeline: Identifiable, Codable, Equatable, Sendable {
         format: ShelfOptimization.Format = .webP,
         webPMode: DropWebPMode = .useSettings,
         keepOptimizedOriginal: Bool = false,
+        skipTransparentImages: Bool = false,
         extractOCRText: Bool = false,
         finish: DropPipelineFinish = .saveBeside,
         isBuiltIn: Bool = false
@@ -192,8 +195,29 @@ nonisolated struct DropPipeline: Identifiable, Codable, Equatable, Sendable {
         self.format = format
         self.webPMode = webPMode
         self.keepOptimizedOriginal = keepOptimizedOriginal
+        self.skipTransparentImages = skipTransparentImages
         self.extractOCRText = extractOCRText
         self.finish = finish
+        self.isBuiltIn = isBuiltIn
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decode(UUID.self, forKey: .id)
+        let format = try container.decode(ShelfOptimization.Format.self, forKey: .format)
+        let isBuiltIn = try container.decode(Bool.self, forKey: .isBuiltIn)
+        self.id = id
+        self.name = try container.decode(String.self, forKey: .name)
+        self.symbol = try container.decode(String.self, forKey: .symbol)
+        self.resize = try container.decode(DropResizeLimit.self, forKey: .resize)
+        self.format = format
+        self.webPMode = try container.decode(DropWebPMode.self, forKey: .webPMode)
+        self.keepOptimizedOriginal = try container.decode(Bool.self, forKey: .keepOptimizedOriginal)
+        // Upgrade existing saved built-in Clean JPEG chains cleanly when the key is absent.
+        self.skipTransparentImages = try container.decodeIfPresent(Bool.self, forKey: .skipTransparentImages)
+            ?? (id == Self.cleanJPEGID && isBuiltIn && format == .jpeg)
+        self.extractOCRText = try container.decode(Bool.self, forKey: .extractOCRText)
+        self.finish = try container.decode(DropPipelineFinish.self, forKey: .finish)
         self.isBuiltIn = isBuiltIn
     }
 
@@ -212,6 +236,9 @@ nonisolated struct DropPipeline: Identifiable, Codable, Equatable, Sendable {
         }
         if copy.format != .webP {
             copy.webPMode = .useSettings
+        }
+        if copy.format != .jpeg {
+            copy.skipTransparentImages = false
         }
         let trimmed = copy.name.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.name = trimmed.isEmpty ? copy.derivedName : trimmed
@@ -344,6 +371,7 @@ nonisolated struct DropPipeline: Identifiable, Codable, Equatable, Sendable {
             format: .jpeg,
             webPMode: .useSettings,
             keepOptimizedOriginal: false,
+            skipTransparentImages: true,
             extractOCRText: false,
             finish: .replaceOriginals,
             isBuiltIn: true

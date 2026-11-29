@@ -481,6 +481,19 @@ struct DropZoneLibraryInspector: View {
                                 .foregroundStyle(Palette.secondaryLabel)
                         }
 
+                        if pipeline.format == .jpeg {
+                            Toggle("Skip images with transparency", isOn: Binding(
+                                get: { pipeline.skipTransparentImages },
+                                set: { value in
+                                    var updated = pipeline
+                                    updated.skipTransparentImages = value
+                                    store.update(updated)
+                                }
+                            ))
+                            .font(DS.TypeScale.secondary)
+                            .toggleStyle(.checkbox)
+                        }
+
                         if pipeline.allowsDualOutput {
                             Toggle(isOn: binding(for: pipeline, \.keepOptimizedOriginal)) {
                                 VStack(alignment: .leading, spacing: 1) {

@@ -54,6 +54,9 @@ final class DropZoneCoordinator {
             resizeImage: { url, maxEdge in
                 await DropPipelineExecutor.defaultResize(url: url, maxPixelSize: maxEdge)
             },
+            hasTransparency: { url in
+                await DropPipelineExecutor.defaultHasTransparency(url: url)
+            },
             optimizeFile: { url, target, effort in
                 try await ImageOptimizer.shared.optimize(url, to: target, effort: effort)
             },

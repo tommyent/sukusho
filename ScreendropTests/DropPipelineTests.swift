@@ -34,19 +34,42 @@ struct DropPipelineTests {
         let cleanJPEG = try #require(presets.first { $0.id == DropPipeline.cleanJPEGID })
         #expect(cleanJPEG.format == .jpeg)
         #expect(cleanJPEG.finish == .replaceOriginals)
+        #expect(cleanJPEG.skipTransparentImages)
         #expect(!cleanJPEG.allowsDualOutput)
+        #expect(!optWebP.skipTransparentImages)
+        #expect(!webReady.skipTransparentImages)
     }
 
-    @Test func normalizationClearsContradictoryCombinationsAndEmptyNames() {
+    @Test func normalizationClearsContradictoryCombinationsAndEmptyNames() throws {
         // Dual output cannot apply to same-format optimize or replace-originals.
-        let sameFormat = DropPipeline(name: "   ", format: .same, webPMode: .smaller, keepOptimizedOriginal: true, finish: .saveBeside).normalized()
+        let sameFormat = DropPipeline(name: "   ", format: .same, webPMode: .smaller, keepOptimizedOriginal: true, skipTransparentImages: true, finish: .saveBeside).normalized()
         #expect(!sameFormat.keepOptimizedOriginal)
+        #expect(!sameFormat.skipTransparentImages)
         #expect(sameFormat.webPMode == .useSettings)
         #expect(sameFormat.name == "Optimize")
 
-        let replace = DropPipeline(name: "Replace WebP", format: .webP, keepOptimizedOriginal: true, finish: .replaceOriginals).normalized()
+        let replace = DropPipeline(name: "Replace WebP", format: .webP, keepOptimizedOriginal: true, skipTransparentImages: true, finish: .replaceOriginals).normalized()
         #expect(!replace.keepOptimizedOriginal)
+        #expect(!replace.skipTransparentImages)
         #expect(replace.secondaryTarget(jpegQuality: 75) == nil)
+
+        // Legacy saved built-in Clean JPEG JSON (without `skipTransparentImages`) defaults to true on decode.
+        let legacyJSON = """
+        {
+          "id": "\(DropPipeline.cleanJPEGID.uuidString)",
+          "name": "Clean JPEG",
+          "symbol": "photo",
+          "resize": 0,
+          "format": "jpeg",
+          "webPMode": "useSettings",
+          "keepOptimizedOriginal": false,
+          "extractOCRText": false,
+          "finish": { "replaceOriginals": {} },
+          "isBuiltIn": true
+        }
+        """
+        let decoded = try JSONDecoder().decode(DropPipeline.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.skipTransparentImages)
     }
 
     @Test func primaryTargetRespectsWebPModeOverridesAndSettings() {

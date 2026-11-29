@@ -36,6 +36,7 @@ nonisolated struct DropPipelineExecutor: Sendable {
     var effort: @Sendable () -> ImageOptimizationEffort
     var defaultExportFolder: @Sendable () -> URL
     var resizeImage: @Sendable (URL, CGFloat) async -> ResizedImage?
+    var hasTransparency: @Sendable (URL) async -> Bool = DropPipelineExecutor.defaultHasTransparency
     var optimizeFile: @Sendable (URL, ImageOptimizationTarget, ImageOptimizationEffort) async throws -> ImageOptimizationResult
     var optimizeImage: @Sendable (CGImage, String, ImageOptimizationTarget, ImageOptimizationEffort) async throws -> ImageOptimizationResult?
     var recognizeText: @Sendable (URL) async -> String?
@@ -63,6 +64,51 @@ nonisolated struct DropPipelineExecutor: Sendable {
                 sourceIdentity: sourceIdentity,
                 sourceType: sourceType
             )
+        }.value
+    }
+
+    /// True when the image at `url` contains any non-opaque pixel (alpha < 255).
+    /// Checks header metadata and `CGImageAlphaInfo` first, then scans an 8-bit alpha-only
+    /// plane off the main actor so opaque 32-bit RGBA PNGs (like fullscreen macOS screenshots)
+    /// are not falsely skipped while window-shadow and transparent PNGs are detected accurately.
+    static func defaultHasTransparency(url: URL) async -> Bool {
+        await Task.detached(priority: .utility) {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return false }
+            if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+               let hasAlphaProp = props[kCGImagePropertyHasAlpha] as? Bool,
+               !hasAlphaProp {
+                return false
+            }
+            guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return false }
+            let opaqueInfos: [CGImageAlphaInfo] = [.none, .noneSkipFirst, .noneSkipLast]
+            if opaqueInfos.contains(image.alphaInfo) {
+                return false
+            }
+            let width = image.width
+            let height = image.height
+            guard width > 0, height > 0, width * height <= 100_000_000 else { return true }
+            let byteCount = width * height * 4
+            var rgba = [UInt8](repeating: 0, count: byteCount)
+            let drawn = rgba.withUnsafeMutableBytes { raw -> Bool in
+                guard let base = raw.baseAddress,
+                      let ctx = CGContext(
+                        data: base,
+                        width: width,
+                        height: height,
+                        bitsPerComponent: 8,
+                        bytesPerRow: width * 4,
+                        space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                      ) else { return false }
+                ctx.setBlendMode(.copy)
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            guard drawn else { return true }
+            for index in stride(from: 3, to: byteCount, by: 4) {
+                if rgba[index] < 255 { return true }
+            }
+            return false
         }.value
     }
 }
@@ -130,6 +176,7 @@ final class DropPipelineRun: Identifiable {
         /// Secondary same-format optimized output when `keepOptimizedOriginal` is active ("Optimize + WebP").
         var secondaryResult: ImageOptimizationResult?
         var largerFormat: ShelfOptimization.Format?
+        var skippedForTransparency = false
         var extractedText: String?
         var savedURLs: [URL] = []
         var status: RowStatus = .waiting
@@ -452,6 +499,19 @@ final class DropPipelineRun: Identifiable {
         let source = rows[index].source
         var resizedPayload: DropPipelineExecutor.ResizedImage?
 
+        // Safety guard (e.g. built-in Clean JPEG): leave images with transparency untouched
+        // instead of flattening them onto white.
+        if pipeline.skipTransparentImages && pipeline.format == .jpeg {
+            let transparent = await executor.hasTransparency(source)
+            guard !Task.isCancelled else { return }
+            if transparent {
+                rows[index].skippedForTransparency = true
+                rows[index].status = .keptOriginal("Skipped · Has transparency")
+                rows[index].activeStep = nil
+                return
+            }
+        }
+
         // Step 1: Optional Resize
         if let maxEdge = pipeline.resize.maxPixelSize {
             rows[index].activeStep = .resize
@@ -761,11 +821,25 @@ final class DropPipelineRun: Identifiable {
         let destinationFolder = pipeline.finish.resolvedFolder(defaultFolder: executor.defaultExportFolder())
         let saveSummary = ShelfFileSave.summary(of: savedOutcomes, replacing: replacing, folder: destinationFolder)
         let extractedCount = rows.count { $0.extractedText?.isEmpty == false }
-        let detail = extractedCount > 0 && !saveSummary.isFailure
-            ? "\(saveSummary.detail) · Text copied"
-            : saveSummary.detail
+        let skippedTransparent = rows.count { $0.skippedForTransparency }
+        let title: String
+        var detail: String
+        if skippedTransparent > 0 && saveSummary.saved.isEmpty && !saveSummary.isFailure {
+            title = skippedTransparent == 1 ? "Skipped Transparent Image" : "Skipped \(skippedTransparent) Transparent Images"
+            detail = "Left untouched to preserve transparency."
+        } else {
+            title = saveSummary.title
+            detail = saveSummary.detail
+            if skippedTransparent > 0 && !saveSummary.isFailure {
+                let skipNote = skippedTransparent == 1 ? "1 transparent skipped" : "\(skippedTransparent) transparent skipped"
+                detail = "\(detail) · \(skipNote)"
+            }
+        }
+        if extractedCount > 0 && !saveSummary.isFailure {
+            detail = "\(detail) · Text copied"
+        }
         phase = .completed(Summary(
-            title: saveSummary.title,
+            title: title,
             detail: detail,
             isFailure: saveSummary.isFailure,
             savedURLs: saveSummary.saved,

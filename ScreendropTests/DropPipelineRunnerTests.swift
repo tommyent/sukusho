@@ -516,4 +516,141 @@ struct DropPipelineRunnerTests {
         #expect(run.rows[0].primaryResult?.outcome == .optimized)
         #expect(recorder.saves.count == 1)
     }
+
+    @MainActor
+    @Test func cleanJPEGSkipsTransparentPNGAndReplacesOpaquePNG() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineCleanJPEG-\(UUID().uuidString)")
+        let retiredDir = dir.appendingPathComponent("retired", isDirectory: true)
+        let encodedDir = dir.appendingPathComponent("encoded", isDirectory: true)
+        try FileManager.default.createDirectory(at: retiredDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: encodedDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func writePNG(named name: String, alpha: CGFloat, includeAlphaChannel: Bool) throws -> URL {
+            let width = 64, height = 64
+            let space = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo: UInt32 = includeAlphaChannel
+                ? CGImageAlphaInfo.premultipliedLast.rawValue
+                : CGImageAlphaInfo.noneSkipLast.rawValue
+            let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: space, bitmapInfo: bitmapInfo)!
+            ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+            ctx.setFillColor(red: 0.2, green: 0.4, blue: 0.8, alpha: alpha)
+            if alpha < 1 {
+                // Leave a transparent margin around a centered shape (like a window-shadow screenshot).
+                ctx.fill(CGRect(x: 12, y: 12, width: 40, height: 40))
+            } else {
+                ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            let image = ctx.makeImage()!
+            let url = dir.appendingPathComponent(name)
+            let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, image, nil)
+            #expect(CGImageDestinationFinalize(dest))
+            return url
+        }
+
+        let transparentPNG = try writePNG(named: "window-shadow.png", alpha: 0.6, includeAlphaChannel: true)
+        let opaquePNG = try writePNG(named: "opaque-shot.png", alpha: 1.0, includeAlphaChannel: false)
+        let opaqueRGBAPNG = try writePNG(named: "opaque-rgba.png", alpha: 1.0, includeAlphaChannel: true)
+
+        // Real transparency detector: detects transparent pixels, does not falsely skip opaque RGBA PNGs.
+        #expect(await DropPipelineExecutor.defaultHasTransparency(url: transparentPNG))
+        #expect(!(await DropPipelineExecutor.defaultHasTransparency(url: opaquePNG)))
+        #expect(!(await DropPipelineExecutor.defaultHasTransparency(url: opaqueRGBAPNG)))
+
+        let transparentBefore = try Data(contentsOf: transparentPNG)
+        let opaqueBytes = try Data(contentsOf: opaquePNG).count
+        let smallerJPEG = try makeTempFile(named: "opaque-shot.jpg", byteCount: max(1, opaqueBytes / 2), in: encodedDir)
+        let cleanJPEG = try #require(DropPipeline.builtInPresets.first { $0.id == DropPipeline.cleanJPEGID })
+        #expect(cleanJPEG.skipTransparentImages)
+
+        let recorder = Recorder()
+        let executor = DropPipelineExecutor(
+            defaultWebPLossless: { true },
+            webPQuality: { 75 },
+            jpegQuality: { 75 },
+            effort: { .balanced },
+            defaultExportFolder: { dir },
+            resizeImage: { _, _ in nil },
+            hasTransparency: { url in
+                await DropPipelineExecutor.defaultHasTransparency(url: url)
+            },
+            optimizeFile: { url, _, _ in
+                recorder.log("encode:\(url.lastPathComponent)")
+                return .synthetic(
+                    url: smallerJPEG,
+                    outcome: .converted,
+                    originalByteCount: Int64(opaqueBytes),
+                    resultByteCount: Int64(max(1, opaqueBytes / 2)),
+                    source: FileIdentity(url),
+                    output: FileIdentity(smallerJPEG)
+                )
+            },
+            optimizeImage: { _, _, _, _ in nil },
+            recognizeText: { _ in nil },
+            saveFile: { result, original, sourceID, outputID, replacing, folder in
+                recorder.recordSave(result: result, original: original, replacing: replacing, folder: folder)
+                return ShelfFileSave.save(
+                    result,
+                    of: original,
+                    identity: sourceID,
+                    outputIdentity: outputID,
+                    replacing: replacing,
+                    in: folder,
+                    retire: { victim in
+                        let retired = retiredDir.appendingPathComponent(victim.lastPathComponent)
+                        try FileManager.default.moveItem(at: victim, to: retired)
+                        return retired
+                    }
+                )
+            },
+            copyFiles: { _ in },
+            copyText: { _ in },
+            uploadFiles: { _, _, _ in (0, false) },
+            canShareGallery: { _ in false }
+        )
+
+        // 1. Mixed batch: transparent PNG is left untouched; opaque PNG is replaced with JPEG.
+        let mixedRun = DropPipelineRun(files: [transparentPNG, opaquePNG], pipeline: cleanJPEG, executor: executor)
+        mixedRun.start()
+        await waitUntilSettled(mixedRun)
+
+        #expect(recorder.events == ["encode:opaque-shot.png"])
+        #expect(recorder.saves.count == 1)
+        #expect(recorder.saves[0].original == opaquePNG)
+        #expect(recorder.saves[0].replacing)
+
+        #expect(mixedRun.rows[0].skippedForTransparency)
+        #expect(mixedRun.rows[0].status == .keptOriginal("Skipped · Has transparency"))
+        #expect(FileManager.default.fileExists(atPath: transparentPNG.path))
+        #expect(try Data(contentsOf: transparentPNG) == transparentBefore)
+
+        let replacedJPEG = dir.appendingPathComponent("opaque-shot.jpg")
+        #expect(mixedRun.rows[1].status == .done)
+        #expect(FileManager.default.fileExists(atPath: replacedJPEG.path))
+        #expect(!FileManager.default.fileExists(atPath: opaquePNG.path))
+        #expect(FileManager.default.fileExists(atPath: retiredDir.appendingPathComponent("opaque-shot.png").path))
+        if case .completed(let summary) = mixedRun.phase {
+            #expect(!summary.isFailure)
+            #expect(summary.savedURLs == [replacedJPEG])
+            #expect(summary.detail.contains("1 transparent skipped"))
+        } else {
+            Issue.record("Expected completed phase, got \(mixedRun.phase)")
+        }
+
+        // 2. Transparent-only batch: explicitly states the transparent image was skipped and left untouched.
+        let transparentOnlyRun = DropPipelineRun(files: [transparentPNG], pipeline: cleanJPEG, executor: executor)
+        transparentOnlyRun.start()
+        await waitUntilSettled(transparentOnlyRun)
+
+        if case .completed(let summary) = transparentOnlyRun.phase {
+            #expect(!summary.isFailure)
+            #expect(summary.title == "Skipped Transparent Image")
+            #expect(summary.detail.contains("transparency"))
+            #expect(summary.savedURLs.isEmpty)
+        } else {
+            Issue.record("Expected completed phase, got \(transparentOnlyRun.phase)")
+        }
+    }
 }
