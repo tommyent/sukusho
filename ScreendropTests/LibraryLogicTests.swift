@@ -362,4 +362,56 @@ struct LibraryLogicTests {
             #expect(filter.countLabel(for: 11) == "11 captures")
         }
     }
+
+    @MainActor @Test func libraryPageLayoutKeepsChoicePerPageAndSeedsFromLegacySetting() throws {
+        // Fresh defaults: every page starts in Grid and toggles independently.
+        let freshSuite = "LibraryPageLayoutStore-fresh-\(UUID().uuidString)"
+        let freshDefaults = try #require(UserDefaults(suiteName: freshSuite))
+        defer { freshDefaults.removePersistentDomain(forName: freshSuite) }
+
+        let fresh = LibraryPageLayoutStore(defaults: freshDefaults)
+        #expect(!fresh.showsList(for: "kind.all"))
+        #expect(!fresh.showsList(for: "clipboard"))
+        #expect(!fresh.showsList(for: "saved"))
+
+        // Unchanged write leaves storage untouched.
+        fresh.setShowsList(false, for: "clipboard")
+        #expect(freshDefaults.dictionary(forKey: LibraryPageLayoutStore.storageKey) == nil)
+
+        fresh.setShowsList(true, for: "clipboard")
+        #expect(fresh.showsList(for: "clipboard"))
+        #expect(!fresh.showsList(for: "kind.all"))
+        #expect(!fresh.showsList(for: "saved"))
+
+        let freshReloaded = LibraryPageLayoutStore(defaults: freshDefaults)
+        #expect(freshReloaded.showsList(for: "clipboard"))
+        #expect(!freshReloaded.showsList(for: "kind.all"))
+        #expect(!freshReloaded.showsList(for: "saved"))
+
+        // Legacy List setting: every page starts seeded to List until switched on its own.
+        let legacySuite = "LibraryPageLayoutStore-legacy-\(UUID().uuidString)"
+        let legacyDefaults = try #require(UserDefaults(suiteName: legacySuite))
+        defer { legacyDefaults.removePersistentDomain(forName: legacySuite) }
+        legacyDefaults.set(true, forKey: LibraryPageLayoutStore.legacyKey)
+
+        let seeded = LibraryPageLayoutStore(defaults: legacyDefaults)
+        #expect(seeded.showsList(for: "kind.all"))
+        #expect(seeded.showsList(for: "clipboard"))
+        #expect(seeded.showsList(for: "saved"))
+        #expect(seeded.showsList(for: "tag.Design"))
+
+        seeded.setShowsList(false, for: "kind.all")
+        #expect(!seeded.showsList(for: "kind.all"))
+        #expect(seeded.showsList(for: "clipboard"))
+        #expect(seeded.showsList(for: "saved"))
+        #expect(seeded.showsList(for: "tag.Design"))
+
+        let seededReloaded = LibraryPageLayoutStore(defaults: legacyDefaults)
+        #expect(!seededReloaded.showsList(for: "kind.all"))
+        #expect(seededReloaded.showsList(for: "clipboard"))
+        #expect(seededReloaded.showsList(for: "saved"))
+
+        seededReloaded.setShowsList(true, for: "kind.all")
+        #expect(seededReloaded.showsList(for: "kind.all"))
+    }
 }

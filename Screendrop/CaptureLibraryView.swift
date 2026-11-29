@@ -66,7 +66,16 @@ struct CaptureLibraryView: View {
     @AppStorage("captureLibrary.tagsExpanded") private var tagsExpanded = true
     @AppStorage("captureLibrary.sort") private var savedSort: CaptureLibrarySort = .newest
 
-    @AppStorage("clipboard.libraryShowsList") private var showsList = false
+    @State private var pageLayouts = LibraryPageLayoutStore.shared
+    private var currentPageKey: String { currentPage?.layoutStorageKey ?? "kind.all" }
+    private var showsList: Bool { pageLayouts.showsList(for: currentPageKey) }
+    private var showsListBinding: Binding<Bool> {
+        let key = currentPageKey
+        return Binding(
+            get: { pageLayouts.showsList(for: key) },
+            set: { pageLayouts.setShowsList($0, for: key) }
+        )
+    }
     private var layout: CaptureLibraryLayout { showsList ? .list : .grid }
 
     private var activeFilter: CaptureLibraryFilter { model.filter ?? .all }
@@ -773,7 +782,7 @@ struct CaptureLibraryView: View {
                       : cloud.isShown ? "Refreshing uploads" : "Refreshing Library")
         }
         if showsViewControls {
-            Picker("Layout", selection: $showsList) {
+            Picker("Layout", selection: showsListBinding) {
                 Label("Grid", systemImage: "square.grid.2x2").tag(false)
                 Label("List", systemImage: "list.bullet").tag(true)
             }
@@ -1648,6 +1657,21 @@ enum CaptureLibrarySidebarSelection: Hashable {
     case snippets
     case saved
     case tag(String)
+
+    var layoutStorageKey: String {
+        switch self {
+        case .kind(let filter): "kind.\(filter.rawValue)"
+        case .cloud: "cloud"
+        case .files: "files"
+        case .received: "received"
+        case .comments: "comments"
+        case .likes: "likes"
+        case .clipboard: "clipboard"
+        case .snippets: "snippets"
+        case .saved: "saved"
+        case .tag(let tag): "tag.\(tag)"
+        }
+    }
 
     /// The page the Library shows.
     static var current: Self? {

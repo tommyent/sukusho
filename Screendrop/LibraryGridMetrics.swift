@@ -1,4 +1,6 @@
 import AppKit
+import Foundation
+import Observation
 import QuartzCore
 import SwiftUI
 import Synchronization
@@ -529,5 +531,33 @@ nonisolated enum CaptureLibraryFilter: String, CaseIterable, Identifiable {
             return "\(count) \(count == 1 ? "recording" : "recordings")"
         }
         return "\(count) \(count == 1 ? "capture" : "captures")"
+    }
+}
+
+/// Keeps the Grid/List choice per Library page, seeding pages not yet switched
+/// from the legacy single setting (`clipboard.libraryShowsList`).
+@Observable
+final class LibraryPageLayoutStore {
+    static let shared = LibraryPageLayoutStore()
+    static let storageKey = "captureLibrary.showsListByPage"
+    static let legacyKey = "clipboard.libraryShowsList"
+
+    @ObservationIgnored private let defaults: UserDefaults
+    private var overrides: [String: Bool]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.overrides = (defaults.dictionary(forKey: Self.storageKey) ?? [:]).compactMapValues { $0 as? Bool }
+    }
+
+    func showsList(for pageKey: String) -> Bool {
+        if let saved = overrides[pageKey] { return saved }
+        return defaults.bool(forKey: Self.legacyKey)
+    }
+
+    func setShowsList(_ showsList: Bool, for pageKey: String) {
+        guard self.showsList(for: pageKey) != showsList else { return }
+        overrides[pageKey] = showsList
+        defaults.set(overrides, forKey: Self.storageKey)
     }
 }
