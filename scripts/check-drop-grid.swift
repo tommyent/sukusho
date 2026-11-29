@@ -1,0 +1,94 @@
+// Built by check-drop-grid.sh with today's sources: measures and lays out the real
+// ShakeShelfView inside never-shown panels (both local-only and Cloud + Gallery layouts)
+// so a regression that expands the grid to the 2000 pt proposal width fails immediately.
+import AppKit
+import SwiftUI
+
+@main enum DropGridCheck {
+    static var failures = 0
+
+    static func expect(_ ok: Bool, _ what: String) {
+        print((ok ? "ok    " : "FAIL  ") + what)
+        if !ok { failures += 1 }
+    }
+
+    static func main() {
+        _ = NSApplication.shared
+        let sampleFiles = [URL(fileURLWithPath: "/tmp/sample-screenshot.png")]
+
+        checkLayout(
+            name: "local-only (2 quick + 3 chains + Stage Tray)",
+            tiles: [.optimize, .webP],
+            chains: Array(DropPipeline.builtInPresets.filter { !$0.requiresCloud }.prefix(3)),
+            files: sampleFiles,
+            expectedTileCount: 6,
+            maxWidth: 500
+        )
+
+        checkLayout(
+            name: "cloud + gallery (5 quick + 3 chains + Stage Tray)",
+            tiles: ShakeToUpload.Tile.allCases,
+            chains: Array(DropPipeline.builtInPresets.prefix(3)),
+            files: sampleFiles,
+            expectedTileCount: 9,
+            maxWidth: 600
+        )
+
+        print(failures == 0 ? "Drop grid check passed" : "Drop grid check FAILED: \(failures)")
+        exit(failures == 0 ? 0 : 1)
+    }
+
+    static func checkLayout(
+        name: String,
+        tiles: [ShakeToUpload.Tile],
+        chains: [DropPipeline],
+        files: [URL],
+        expectedTileCount: Int,
+        maxWidth: CGFloat
+    ) {
+        let view = ShakeShelfView(tiles: tiles, chains: chains, files: files, isUploading: false)
+        let measured = NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 2000, height: 2000))
+        expect(measured.width >= 300 && measured.width <= maxWidth,
+               "\(name): measured width \(Int(measured.width.rounded())) pt is within 300...\(Int(maxWidth)) pt")
+        expect(measured.height >= 180 && measured.height <= 360,
+               "\(name): measured height \(Int(measured.height.rounded())) pt is within 180...360 pt")
+
+        let panel = NSPanel(
+            contentRect: CGRect(origin: .zero, size: measured),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isReleasedWhenClosed = false
+        let container = NSView(frame: CGRect(origin: .zero, size: measured))
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        host.frame = container.bounds
+        container.addSubview(host)
+        panel.contentView = container
+        container.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        container.layoutSubtreeIfNeeded()
+
+        let pill = ShakeShelfDrop.pillFrame(in: container.bounds, margin: ShakeShelfView.margin)
+        let markers = ShelfTileMarker.MarkerView.all(under: container)
+        expect(markers.count == expectedTileCount,
+               "\(name): found \(markers.count) tile markers (expected \(expectedTileCount))")
+
+        let rects = markers.map { $0.convert($0.bounds, to: container) }
+        let allInsidePill = rects.allSatisfy { rect in
+            rect.width >= 80 && rect.height >= 60 && pill.insetBy(dx: -1, dy: -1).contains(rect)
+        }
+        expect(allInsidePill, "\(name): every tile marker fits inside pill \(NSStringFromRect(pill))")
+
+        var anyOverlap = false
+        for i in rects.indices {
+            for j in (i + 1)..<rects.count {
+                if rects[i].insetBy(dx: 1, dy: 1).intersects(rects[j].insetBy(dx: 1, dy: 1)) {
+                    anyOverlap = true
+                }
+            }
+        }
+        expect(!anyOverlap, "\(name): no tile markers overlap")
+    }
+}

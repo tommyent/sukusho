@@ -760,7 +760,7 @@ private final class ShakeShelfPanel: NSPanel {
 
 /// Unified 2-row Liquid Glass Drop Grid:
 /// Row 1 holds today's quick one-shot tiles; Row 2 holds saved chains plus the Stage Tray tile.
-private struct ShakeShelfView: View {
+struct ShakeShelfView: View {
     static let tileSize = CGSize(width: 92, height: 70)
     static let chainTileSize = CGSize(width: 92, height: 78)
     static let inset = DS.Space.ml
@@ -820,6 +820,7 @@ private struct ShakeShelfView: View {
                 .frame(maxWidth: CGFloat(columnsCount) * Self.tileSize.width + CGFloat(max(0, columnsCount - 1)) * DS.Space.m, alignment: .center)
                 .accessibilityHidden(true)
         }
+        .fixedSize(horizontal: true, vertical: false)
         .padding(Self.inset)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
         .scaleEffect(appeared || reduceMotion ? 1 : 0.94)
@@ -968,7 +969,7 @@ private struct ShakeShelfView: View {
 }
 
 /// Says where a tile is, for the drop view: a bare AppKit view over the tile that takes no events itself.
-private struct ShelfTileMarker: NSViewRepresentable {
+struct ShelfTileMarker: NSViewRepresentable {
     let target: ShakeToUpload.ShelfTarget
 
     func makeNSView(context: Context) -> MarkerView {
