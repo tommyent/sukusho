@@ -1,0 +1,768 @@
+//
+//  DropPipelineRunner.swift
+//  Screendrop
+//
+//  Executes a `DropPipeline` across one or more dropped files in order:
+//  optional resize -> optimize / convert (with optional dual-output "Optimize + WebP")
+//  -> optional OCR -> finish (save beside, save to folder, replace originals, copy,
+//  upload now, share options, or gallery).
+//
+//  Preserves every existing shelf safety rule:
+//  - No file reads on the main actor.
+//  - Keep the original whenever the encoded result is larger (`ShelfOptimization.isLarger`).
+//  - Replace originals only when strictly smaller, with originals moved to Trash via `ShelfFileSave`.
+//  - Option-drop (`⌥`) flips between instant upload and Share Options.
+//
+
+import CoreGraphics
+import Foundation
+import ImageIO
+import Observation
+
+/// Dependency bundle for running a `DropPipeline` so hostless unit tests can exercise step ordering,
+/// progress, Stop, larger-file guards, dual output, and replace-only-when-smaller without live encoders or Cloud.
+nonisolated struct DropPipelineExecutor: Sendable {
+    var defaultWebPLossless: @Sendable () -> Bool
+    var webPQuality: @Sendable () -> Int
+    var jpegQuality: @Sendable () -> Int
+    var effort: @Sendable () -> ImageOptimizationEffort
+    var defaultExportFolder: @Sendable () -> URL
+    var resizeImage: @Sendable (URL, CGFloat) async -> (image: CGImage, originalBytes: Int64, sourceIdentity: FileIdentity)?
+    var optimizeFile: @Sendable (URL, ImageOptimizationTarget, ImageOptimizationEffort) async throws -> ImageOptimizationResult
+    var optimizeImage: @Sendable (CGImage, String, ImageOptimizationTarget, ImageOptimizationEffort) async throws -> ImageOptimizationResult?
+    var recognizeText: @Sendable (URL) async -> String?
+    var saveFile: @Sendable (URL, URL, FileIdentity?, FileIdentity?, Bool, URL?) -> ShelfFileSave.Outcome
+    var copyFiles: @Sendable ([URL]) throws -> Void
+    var copyText: @Sendable (String) -> Void
+    var uploadFiles: @Sendable ([URL], Bool, String?) async -> (copied: Int, failed: Bool)
+    var canShareGallery: @Sendable ([URL]) -> Bool
+
+    /// Default off-main-actor image resizer using Sukusho's `ScreenshotImageLoader` + `PixelBuffer.resized`.
+    static func defaultResize(url: URL, maxPixelSize: CGFloat) async -> (image: CGImage, originalBytes: Int64, sourceIdentity: FileIdentity)? {
+        await Task.detached(priority: .utility) {
+            guard let sourceIdentity = FileIdentity(url),
+                  let upright = ScreenshotImageLoader.uprightImage(at: url),
+                  let pixels = PixelBuffer(image: upright),
+                  let resized = pixels.resized(maxPixelSize: maxPixelSize) else { return nil }
+            return (resized, sourceIdentity.byteCount, sourceIdentity)
+        }.value
+    }
+}
+
+@MainActor
+@Observable
+final class DropPipelineRun: Identifiable {
+    let id = UUID()
+
+    nonisolated enum StepKind: String, Sendable, Equatable {
+        case resize
+        case optimize
+        case convertWebP
+        case convertJPEG
+        case ocr
+        case finish
+
+        var shortLabel: String {
+            switch self {
+            case .resize: "Resize"
+            case .optimize: "Opt"
+            case .convertWebP: "WebP"
+            case .convertJPEG: "JPEG"
+            case .ocr: "OCR"
+            case .finish: "Finish"
+            }
+        }
+
+        var workingTitle: String {
+            switch self {
+            case .resize: "Resizing…"
+            case .optimize: "Optimizing…"
+            case .convertWebP: "Converting to WebP…"
+            case .convertJPEG: "Converting to JPEG…"
+            case .ocr: "Reading text…"
+            case .finish: "Finishing…"
+            }
+        }
+    }
+
+    nonisolated enum RowStatus: Equatable, Sendable {
+        case waiting
+        case running(StepKind)
+        case done
+        case keptOriginal(String)
+        case stopped
+        case failed(String)
+
+        var isSettled: Bool {
+            switch self {
+            case .waiting, .running: false
+            case .done, .keptOriginal, .stopped, .failed: true
+            }
+        }
+    }
+
+    nonisolated struct FileRow: Identifiable, Sendable {
+        let id = UUID()
+        let source: URL
+        var originalBytes: Int64 = 0
+        var activeStep: StepKind?
+        var completedSteps: [StepKind] = []
+        /// Primary encoded output (e.g. WebP, JPEG, or same-format optimized file).
+        var primaryResult: ImageOptimizationResult?
+        /// Secondary same-format optimized output when `keepOptimizedOriginal` is active ("Optimize + WebP").
+        var secondaryResult: ImageOptimizationResult?
+        var largerFormat: ShelfOptimization.Format?
+        var extractedText: String?
+        var savedURLs: [URL] = []
+        var status: RowStatus = .waiting
+
+        var isUnreadable: Bool {
+            primaryResult?.outcome == .failed(ImageOptimizer.unreadableReason)
+        }
+
+        var hasNewPrimaryFile: Bool {
+            guard let primaryResult else { return false }
+            return ShelfOptimization.Row.canSave(outcome: primaryResult.outcome)
+        }
+
+        var isPrimaryStrictlySmaller: Bool {
+            guard let primaryResult else { return false }
+            return ShelfOptimization.Row.canReplace(
+                outcome: primaryResult.outcome,
+                originalBytes: originalBytes > 0 ? originalBytes : primaryResult.originalByteCount,
+                resultBytes: primaryResult.resultByteCount
+            )
+        }
+
+        var hasNewSecondaryFile: Bool {
+            guard let secondaryResult else { return false }
+            return ShelfOptimization.Row.canSave(outcome: secondaryResult.outcome)
+        }
+
+        var displayResultBytes: Int64 {
+            if let primaryResult, hasNewPrimaryFile {
+                return primaryResult.resultByteCount
+            }
+            return originalBytes
+        }
+
+        /// URL handed onward to Copy / Upload / Share / Gallery: primary output if readable & valid, else source.
+        var handoverURL: URL? {
+            guard !isUnreadable else { return nil }
+            if let primaryResult, hasNewPrimaryFile,
+               let sourceID = primaryResult.source, sourceID == FileIdentity(source) {
+                return primaryResult.url
+            }
+            return source
+        }
+    }
+
+    nonisolated struct Summary: Equatable, Sendable {
+        let title: String
+        let detail: String
+        let isFailure: Bool
+        let savedURLs: [URL]
+        let copiedLinkCount: Int
+        let copiedFilesCount: Int
+        let extractedTextCount: Int
+        let recoveryURLs: [URL]
+    }
+
+    enum Phase: Equatable {
+        case running
+        case finishing
+        case needsShareOptions(files: [URL], gallery: Bool)
+        case completed(Summary)
+        case stopped(Summary)
+
+        var isActive: Bool {
+            switch self {
+            case .running, .finishing: true
+            case .needsShareOptions, .completed, .stopped: false
+            }
+        }
+    }
+
+    let pipeline: DropPipeline
+    let optionOverridesShare: Bool
+    let plannedSteps: [StepKind]
+
+    private(set) var rows: [FileRow]
+    private(set) var phase: Phase = .running
+    private(set) var currentIndex: Int?
+
+    @ObservationIgnored private let executor: DropPipelineExecutor
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var retainedForUpload = false
+
+    init(
+        files: [URL],
+        pipeline: DropPipeline,
+        optionOverridesShare: Bool = false,
+        executor: DropPipelineExecutor
+    ) {
+        let clean = pipeline.normalized()
+        self.pipeline = clean
+        self.optionOverridesShare = optionOverridesShare
+        self.executor = executor
+        self.plannedSteps = Self.steps(for: clean)
+        self.rows = files.map { FileRow(source: $0) }
+    }
+
+    static func steps(for pipeline: DropPipeline) -> [StepKind] {
+        var list: [StepKind] = []
+        if pipeline.resize != .original { list.append(.resize) }
+        switch pipeline.format {
+        case .same:
+            list.append(.optimize)
+        case .webP:
+            if pipeline.allowsDualOutput && pipeline.keepOptimizedOriginal { list.append(.optimize) }
+            list.append(.convertWebP)
+        case .jpeg:
+            if pipeline.allowsDualOutput && pipeline.keepOptimizedOriginal { list.append(.optimize) }
+            list.append(.convertJPEG)
+        }
+        if pipeline.extractOCRText { list.append(.ocr) }
+        list.append(.finish)
+        return list
+    }
+
+    var totalOriginalBytes: Int64 {
+        rows.reduce(0) { $0 + $1.originalBytes }
+    }
+
+    var totalResultBytes: Int64 {
+        rows.reduce(0) { $0 + $1.displayResultBytes }
+    }
+
+    /// Overall 0...1 progress for progress bars and the menu bar icon ring.
+    var fraction: Double {
+        guard !rows.isEmpty else { return phase.isActive ? 0 : 1 }
+        switch phase {
+        case .completed, .stopped:
+            return 1
+        case .needsShareOptions:
+            return 0.92
+        case .finishing:
+            return 0.94
+        case .running:
+            let perFileSteps = max(1, plannedSteps.filter { $0 != .finish }.count)
+            let progressSum = rows.reduce(0.0) { acc, row in
+                if row.status.isSettled { return acc + 1.0 }
+                let doneCount = Double(row.completedSteps.count)
+                let runningBonus = row.activeStep != nil ? 0.35 : 0.0
+                return acc + min(0.95, (doneCount + runningBonus) / Double(perFileSteps))
+            }
+            return min(0.92, progressSum / Double(rows.count))
+        }
+    }
+
+    var summary: Summary? {
+        switch phase {
+        case .completed(let s), .stopped(let s): s
+        case .running, .finishing, .needsShareOptions: nil
+        }
+    }
+
+    /// Starts executing the pipeline across `rows`.
+    func start() {
+        guard task == nil else { return }
+        phase = .running
+        task = Task { [weak self] in
+            await self?.execute()
+        }
+    }
+
+    /// Stops any in-flight work; already finished files keep their results.
+    func stop() {
+        task?.cancel()
+        task = nil
+        currentIndex = nil
+        for index in rows.indices {
+            if !rows[index].status.isSettled {
+                rows[index].activeStep = nil
+                rows[index].status = .stopped
+            }
+        }
+        let finishedCount = rows.count { row in
+            switch row.status {
+            case .done, .keptOriginal: true
+            case .waiting, .running, .stopped, .failed: false
+            }
+        }
+        let detail = finishedCount == 0
+            ? "Stopped before any file finished."
+            : "Stopped · \(finishedCount) of \(rows.count) finished."
+        phase = .stopped(Summary(
+            title: "Stopped",
+            detail: detail,
+            isFailure: false,
+            savedURLs: rows.flatMap(\.savedURLs),
+            copiedLinkCount: 0,
+            copiedFilesCount: 0,
+            extractedTextCount: rows.count { $0.extractedText?.isEmpty == false },
+            recoveryURLs: []
+        ))
+    }
+
+    /// Continues a paused Cloud Share Options / Gallery run once the user confirms Share Options.
+    func resumeShare(files: [URL], gallery: Bool, uploadAction: @escaping @Sendable ([URL], Bool) async -> (copied: Int, failed: Bool)) {
+        guard case .needsShareOptions = phase else { return }
+        phase = .finishing
+        retainedForUpload = true
+        task = Task { [weak self] in
+            guard let self else { return }
+            let outcome = await uploadAction(files, gallery)
+            guard !Task.isCancelled else { return }
+            for index in rows.indices where rows[index].status == .done || rows[index].largerFormat != nil {
+                if !rows[index].completedSteps.contains(.finish) {
+                    rows[index].completedSteps.append(.finish)
+                }
+            }
+            let summary = Summary(
+                title: outcome.copied > 0
+                    ? (gallery ? "Gallery Link Copied" : (outcome.copied == 1 ? "Link Copied" : "\(outcome.copied) Links Copied"))
+                    : "Couldn’t Upload",
+                detail: outcome.copied > 0
+                    ? (gallery ? "Shared \(files.count) images as one gallery" : (outcome.failed ? "Some files failed to upload" : "Uploaded to Cloud · Links copied"))
+                    : "Upload did not complete.",
+                isFailure: outcome.copied == 0,
+                savedURLs: rows.flatMap(\.savedURLs),
+                copiedLinkCount: outcome.copied,
+                copiedFilesCount: 0,
+                extractedTextCount: rows.count { $0.extractedText?.isEmpty == false },
+                recoveryURLs: []
+            )
+            phase = .completed(summary)
+            task = nil
+        }
+    }
+
+    /// Deletes owned temporary encoder directories unless handed off to a background upload.
+    func discard(force: Bool = false) {
+        guard force || !retainedForUpload else { return }
+        for row in rows {
+            row.primaryResult?.discard()
+            row.secondaryResult?.discard()
+        }
+    }
+
+    // MARK: - Execution
+
+    private func execute() async {
+        // Read file sizes off the main actor first so headers and savings are accurate immediately.
+        let urls = rows.map(\.source)
+        let sizes = await Task.detached(priority: .utility) {
+            urls.map { (try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? NSNumber)?.int64Value ?? 0 }
+        }.value
+        guard !Task.isCancelled else { return }
+        for (idx, size) in sizes.enumerated() where idx < rows.count {
+            rows[idx].originalBytes = size
+        }
+
+        let effort = executor.effort()
+        let defaultLossless = executor.defaultWebPLossless()
+        let webPQuality = executor.webPQuality()
+        let jpegQuality = executor.jpegQuality()
+        let primaryTarget = pipeline.primaryTarget(
+            defaultWebPLossless: defaultLossless,
+            webPQuality: webPQuality,
+            jpegQuality: jpegQuality
+        )
+        let secondaryTarget = pipeline.secondaryTarget(jpegQuality: jpegQuality)
+
+        for index in rows.indices {
+            guard !Task.isCancelled else { return }
+            currentIndex = index
+            await processFile(
+                at: index,
+                primaryTarget: primaryTarget,
+                secondaryTarget: secondaryTarget,
+                effort: effort
+            )
+        }
+        guard !Task.isCancelled else { return }
+        currentIndex = nil
+        await finishBatch()
+        task = nil
+    }
+
+    private func processFile(
+        at index: Int,
+        primaryTarget: ImageOptimizationTarget,
+        secondaryTarget: ImageOptimizationTarget?,
+        effort: ImageOptimizationEffort
+    ) async {
+        let source = rows[index].source
+        var resizedPayload: (image: CGImage, originalBytes: Int64, sourceIdentity: FileIdentity)?
+
+        // Step 1: Optional Resize
+        if let maxEdge = pipeline.resize.maxPixelSize {
+            rows[index].activeStep = .resize
+            rows[index].status = .running(.resize)
+            resizedPayload = await executor.resizeImage(source, maxEdge)
+            guard !Task.isCancelled else { return }
+            if let resizedPayload, resizedPayload.originalBytes > 0 {
+                rows[index].originalBytes = resizedPayload.originalBytes
+            }
+            rows[index].completedSteps.append(.resize)
+        }
+
+        // Step 2: Optional secondary same-format Optimize pass (for "Optimize + WebP" keep-both mode)
+        if let secondaryTarget {
+            rows[index].activeStep = .optimize
+            rows[index].status = .running(.optimize)
+            let secondary = await runEncode(
+                source: source,
+                resized: resizedPayload,
+                target: secondaryTarget,
+                effort: effort,
+                format: .same
+            )
+            guard !Task.isCancelled else { return }
+            if let secondary {
+                if secondary.originalByteCount > 0 && rows[index].originalBytes == 0 {
+                    rows[index].originalBytes = secondary.originalByteCount
+                }
+                if !Self.isStrictlyLarger(secondary, originalBytes: rows[index].originalBytes) {
+                    rows[index].secondaryResult = secondary
+                } else {
+                    secondary.discard()
+                }
+            }
+            rows[index].completedSteps.append(.optimize)
+        }
+
+        // Step 3: Primary Optimize / Convert pass
+        let primaryStep: StepKind = switch pipeline.format {
+        case .same: .optimize
+        case .webP: .convertWebP
+        case .jpeg: .convertJPEG
+        }
+        rows[index].activeStep = primaryStep
+        rows[index].status = .running(primaryStep)
+
+        let primary = await runEncode(
+            source: source,
+            resized: resizedPayload,
+            target: primaryTarget,
+            effort: effort,
+            format: pipeline.format
+        )
+        guard !Task.isCancelled else { return }
+
+        if let primary {
+            if primary.originalByteCount > 0 && rows[index].originalBytes == 0 {
+                rows[index].originalBytes = primary.originalByteCount
+            }
+            let baseline = rows[index].originalBytes > 0 ? rows[index].originalBytes : primary.originalByteCount
+            if Self.isStrictlyLarger(primary, originalBytes: baseline) {
+                primary.discard()
+                rows[index].largerFormat = pipeline.format
+                rows[index].status = .keptOriginal(Self.largerNote(for: pipeline.format))
+            } else {
+                rows[index].primaryResult = primary
+                switch primary.outcome {
+                case .optimized, .converted:
+                    rows[index].status = .done
+                case .alreadyOptimized:
+                    rows[index].status = .keptOriginal("Already optimized")
+                case .timedOut:
+                    rows[index].status = .keptOriginal("Timed out · Kept original")
+                case .failed(let reason):
+                    rows[index].status = .failed(reason)
+                }
+            }
+        } else {
+            rows[index].status = .failed("Couldn’t encode the file.")
+        }
+        rows[index].completedSteps.append(primaryStep)
+
+        // Step 4: Optional Vision OCR
+        if pipeline.extractOCRText && !rows[index].isUnreadable {
+            rows[index].activeStep = .ocr
+            rows[index].status = .running(.ocr)
+            let text = await executor.recognizeText(source)
+            guard !Task.isCancelled else { return }
+            rows[index].extractedText = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+            rows[index].completedSteps.append(.ocr)
+            // Restore the transform outcome status once OCR completes.
+            if let larger = rows[index].largerFormat {
+                rows[index].status = .keptOriginal(Self.largerNote(for: larger))
+            } else if let primary = rows[index].primaryResult {
+                switch primary.outcome {
+                case .optimized, .converted: rows[index].status = .done
+                case .alreadyOptimized: rows[index].status = .keptOriginal("Already optimized")
+                case .timedOut: rows[index].status = .keptOriginal("Timed out · Kept original")
+                case .failed(let reason): rows[index].status = .failed(reason)
+                }
+            }
+        }
+
+        rows[index].activeStep = nil
+    }
+
+    private func runEncode(
+        source: URL,
+        resized: (image: CGImage, originalBytes: Int64, sourceIdentity: FileIdentity)?,
+        target: ImageOptimizationTarget,
+        effort: ImageOptimizationEffort,
+        format: ShelfOptimization.Format
+    ) async -> ImageOptimizationResult? {
+        if let resized {
+            guard var result = try? await executor.optimizeImage(resized.image, source.lastPathComponent, target, effort) else {
+                return nil
+            }
+            // Re-anchor source identity and original byte count to the real file on disk so
+            // larger-file guards and `ShelfFileSave` checks compare against the actual original.
+            result.source = resized.sourceIdentity
+            if result.output == nil && result.url != source {
+                result.output = await Task.detached(priority: .utility) { FileIdentity(result.url) }.value
+            }
+            let effectiveOutcome: ImageOptimizationResult.Outcome
+            if result.outcome == .alreadyOptimized && result.url != source {
+                effectiveOutcome = format == .same ? .optimized : .converted
+            } else {
+                effectiveOutcome = result.outcome
+            }
+            if effectiveOutcome != result.outcome || result.originalByteCount != resized.originalBytes {
+                return result.reanchored(outcome: effectiveOutcome, originalByteCount: resized.originalBytes)
+            }
+            return result
+        }
+        return try? await executor.optimizeFile(source, target, effort)
+    }
+
+    /// True when an encoded result came out strictly larger than the original file on disk.
+    nonisolated static func isStrictlyLarger(_ result: ImageOptimizationResult, originalBytes: Int64) -> Bool {
+        let baseline = originalBytes > 0 ? originalBytes : result.originalByteCount
+        return (result.outcome == .optimized || result.outcome == .converted)
+            && baseline > 0
+            && result.resultByteCount > baseline
+    }
+
+    nonisolated static func largerNote(for format: ShelfOptimization.Format) -> String {
+        switch format {
+        case .same: "Kept original · Result was larger"
+        case .webP: "Kept original · WebP was larger"
+        case .jpeg: "Kept original · JPEG was larger"
+        }
+    }
+
+    /// Whether this finish should pause for Share Options given `optionOverridesShare`.
+    /// - `.uploadNow`: instant upload normally; `⌥` opens Share Options.
+    /// - `.shareOptions` / `.gallery`: opens Share Options normally; `⌥` skips them.
+    nonisolated static func shouldAskShareOptions(for finish: DropPipelineFinish, optionHeld: Bool) -> Bool {
+        switch finish {
+        case .uploadNow: optionHeld
+        case .shareOptions, .gallery: !optionHeld
+        case .saveBeside, .saveToFolder, .replaceOriginals, .copyFiles: false
+        }
+    }
+
+    // MARK: - Finish Phase
+
+    private func finishBatch() async {
+        phase = .finishing
+
+        // Copy OCR text if extracted and finish isn't copying files to clipboard.
+        let texts = rows.compactMap { row -> String? in
+            guard let t = row.extractedText, !t.isEmpty else { return nil }
+            return t
+        }
+        if !texts.isEmpty && pipeline.finish != .copyFiles {
+            executor.copyText(texts.joined(separator: "\n\n"))
+        }
+
+        switch pipeline.finish {
+        case .saveBeside, .saveToFolder, .replaceOriginals:
+            await finishBySaving()
+
+        case .copyFiles:
+            await finishByCopying(extractedTextCount: texts.count)
+
+        case .uploadNow, .shareOptions, .gallery:
+            await finishByCloud(extractedTextCount: texts.count)
+        }
+    }
+
+    private func finishBySaving() async {
+        let replacing = pipeline.finish == .replaceOriginals
+        let destinationFolder = pipeline.finish.resolvedFolder(defaultFolder: executor.defaultExportFolder())
+        let saveFile = executor.saveFile
+        let snapshot = rows
+
+        let batchResults: [(index: Int, outcomes: [ShelfFileSave.Outcome])] = await Task.detached(priority: .utility) {
+            var collected: [(Int, [ShelfFileSave.Outcome])] = []
+            for (idx, row) in snapshot.enumerated() {
+                var outcomes: [ShelfFileSave.Outcome] = []
+                if replacing {
+                    // Safety rule: Replace ONLY when strictly smaller, with original moved to Trash.
+                    if row.isPrimaryStrictlySmaller, let result = row.primaryResult {
+                        outcomes.append(saveFile(result.url, row.source, result.source, result.output, true, nil))
+                    }
+                } else {
+                    if row.hasNewSecondaryFile, let secondary = row.secondaryResult {
+                        outcomes.append(saveFile(secondary.url, row.source, secondary.source, secondary.output, false, destinationFolder))
+                    }
+                    if row.hasNewPrimaryFile, let primary = row.primaryResult {
+                        outcomes.append(saveFile(primary.url, row.source, primary.source, primary.output, false, destinationFolder))
+                    }
+                }
+                collected.append((idx, outcomes))
+            }
+            return collected
+        }.value
+
+        guard !Task.isCancelled else { return }
+
+        var allOutcomes: [ShelfFileSave.Outcome] = []
+        for entry in batchResults {
+            let saved = entry.outcomes.compactMap { outcome -> URL? in
+                if case .saved(let url, _) = outcome { return url }
+                return nil
+            }
+            rows[entry.index].savedURLs = saved
+            if !rows[entry.index].completedSteps.contains(.finish) {
+                rows[entry.index].completedSteps.append(.finish)
+            }
+            allOutcomes.append(contentsOf: entry.outcomes)
+        }
+
+        let saveSummary = ShelfFileSave.summary(of: allOutcomes, replacing: replacing, folder: destinationFolder)
+        let extractedCount = rows.count { $0.extractedText?.isEmpty == false }
+        let detail = extractedCount > 0 && !saveSummary.isFailure
+            ? "\(saveSummary.detail) · Text copied"
+            : saveSummary.detail
+        phase = .completed(Summary(
+            title: saveSummary.title,
+            detail: detail,
+            isFailure: saveSummary.isFailure,
+            savedURLs: saveSummary.saved,
+            copiedLinkCount: 0,
+            copiedFilesCount: 0,
+            extractedTextCount: extractedCount,
+            recoveryURLs: saveSummary.recoveryURLs
+        ))
+    }
+
+    private func finishByCopying(extractedTextCount: Int) async {
+        let snapshot = rows
+        let files: [URL] = await Task.detached(priority: .utility) {
+            var urls: [URL] = []
+            for row in snapshot {
+                if let url = row.handoverURL { urls.append(url) }
+                if row.hasNewSecondaryFile, let sec = row.secondaryResult,
+                   let sid = sec.source, sid == FileIdentity(row.source) {
+                    urls.append(sec.url)
+                }
+            }
+            return urls
+        }.value
+        guard !Task.isCancelled else { return }
+
+        guard !files.isEmpty else {
+            phase = .completed(Summary(
+                title: "Nothing to Copy",
+                detail: "No readable files were produced.",
+                isFailure: true,
+                savedURLs: [],
+                copiedLinkCount: 0,
+                copiedFilesCount: 0,
+                extractedTextCount: extractedTextCount,
+                recoveryURLs: []
+            ))
+            return
+        }
+
+        do {
+            try executor.copyFiles(files)
+            for idx in rows.indices { rows[idx].completedSteps.append(.finish) }
+            phase = .completed(Summary(
+                title: files.count == 1 ? "File Copied" : "\(files.count) Files Copied",
+                detail: files.count == 1 ? files[0].lastPathComponent : "Ready to paste",
+                isFailure: false,
+                savedURLs: [],
+                copiedLinkCount: 0,
+                copiedFilesCount: files.count,
+                extractedTextCount: extractedTextCount,
+                recoveryURLs: []
+            ))
+        } catch {
+            phase = .completed(Summary(
+                title: "Couldn’t Copy",
+                detail: error.localizedDescription,
+                isFailure: true,
+                savedURLs: [],
+                copiedLinkCount: 0,
+                copiedFilesCount: 0,
+                extractedTextCount: extractedTextCount,
+                recoveryURLs: []
+            ))
+        }
+    }
+
+    private func finishByCloud(extractedTextCount: Int) async {
+        let isGallery = pipeline.finish == .gallery
+        let snapshot = rows
+        let files: [URL] = await Task.detached(priority: .utility) {
+            snapshot.compactMap(\.handoverURL)
+        }.value
+        guard !Task.isCancelled else { return }
+
+        guard !files.isEmpty else {
+            phase = .completed(Summary(
+                title: "Nothing to Upload",
+                detail: "No readable files remained.",
+                isFailure: true,
+                savedURLs: [],
+                copiedLinkCount: 0,
+                copiedFilesCount: 0,
+                extractedTextCount: extractedTextCount,
+                recoveryURLs: []
+            ))
+            return
+        }
+
+        if isGallery && !executor.canShareGallery(files) {
+            phase = .completed(Summary(
+                title: "Galleries Need 2 or More Images",
+                detail: "Too few readable images remained for a gallery.",
+                isFailure: true,
+                savedURLs: [],
+                copiedLinkCount: 0,
+                copiedFilesCount: 0,
+                extractedTextCount: extractedTextCount,
+                recoveryURLs: []
+            ))
+            return
+        }
+
+        // If Share Options are requested (explicit Share… / Gallery… or ⌥-drop on Upload Now),
+        // pause so the shelf or Library can present `CloudUploadOptionsPopover`.
+        if Self.shouldAskShareOptions(for: pipeline.finish, optionHeld: optionOverridesShare) {
+            phase = .needsShareOptions(files: files, gallery: isGallery)
+            return
+        }
+
+        retainedForUpload = true
+        let outcome = await executor.uploadFiles(files, isGallery, nil)
+        guard !Task.isCancelled else { return }
+        for idx in rows.indices { rows[idx].completedSteps.append(.finish) }
+
+        phase = .completed(Summary(
+            title: outcome.copied > 0
+                ? (isGallery ? "Gallery Link Copied" : (outcome.copied == 1 ? "Link Copied" : "\(outcome.copied) Links Copied"))
+                : "Couldn’t Upload",
+            detail: outcome.copied > 0
+                ? (outcome.failed ? "Some files failed · Links copied for the rest" : "Uploaded to Cloud · Ready to paste")
+                : "Upload did not complete.",
+            isFailure: outcome.copied == 0,
+            savedURLs: [],
+            copiedLinkCount: outcome.copied,
+            copiedFilesCount: 0,
+            extractedTextCount: extractedTextCount,
+            recoveryURLs: []
+        ))
+    }
+}

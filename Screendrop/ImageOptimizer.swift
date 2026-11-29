@@ -82,6 +82,41 @@ nonisolated struct ImageOptimizationResult: Sendable {
     /// puts it in the source's place keeps the source first.
     var isReencoded = false
 
+    /// Re-anchors a resized-image result back onto the original file's byte count and outcome while keeping
+    /// the encoder's owned folder and file identities intact.
+    func reanchored(outcome: Outcome, originalByteCount: Int64) -> ImageOptimizationResult {
+        ImageOptimizationResult(
+            url: url,
+            outcome: outcome,
+            originalByteCount: originalByteCount,
+            resultByteCount: resultByteCount,
+            ownedFolder: ownedFolder,
+            source: source,
+            output: output,
+            isReencoded: isReencoded
+        )
+    }
+
+    /// Test helper / synthetic result without an owned temp folder.
+    static func synthetic(
+        url: URL,
+        outcome: Outcome,
+        originalByteCount: Int64,
+        resultByteCount: Int64,
+        source: FileIdentity? = nil,
+        output: FileIdentity? = nil
+    ) -> ImageOptimizationResult {
+        ImageOptimizationResult(
+            url: url,
+            outcome: outcome,
+            originalByteCount: originalByteCount,
+            resultByteCount: resultByteCount,
+            ownedFolder: nil,
+            source: source,
+            output: output
+        )
+    }
+
     /// Deletes the result's file once it has been used. The caller's original is never touched.
     func discard() {
         if let ownedFolder { try? FileManager.default.removeItem(at: ownedFolder) }

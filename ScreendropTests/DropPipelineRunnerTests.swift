@@ -1,0 +1,305 @@
+import CoreGraphics
+import Foundation
+import Testing
+
+@Suite
+struct DropPipelineRunnerTests {
+    /// Thread-safe event log for verifying exact pipeline step ordering across concurrent tasks.
+    private nonisolated final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String] = []
+        private var copiedTexts: [String] = []
+        private var saveCalls: [(result: URL, original: URL, replacing: Bool, folder: URL?)] = []
+
+        func log(_ value: String) {
+            lock.withLock { entries.append(value) }
+        }
+
+        func recordText(_ text: String) {
+            lock.withLock { copiedTexts.append(text) }
+        }
+
+        func recordSave(result: URL, original: URL, replacing: Bool, folder: URL?) {
+            lock.withLock { saveCalls.append((result, original, replacing, folder)) }
+        }
+
+        var events: [String] { lock.withLock { entries } }
+        var texts: [String] { lock.withLock { copiedTexts } }
+        var saves: [(result: URL, original: URL, replacing: Bool, folder: URL?)] { lock.withLock { saveCalls } }
+    }
+
+    private func makeTempFile(named name: String, byteCount: Int, in dir: URL) throws -> URL {
+        let url = dir.appendingPathComponent(name)
+        try Data(repeating: 0x5A, count: byteCount).write(to: url)
+        return url
+    }
+
+    private func makeDummyCGImage() -> CGImage {
+        let space = CGColorSpaceCreateDeviceRGB()
+        let ctx = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
+                            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        return ctx.makeImage()!
+    }
+
+    @MainActor
+    private func waitUntilSettled(_ run: DropPipelineRun, timeoutSeconds: Double = 5) async {
+        let deadline = Date.now.addingTimeInterval(timeoutSeconds)
+        while run.phase.isActive && Date.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    @MainActor
+    @Test func runsStepsInOrderAndDualOutputSavesBothFiles() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineRunner-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let source = try makeTempFile(named: "shot.png", byteCount: 10_000, in: dir)
+        let optOut = try makeTempFile(named: "shot-opt.png", byteCount: 6_000, in: dir)
+        let webPOut = try makeTempFile(named: "shot.webp", byteCount: 3_000, in: dir)
+        let srcID = FileIdentity(source)
+        let recorder = Recorder()
+        let dummyImage = makeDummyCGImage()
+
+        let pipeline = DropPipeline(
+            name: "Full Chain",
+            resize: .px1920,
+            format: .webP,
+            webPMode: .smaller,
+            keepOptimizedOriginal: true,
+            extractOCRText: true,
+            finish: .saveBeside
+        )
+
+        let executor = DropPipelineExecutor(
+            defaultWebPLossless: { true },
+            webPQuality: { 75 },
+            jpegQuality: { 75 },
+            effort: { .balanced },
+            defaultExportFolder: { dir },
+            resizeImage: { url, maxEdge in
+                recorder.log("resize:\(Int(maxEdge)):\(url.lastPathComponent)")
+                return (dummyImage, 10_000, srcID!)
+            },
+            optimizeFile: { _, _, _ in
+                Issue.record("Expected optimizeImage when resize is active")
+                return .original(source)
+            },
+            optimizeImage: { _, _, target, _ in
+                if target.keepsFormat {
+                    recorder.log("optimize")
+                    return .synthetic(url: optOut, outcome: .optimized, originalByteCount: 8_000, resultByteCount: 6_000,
+                                      source: srcID, output: FileIdentity(optOut))
+                } else {
+                    recorder.log("webP")
+                    return .synthetic(url: webPOut, outcome: .converted, originalByteCount: 8_000, resultByteCount: 3_000,
+                                      source: srcID, output: FileIdentity(webPOut))
+                }
+            },
+            recognizeText: { url in
+                recorder.log("ocr:\(url.lastPathComponent)")
+                return "Hello drop zone"
+            },
+            saveFile: { result, original, _, _, replacing, folder in
+                recorder.log("save:\(result.lastPathComponent):replacing=\(replacing)")
+                recorder.recordSave(result: result, original: original, replacing: replacing, folder: folder)
+                return .saved(result)
+            },
+            copyFiles: { _ in },
+            copyText: { text in
+                recorder.log("copyText")
+                recorder.recordText(text)
+            },
+            uploadFiles: { _, _, _ in (0, false) },
+            canShareGallery: { _ in false }
+        )
+
+        let run = DropPipelineRun(files: [source], pipeline: pipeline, executor: executor)
+        run.start()
+        await waitUntilSettled(run)
+
+        // Exact step ordering: resize -> optimize -> webP -> ocr -> copyText -> save both outputs.
+        #expect(recorder.events == [
+            "resize:1920:shot.png",
+            "optimize",
+            "webP",
+            "ocr:shot.png",
+            "copyText",
+            "save:shot-opt.png:replacing=false",
+            "save:shot.webp:replacing=false",
+        ])
+        #expect(recorder.texts == ["Hello drop zone"])
+        #expect(recorder.saves.count == 2)
+        #expect(run.rows[0].savedURLs == [optOut, webPOut])
+        #expect(run.totalOriginalBytes == 10_000)
+        #expect(run.totalResultBytes == 3_000)
+        if case .completed(let summary) = run.phase {
+            #expect(!summary.isFailure)
+            #expect(summary.savedURLs.count == 2)
+            #expect(summary.extractedTextCount == 1)
+        } else {
+            Issue.record("Expected completed phase, got \(run.phase)")
+        }
+    }
+
+    @MainActor
+    @Test func largerFileGuardKeepsOriginalAndReplaceRequiresStrictlySmaller() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineGuard-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let biggerSrc = try makeTempFile(named: "tiny.png", byteCount: 1_000, in: dir)
+        let equalSrc = try makeTempFile(named: "equal.png", byteCount: 2_000, in: dir)
+        let smallerSrc = try makeTempFile(named: "large.png", byteCount: 5_000, in: dir)
+
+        let biggerOut = try makeTempFile(named: "tiny.webp", byteCount: 1_400, in: dir)
+        let equalOut = try makeTempFile(named: "equal.webp", byteCount: 2_000, in: dir)
+        let smallerOut = try makeTempFile(named: "large.webp", byteCount: 1_800, in: dir)
+        let recorder = Recorder()
+
+        let pipeline = DropPipeline(name: "Replace WebP", format: .webP, finish: .replaceOriginals)
+        let executor = DropPipelineExecutor(
+            defaultWebPLossless: { false },
+            webPQuality: { 75 },
+            jpegQuality: { 75 },
+            effort: { .balanced },
+            defaultExportFolder: { dir },
+            resizeImage: { _, _ in nil },
+            optimizeFile: { url, _, _ in
+                switch url.lastPathComponent {
+                case "tiny.png":
+                    return .synthetic(url: biggerOut, outcome: .converted, originalByteCount: 1_000, resultByteCount: 1_400,
+                                      source: FileIdentity(url), output: FileIdentity(biggerOut))
+                case "equal.png":
+                    return .synthetic(url: equalOut, outcome: .converted, originalByteCount: 2_000, resultByteCount: 2_000,
+                                      source: FileIdentity(url), output: FileIdentity(equalOut))
+                default:
+                    return .synthetic(url: smallerOut, outcome: .converted, originalByteCount: 5_000, resultByteCount: 1_800,
+                                      source: FileIdentity(url), output: FileIdentity(smallerOut))
+                }
+            },
+            optimizeImage: { _, _, _, _ in nil },
+            recognizeText: { _ in nil },
+            saveFile: { result, original, _, _, replacing, folder in
+                recorder.recordSave(result: result, original: original, replacing: replacing, folder: folder)
+                return .saved(result)
+            },
+            copyFiles: { _ in },
+            copyText: { _ in },
+            uploadFiles: { _, _, _ in (0, false) },
+            canShareGallery: { _ in false }
+        )
+
+        let run = DropPipelineRun(files: [biggerSrc, equalSrc, smallerSrc], pipeline: pipeline, executor: executor)
+        run.start()
+        await waitUntilSettled(run)
+
+        // Row 0 (larger): discarded and marked keptOriginal.
+        #expect(run.rows[0].largerFormat == .webP)
+        #expect(run.rows[0].primaryResult == nil)
+        #expect(run.rows[0].status == .keptOriginal("Kept original · WebP was larger"))
+
+        // Row 1 (equal size): NOT replaced under replaceOriginals (must be strictly smaller).
+        #expect(!run.rows[1].isPrimaryStrictlySmaller)
+
+        // Row 2 (strictly smaller): the ONLY file passed to replace!
+        #expect(recorder.saves.count == 1)
+        #expect(recorder.saves[0].original == smallerSrc)
+        #expect(recorder.saves[0].replacing)
+    }
+
+    @MainActor
+    @Test func optionKeyOnDropFlipsShareOptionsAndStopKeepsFinishedFiles() async throws {
+        // Pure Option-drop rule verification.
+        #expect(!DropPipelineRun.shouldAskShareOptions(for: .uploadNow, optionHeld: false))
+        #expect(DropPipelineRun.shouldAskShareOptions(for: .uploadNow, optionHeld: true))
+        #expect(DropPipelineRun.shouldAskShareOptions(for: .shareOptions, optionHeld: false))
+        #expect(!DropPipelineRun.shouldAskShareOptions(for: .shareOptions, optionHeld: true))
+        #expect(DropPipelineRun.shouldAskShareOptions(for: .gallery, optionHeld: false))
+        #expect(!DropPipelineRun.shouldAskShareOptions(for: .gallery, optionHeld: true))
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineOpt-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = try makeTempFile(named: "a.png", byteCount: 4_000, in: dir)
+        let fileB = try makeTempFile(named: "b.png", byteCount: 4_000, in: dir)
+        let outA = try makeTempFile(named: "a.webp", byteCount: 1_200, in: dir)
+
+        // 1. Option-drop on Upload Now pauses for Share Options with the converted URL.
+        let optExecutor = DropPipelineExecutor(
+            defaultWebPLossless: { false },
+            webPQuality: { 75 },
+            jpegQuality: { 75 },
+            effort: { .balanced },
+            defaultExportFolder: { dir },
+            resizeImage: { _, _ in nil },
+            optimizeFile: { url, _, _ in
+                .synthetic(url: outA, outcome: .converted, originalByteCount: 4_000, resultByteCount: 1_200,
+                           source: FileIdentity(url), output: FileIdentity(outA))
+            },
+            optimizeImage: { _, _, _, _ in nil },
+            recognizeText: { _ in nil },
+            saveFile: { r, _, _, _, _, _ in .saved(r) },
+            copyFiles: { _ in },
+            copyText: { _ in },
+            uploadFiles: { _, _, _ in (1, false) },
+            canShareGallery: { _ in true }
+        )
+
+        let optRun = DropPipelineRun(
+            files: [fileA],
+            pipeline: DropPipeline(name: "WebP & Upload", format: .webP, finish: .uploadNow),
+            optionOverridesShare: true,
+            executor: optExecutor
+        )
+        optRun.start()
+        await waitUntilSettled(optRun)
+        #expect(optRun.phase == .needsShareOptions(files: [outA], gallery: false))
+
+        // 2. Stopping mid-batch keeps the first file's completed output and marks the second stopped.
+        let stopExecutor = DropPipelineExecutor(
+            defaultWebPLossless: { false },
+            webPQuality: { 75 },
+            jpegQuality: { 75 },
+            effort: { .balanced },
+            defaultExportFolder: { dir },
+            resizeImage: { _, _ in nil },
+            optimizeFile: { url, _, _ in
+                if url.lastPathComponent == "b.png" {
+                    try await Task.sleep(for: .seconds(5))
+                }
+                return .synthetic(url: outA, outcome: .converted, originalByteCount: 4_000, resultByteCount: 1_200,
+                                  source: FileIdentity(url), output: FileIdentity(outA))
+            },
+            optimizeImage: { _, _, _, _ in nil },
+            recognizeText: { _ in nil },
+            saveFile: { r, _, _, _, _, _ in .saved(r) },
+            copyFiles: { _ in },
+            copyText: { _ in },
+            uploadFiles: { _, _, _ in (0, false) },
+            canShareGallery: { _ in false }
+        )
+
+        let stopRun = DropPipelineRun(
+            files: [fileA, fileB],
+            pipeline: DropPipeline(name: "WebP", format: .webP, finish: .saveBeside),
+            executor: stopExecutor
+        )
+        stopRun.start()
+        // Wait for fileA to settle while fileB is running, then hit Stop.
+        let deadline = Date.now.addingTimeInterval(3)
+        while stopRun.rows[0].status != .done && Date.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        stopRun.stop()
+        #expect(stopRun.rows[0].status == .done)
+        #expect(stopRun.rows[1].status == .stopped)
+        if case .stopped(let summary) = stopRun.phase {
+            #expect(summary.detail.contains("1 of 2"))
+        } else {
+            Issue.record("Expected stopped phase")
+        }
+    }
+}
