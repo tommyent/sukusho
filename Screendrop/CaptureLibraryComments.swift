@@ -254,6 +254,7 @@ struct CommentsLibraryPage: View {
                     items: visible, revision: revision(visible, uploads: uploads), layout: .list, cardWidth: 220,
                     selection: Binding { comments.selection } set: { comments.selection = $0 },
                     isBusy: comments.isBusy, accessibilityLabel: "Comments",
+                    listRowHeight: { _ in LibraryListMetrics.commentRowHeight },
                     cell: { [fresh = comments.freshIDs, deleting = comments.deletingIDs] comment, selected, _ in
                         AnyView(CommentRow(comment: comment, upload: uploads[comment.uploadId], local: local[comment.uploadId],
                                            selected: selected, fresh: fresh.contains(comment.id),
@@ -289,8 +290,8 @@ struct CommentsLibraryPage: View {
     }
 }
 
-/// A comment as an inbox row: the upload's thumbnail, who wrote it and
-/// when, the video moment, two lines of text and the upload's name.
+/// A comment as a Glass Sheet inbox row: unread dot, upload thumbnail, author + moment + time,
+/// comment excerpt, and upload name (sd-an2y).
 private struct CommentRow: View {
     let comment: CloudComment
     /// The upload as the Cloud page has it, for its thumbnail; nil until loaded.
@@ -299,50 +300,74 @@ private struct CommentRow: View {
     let selected: Bool
     let fresh: Bool
     let deleting: Bool
+    @Environment(\.libraryListRowContext) private var listContext
     @State private var isHovering = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            Circle()
-                .fill(.blue)
-                .frame(width: 7, height: 7)
-                .opacity(fresh ? 1 : 0)
-                .accessibilityHidden(true)
-            CloudFeedThumbnail(isVideo: comment.isVideo, upload: upload, local: local)
-                .frame(width: 88, height: 58)
-                .clipShape(.rect(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    CommentAuthorAvatar(comment: comment, size: 16)
-                    Text(comment.authorName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                    Text(comment.createdAt, format: .relative(presentation: .named))
-                        .foregroundStyle(.secondary)
+        let density = listContext.density
+        let timeText = deleting
+            ? "Deleting…"
+            : density.usesCompactDate
+                ? LibraryListMetrics.compactRelative(comment.createdAt)
+                : comment.createdAt.formatted(.relative(presentation: .named))
+
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(.blue)
+                    .frame(width: 6, height: 6)
+                    .opacity(fresh ? 1 : 0)
+                    .accessibilityHidden(true)
+                LibraryListThumbnailFrame(width: 42, height: 27, showsVideoGlyph: comment.isVideo) {
+                    CloudFeedThumbnail(isVideo: comment.isVideo, upload: upload, local: local)
+                }
+            }
+            .fixedSize()
+
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 5) {
+                    if density.showsCommentAvatar {
+                        CommentAuthorAvatar(comment: comment, size: 16)
+                    }
+                    Text(comment.authorName)
+                        .font(.system(size: 12.5, weight: .semibold))
                         .lineLimit(1)
                     if let moment = CommentText.moment(comment) {
-                        Text("at \(moment)").foregroundStyle(.secondary).monospacedDigit()
+                        Text(density.usesCompactDate ? moment : "at \(moment)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 0.5)
+                            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
+                    Spacer(minLength: 6)
+                    Text(timeText)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
                 }
-                .font(.system(size: 12))
-                Text(comment.text).font(.system(size: 12)).lineLimit(2)
+                Text(comment.text)
+                    .font(.system(size: 12))
+                    .lineLimit(density.usesCompactDate ? 1 : 2)
                 Text("on \(comment.uploadName)")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            Spacer(minLength: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(6)
-        .background(
-            Color.primary.opacity(selected ? 0.075 : isHovering ? 0.035 : 0.012),
-            in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
-        )
-        .background(WorkspaceChrome.background, in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
-        .overlay {
-            LibraryCardBorder(selected: selected)
+        .padding(.horizontal, 12)
+        .modifier(LibraryListRowChrome(selected: selected, hovering: isHovering, dividerLeadingInset: 72, deleting: deleting))
+        .onHover { hovering in
+            isHovering = hovering
+            if let state = listContext.sheetState {
+                if hovering { state.hoveredID = listContext.entryID }
+                else if state.hoveredID == listContext.entryID { state.hoveredID = nil }
+            }
         }
-        .opacity(deleting ? 0.5 : 1)
-        .onHover { isHovering = $0 }
         // Cells are reused for other comments.
         .onChange(of: comment.id) { _, _ in isHovering = false }
         .accessibilityElement(children: .ignore)

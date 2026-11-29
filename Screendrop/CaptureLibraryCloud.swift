@@ -666,7 +666,8 @@ struct CloudLibraryPage: View {
                 CaptureLibraryCollection(
                     items: uploads, revision: revision(uploads, local: local), layout: layout, cardWidth: cardWidth,
                     selection: Binding { cloud.selection } set: { cloud.selection = $0 },
-                    isBusy: cloud.isBusy, accessibilityLabel: "Uploads",
+                    isBusy: cloud.isBusy, accessibilityLabel: cloud.showsReceived ? "Received" : cloud.showsFiles ? "Files" : "Uploads",
+                    listRowHeight: { $0.isFile || $0.isReceived ? LibraryListMetrics.fileRowHeight : LibraryListMetrics.captureRowHeight },
                     cell: { [deleting = cloud.deletingIDs] upload, selected, _ in
                         AnyView(CloudUploadCard(upload: upload, local: local[upload.id],
                                                 selected: selected, deleting: deleting.contains(upload.id), layout: layout))
@@ -810,20 +811,22 @@ private struct CloudUploadCard: View {
     let selected: Bool
     let deleting: Bool
     let layout: CaptureLibraryLayout
+    @Environment(\.libraryListRowContext) private var listContext
     @State private var isHovering = false
 
     var body: some View {
+        let cardMarks = LibraryCardMarks(upload: upload, tall: local?.isTall == true, localLength: local?.durationText)
         Group {
             if layout == .list {
-                HStack(spacing: 12) {
-                    CloudUploadThumbnail(upload: upload, local: local, showsTopOfTall: true).frame(width: 84, height: 52)
-                    labels
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 12)
+                listRow(cardMarks: cardMarks)
+                    .modifier(LibraryListRowChrome(
+                        selected: selected,
+                        hovering: isHovering,
+                        dividerLeadingInset: (upload.isFile || upload.isReceived) ? 52 : 78,
+                        deleting: deleting
+                    ))
             } else {
-                LibraryGridCard(marks: LibraryCardMarks(upload: upload, tall: local?.isTall == true,
-                                                       localLength: local?.durationText), cloudAction: {
+                LibraryGridCard(marks: cardMarks, cloudAction: {
                         act { _ in
                             if upload.isReceived { FileRequestsModel.shared.download([upload]) }
                             else { CloudLibraryModel.shared.copyLinks([upload]) }
@@ -837,11 +840,17 @@ private struct CloudUploadCard: View {
                             Text(CloudUploadText.gridTitle(upload, local: local))
                         }
                     }
+                    .modifier(LibraryCardSurface(layout: .grid, selected: selected, hovering: isHovering, deleting: deleting))
+                    .opacity(deleting ? 0.5 : 1)
             }
         }
-        .modifier(LibraryCardSurface(layout: layout, selected: selected, hovering: isHovering, deleting: deleting))
-        .opacity(deleting ? 0.5 : 1)
-        .onHover { isHovering = $0 }
+        .onHover { hovering in
+            isHovering = hovering
+            if layout == .list, let state = listContext.sheetState {
+                if hovering { state.hoveredID = listContext.entryID }
+                else if state.hoveredID == listContext.entryID { state.hoveredID = nil }
+            }
+        }
         // Cells are reused for other uploads.
         .onChange(of: upload.id) { _, _ in isHovering = false }
         .accessibilityElement(children: .ignore)
@@ -856,17 +865,128 @@ private struct CloudUploadCard: View {
             if !upload.isReceived {
                 Button("Copy Link") { CloudLibraryModel.shared.copyLinks([upload]) }
             }
-            if layout == .grid, let local, let state = AgentPromptIndex.shared.state(for: local) {
+            if let local, let state = AgentPromptIndex.shared.state(for: local) {
                 Button(state.accessibilityAction) { CaptureLibraryModel.shared.useAgentPrompt(local) }
             }
         }
     }
 
+    private func listRow(cardMarks: LibraryCardMarks) -> some View {
+        let density = listContext.density
+        let rowMarks = LibraryListRowMarks(
+            cardMarks: cardMarks,
+            hasDraft: local?.hasDraft == true,
+            hasEdits: local?.hasEdits == true,
+            density: density
+        )
+        let isCompactTile = upload.isFile || upload.isReceived
+        let isDownloadingReceived = upload.isReceived && FileRequestsModel.shared.downloadingIDs.contains(upload.id)
+        let displayDate = local?.createdAt ?? upload.createdAt
+        let dateText = density.usesCompactDate
+            ? LibraryListMetrics.compactDate(displayDate)
+            : CaptureLibraryItem.dateTitle(displayDate)
+
+        return LibraryListRowLayout(leadingWidth: isCompactTile ? 30 : 56) {
+            if isCompactTile {
+                CloudUploadThumbnail(upload: upload, local: local, showsTopOfTall: true)
+                    .frame(width: 30, height: 30)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay { LibraryListFetchRing(uploadID: upload.id, isReceivedDownload: isDownloadingReceived).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous)) }
+                    .accessibilityHidden(true)
+            } else {
+                LibraryListThumbnailFrame(width: 56, height: 36, cornerPill: rowMarks.cornerPill) {
+                    CloudUploadThumbnail(upload: upload, local: local, showsTopOfTall: true)
+                        .overlay { LibraryListFetchRing(uploadID: upload.id) }
+                }
+            }
+        } line1: {
+            HStack(spacing: 5) {
+                Text(isCompactTile ? CloudUploadText.title(upload, local: local) : CloudUploadText.gridTitle(upload, local: local))
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let status = rowMarks.line1Status {
+                    LibraryListLine1Status(status: status)
+                }
+                if let local, local.session != nil {
+                    AgentPromptCardMark(item: local, size: 15).id(local.id).fixedSize()
+                }
+            }
+        } line2: {
+            HStack(spacing: 5) {
+                if !isCompactTile, let icon = ClipboardHistoryModel.shared.appIcon(local?.source?.bundleIdentifier) {
+                    Image(nsImage: icon).resizable().frame(width: 12, height: 12)
+                }
+                Text(uploadLine2Text(density: density, isDownloadingReceived: isDownloadingReceived))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        } trailing: {
+            LibraryListRightRail(
+                marks: rowMarks,
+                density: density,
+                hovering: isHovering,
+                dateText: dateText,
+                isDownloadingReceived: isDownloadingReceived,
+                onCloudAction: {
+                    act { _ in
+                        if upload.isReceived { FileRequestsModel.shared.download([upload]) }
+                        else { CloudLibraryModel.shared.copyLinks([upload]) }
+                    }
+                }
+            )
+        }
+    }
+
+    private func uploadLine2Text(density: LibraryListRowDensity, isDownloadingReceived: Bool) -> String {
+        if let fetch = CloudLibraryModel.shared.previewFetch,
+           let position = fetch.uploadIDs.firstIndex(of: upload.id), position >= fetch.index {
+            if position > fetch.index { return "Waiting for Quick Look…" }
+            if fetch.fraction > 0 { return "Downloading \(Int((fetch.fraction * 100).rounded()))%…" }
+            return "Downloading…"
+        }
+        if isDownloadingReceived { return "Downloading…" }
+
+        var parts: [String] = []
+        if upload.isReceived {
+            if density.showsLine2Specs, let size = upload.size {
+                parts.append(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+            }
+            parts.append(density.showsExtraMeta ? "Private file request" : "Private")
+        } else if upload.isFile {
+            if density.showsLine2Specs, let size = upload.size {
+                parts.append(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+            }
+            if density.showsExtraMeta, let views = upload.views {
+                parts.append(views == 1 ? "1 view" : "\(views.formatted()) views")
+            }
+            if parts.isEmpty { parts.append("File") }
+        } else {
+            if let app = local?.source?.appName, !app.isEmpty {
+                parts.append(app)
+            } else {
+                parts.append(upload.kindTitle)
+            }
+            if density.showsLine2Specs, let size = upload.size {
+                parts.append(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+            }
+            if density.showsExtraMeta, let views = upload.views {
+                parts.append(views == 1 ? "1 view" : "\(views.formatted()) views")
+            }
+            if density.showsExtraMeta, local == nil, !upload.isGallery {
+                parts.append("Cloud only")
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
     /// The card reads as one element, so this says what its pills show.
     private var spokenLabel: String {
         let parts: [String?] = [
-            layout == .grid ? CloudUploadText.gridTitle(upload, local: local) : CloudUploadText.title(upload, local: local), upload.kindTitle,
-            layout == .grid ? CaptureLibraryItem.dateTitle(local?.createdAt ?? upload.createdAt) : CloudUploadText.subtitle(upload, local: local),
+            CloudUploadText.gridTitle(upload, local: local), upload.kindTitle,
+            CaptureLibraryItem.dateTitle(local?.createdAt ?? upload.createdAt),
             upload.isVideo ? upload.duration.map(CloudUploadText.duration) : nil,
             CloudUploadText.comments(upload.commentCount), CloudUploadText.likes(upload.likeCount),
             upload.hasPassword == true ? "password protected" : nil,
@@ -882,16 +1002,6 @@ private struct CloudUploadCard: View {
         cloud.selection = [upload.id]
         action(cloud)
     }
-
-    private var labels: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(CloudUploadText.title(upload, local: local)).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
-            // A space when there's no size keeps the line, so cards stay level.
-            Text(CloudUploadText.subtitle(upload, local: local) ?? " ").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-        }
-    }
-
-
 }
 
 /// Over a thumbnail while Quick Look downloads that upload: a ring with the

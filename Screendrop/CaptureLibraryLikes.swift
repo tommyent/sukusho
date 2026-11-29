@@ -223,6 +223,7 @@ struct LikesLibraryPage: View {
                 items: visible, revision: revision(visible, uploads: uploads), layout: .list, cardWidth: 220,
                 selection: Binding { likes.selection } set: { likes.selection = $0 },
                 isBusy: false, accessibilityLabel: "Likes",
+                listRowHeight: { _ in LibraryListMetrics.likeRowHeight },
                 cell: { [fresh = likes.freshIDs] like, selected, _ in
                     AnyView(LikeRow(like: like, upload: uploads[like.uploadId], local: local[like.uploadId],
                                     selected: selected, fresh: fresh.contains(like.id)))
@@ -246,48 +247,65 @@ struct LikesLibraryPage: View {
     }
 }
 
-/// A like as an inbox row: the upload's thumbnail, "Someone liked" and the
-/// upload's name, and when.
+/// A like as a Glass Sheet inbox row: unread dot, upload thumbnail, "Someone liked <name>",
+/// kind sub-line, and relative time (sd-an2y).
 private struct LikeRow: View {
     let like: CloudLike
     let upload: CloudUpload?
     let local: CaptureLibraryItem?
     let selected: Bool
     let fresh: Bool
+    @Environment(\.libraryListRowContext) private var listContext
     @State private var isHovering = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            Circle()
-                .fill(.blue)
-                .frame(width: 7, height: 7)
-                .opacity(fresh ? 1 : 0)
-                .accessibilityHidden(true)
-            CloudFeedThumbnail(isVideo: like.isVideo, upload: upload, local: local)
-                .frame(width: 88, height: 58)
-                .clipShape(.rect(cornerRadius: DS.Radius.m))
-            VStack(alignment: .leading, spacing: 3) {
+        let density = listContext.density
+        let timeText = density.usesCompactDate
+            ? LibraryListMetrics.compactRelative(like.createdAt)
+            : like.createdAt.formatted(.relative(presentation: .named))
+
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(.blue)
+                    .frame(width: 6, height: 6)
+                    .opacity(fresh ? 1 : 0)
+                    .accessibilityHidden(true)
+                LibraryListThumbnailFrame(width: 42, height: 27, showsVideoGlyph: like.isVideo) {
+                    CloudFeedThumbnail(isVideo: like.isVideo, upload: upload, local: local)
+                }
+            }
+            .fixedSize()
+
+            VStack(alignment: .leading, spacing: 2.5) {
                 Text("Someone liked \(Text(like.uploadName).fontWeight(.semibold))")
                     .font(.system(size: 13))
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                Text(like.createdAt, format: .relative(presentation: .named))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                if density.showsLine2Specs {
+                    Text(like.isVideo ? "Recording · Share page" : "Screenshot · Share page")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
-            Spacer(minLength: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text(timeText)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
         }
-        .padding(6)
-        .background(
-            Color.primary.opacity(selected ? 0.075 : isHovering ? 0.035 : 0.012),
-            in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
-        )
-        .background(WorkspaceChrome.background, in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
-        .overlay {
-            LibraryCardBorder(selected: selected)
+        .padding(.horizontal, 12)
+        .modifier(LibraryListRowChrome(selected: selected, hovering: isHovering, dividerLeadingInset: 72))
+        .onHover { hovering in
+            isHovering = hovering
+            if let state = listContext.sheetState {
+                if hovering { state.hoveredID = listContext.entryID }
+                else if state.hoveredID == listContext.entryID { state.hoveredID = nil }
+            }
         }
-        .onHover { isHovering = $0 }
         // Cells are reused for other likes.
         .onChange(of: like.id) { _, _ in isHovering = false }
         .accessibilityElement(children: .ignore)
