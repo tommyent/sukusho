@@ -404,7 +404,10 @@ final class ShakeToUpload {
 
     private func runPipeline(_ files: [URL], pipeline: DropPipeline, optionHeld: Bool) {
         guard let panel else { return }
-        let run = DropZoneCoordinator.shared.startRun(files: files, pipeline: pipeline, optionOverridesShare: optionHeld)
+        guard let run = DropZoneCoordinator.shared.startRun(files: files, pipeline: pipeline, optionOverridesShare: optionHeld) else {
+            dismiss()
+            return
+        }
         showPipelineRun(run, in: panel, menuBarAnchor: nil)
     }
 

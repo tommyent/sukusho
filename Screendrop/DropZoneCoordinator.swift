@@ -88,9 +88,25 @@ final class DropZoneCoordinator {
         )
     }
 
+    /// True while a run is actively executing or waiting on Share Options confirmation.
+    var isBusy: Bool {
+        guard let run = activeRun else { return false }
+        if run.phase.isActive { return true }
+        if case .needsShareOptions = run.phase { return true }
+        return false
+    }
+
     @discardableResult
-    func startRun(files: [URL], pipeline: DropPipeline, optionOverridesShare: Bool = false) -> DropPipelineRun {
-        activeRun?.stop()
+    func startRun(files: [URL], pipeline: DropPipeline, optionOverridesShare: Bool = false) -> DropPipelineRun? {
+        if let existing = activeRun, isBusy {
+            CaptureTextFeedbackPresenter.shared.showDone(
+                "A Chain Is Still Running",
+                detail: "Wait for “\(existing.pipeline.name)” to finish, or stop it from the menu bar.",
+                symbol: "hourglass",
+                displayID: ActiveDisplayResolver.activeDisplayID(preferPointer: true)
+            )
+            return nil
+        }
         activeRun?.discard()
         let run = DropPipelineRun(
             files: files,
