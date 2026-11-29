@@ -45,7 +45,7 @@ final class ShelfStage {
 @MainActor
 @Observable
 final class ShelfOptimization {
-    enum Format: CaseIterable, Sendable {
+    enum Format: String, CaseIterable, Codable, Sendable {
         case same, webP, jpeg
     }
 
