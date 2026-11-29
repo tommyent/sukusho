@@ -44,9 +44,17 @@ nonisolated enum CloneProbe {
         return buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: Int64.self) }
     }
 
-    /// `copy` is a clone of `source`: the same first block, and nothing of its own.
+    static func inode(of url: URL) -> (device: dev_t, inode: ino_t)? {
+        var info = stat()
+        return stat(url.path, &info) == 0 ? (info.st_dev, info.st_ino) : nil
+    }
+
+    /// `copy` is a clone of `source`: a file of its own (not a hard link, whose writes reach both names) on the
+    /// same first block, with nothing of its own. A negative offset is a hole, not a block, so it never counts.
     static func isClone(_ copy: URL, of source: URL) -> Bool {
-        guard let block = firstBlock(of: source) else { return false }
+        guard let block = firstBlock(of: source), block >= 0,
+              let sourceID = inode(of: source), let copyID = inode(of: copy),
+              sourceID.device == copyID.device, sourceID.inode != copyID.inode else { return false }
         return firstBlock(of: copy) == block && privateBytes(of: copy) == 0
     }
 }
@@ -123,5 +131,24 @@ nonisolated enum CloneProbe {
         try handle.synchronize()
         try handle.close()
         #expect(!CloneProbe.isClone(written, of: capture))
+
+        // Nor does a hard link, though the real clones above leave the capture's blocks with no private bytes
+        // at any name: it is the capture's own file, so a write through either name would change both.
+        let linked = folder.appending(path: "linked.png")
+        try FileManager.default.linkItem(at: capture, to: linked)
+        #expect(CloneProbe.privateBytes(of: linked) == 0)
+        #expect(CloneProbe.firstBlock(of: linked) == CloneProbe.firstBlock(of: capture))
+        #expect(!CloneProbe.isClone(linked, of: capture))
+
+        // Nor two files that are all hole: their offsets match (-1) because neither has a block.
+        let sparse = [folder.appending(path: "sparse-a.png"), folder.appending(path: "sparse-b.png")]
+        for url in sparse {
+            #expect(FileManager.default.createFile(atPath: url.path, contents: nil))
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: 1 << 20)
+            try handle.close()
+        }
+        #expect(CloneProbe.firstBlock(of: sparse[1]) == CloneProbe.firstBlock(of: sparse[0]))
+        #expect(!CloneProbe.isClone(sparse[1], of: sparse[0]))
     }
 }
