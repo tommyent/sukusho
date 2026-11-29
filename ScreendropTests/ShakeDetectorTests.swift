@@ -137,4 +137,29 @@ struct ShakeDetectorTests {
         #expect(!ShakeShelfFiles.isSaveToFolderShortcut(eventType: .keyDown, characters: " ", modifiers: [.control, .option]))
         #expect(!ShakeShelfFiles.isSaveToFolderShortcut(eventType: .keyUp, characters: "s", modifiers: [.command, .shift]))
     }
+
+    @Test func shelfPillFrameInsetsMarginAndKeepsDragOwnershipAcrossGaps() {
+        let bounds = CGRect(x: 0, y: 0, width: 420, height: 138)
+        #expect(ShakeShelfDrop.pillFrame(in: bounds, margin: 12) == CGRect(x: 12, y: 12, width: 396, height: 114))
+        // Degenerate bounds smaller than twice the margin fall back unchanged.
+        let tiny = CGRect(x: 0, y: 0, width: 10, height: 10)
+        #expect(ShakeShelfDrop.pillFrame(in: tiny, margin: 12) == tiny)
+
+        // Over a tile: copy when the source allows it, so macOS shows the `+` badge.
+        #expect(ShakeShelfDrop.dragOperation(overTile: true, sourceMask: .every) == .copy)
+        #expect(ShakeShelfDrop.dragOperation(overTile: true, sourceMask: [.copy, .move]) == .copy)
+        #expect(ShakeShelfDrop.dragOperation(overTile: true, sourceMask: [.generic]) == .generic)
+        #expect(ShakeShelfDrop.dragOperation(overTile: true, sourceMask: [.move]) == .move)
+
+        // Over the pill's inset, tile gaps or caption: non-empty `.generic` keeps the shelf as the sole
+        // destination without showing the `+` badge, so Finder behind the shelf never lights up.
+        #expect(ShakeShelfDrop.dragOperation(overTile: false, sourceMask: .every) == .generic)
+        #expect(ShakeShelfDrop.dragOperation(overTile: false, sourceMask: [.copy, .generic]) == .generic)
+        #expect(ShakeShelfDrop.dragOperation(overTile: false, sourceMask: [.copy]) == .copy)
+        #expect(ShakeShelfDrop.dragOperation(overTile: false, sourceMask: [.move]) == .move)
+
+        // An empty source mask accepts nothing.
+        #expect(ShakeShelfDrop.dragOperation(overTile: true, sourceMask: []) == [])
+        #expect(ShakeShelfDrop.dragOperation(overTile: false, sourceMask: []) == [])
+    }
 }

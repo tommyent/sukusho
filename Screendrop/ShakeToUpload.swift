@@ -222,6 +222,7 @@ final class ShakeToUpload {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
+        panel.ignoresMouseEvents = false
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.level = level
@@ -558,12 +559,20 @@ final class ShakeToUpload {
             return
         }
         let container = NSView(frame: CGRect(origin: .zero, size: panel.frame.size))
-        let drops = ShelfDropView(frame: container.bounds)
-        for view in [host, drops] {
-            view.frame = container.bounds
-            view.autoresizingMask = [.width, .height]
-            container.addSubview(view)
-        }
+        let pillFrame = ShakeShelfDrop.pillFrame(in: container.bounds, margin: ShakeShelfView.margin)
+        // Liquid Glass leaves 0-alpha backing pixels across the inset, tile gaps and caption, which WindowServer
+        // would pass straight through to Finder behind the panel. A 5% tint behind `host`, clipped strictly to
+        // the pill, makes the whole visible shelf solid to drag hit-testing from frame 0 while leaving the 12 pt
+        // outer shadow margin pass-through and keeping foreground tiles/text unwashed.
+        let backing = ShelfPillHitBacking(frame: pillFrame, cornerRadius: DS.Radius.panel)
+        let drops = ShelfDropView(frame: pillFrame, cornerRadius: DS.Radius.panel)
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        backing.autoresizingMask = [.width, .height]
+        drops.autoresizingMask = [.width, .height]
+        container.addSubview(backing)
+        container.addSubview(host)
+        container.addSubview(drops)
         drops.registerForDraggedTypes([.fileURL])
         let types = drops.registeredDraggedTypes.map(\.rawValue).joined(separator: ", ")
         shelfNote("drop view registered for \(types), frame \(NSStringFromRect(drops.frame))")
@@ -645,11 +654,10 @@ private struct ShakeShelfView: View {
         }
         .padding(Self.inset)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
-        .scaleEffect(appeared || reduceMotion ? 1 : 0.85)
-        .opacity(appeared ? 1 : 0)
+        .scaleEffect(appeared || reduceMotion ? 1 : 0.94)
         .padding(Self.margin)
         .onAppear {
-            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.35)) { appeared = true }
+            withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.25)) { appeared = true }
         }
     }
 
@@ -707,14 +715,53 @@ private struct ShelfTileMarker: NSViewRepresentable {
     }
 }
 
-/// The shelf's drop target: one AppKit view over all the tiles, registered for file drags before the panel is
-/// on screen. SwiftUI's `dropDestination(for: URL.self)` was on each tile until the owner's first try by hand,
-/// on macOS 26.5.1, where its action was never called; a dragging destination made by each tile as SwiftUI
-/// laid it out worked on macOS 27 and still got no drag on 26. Registered before the panel shows, this one
-/// takes drops on 26.5.1 wherever the shelf opens (seen on the test Mac). It finds the tile under the drag
-/// from the tiles' markers, and reads the files from the drop's own pasteboard inside the drop.
+/// Imperceptible rounded-rect hit-test backing under the Liquid Glass pill so WindowServer never treats the
+/// pill's inset, tile gaps or caption as 0-alpha pass-through pixels during a Finder drag.
+private final class ShelfPillHitBacking: NSView {
+    private let cornerRadius: CGFloat
+
+    init(frame: CGRect, cornerRadius: CGFloat) {
+        self.cornerRadius = cornerRadius
+        super.init(frame: frame)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius)
+        NSColor.windowBackgroundColor.withAlphaComponent(0.05).setFill()
+        path.fill()
+    }
+}
+
+/// The shelf's drop target: one AppKit view covering the visible glass pill, registered for file drags before
+/// the panel is on screen. SwiftUI's `dropDestination(for: URL.self)` was on each tile until the owner's first
+/// try by hand, on macOS 26.5.1, where its action was never called; a dragging destination made by each tile as
+/// SwiftUI laid it out worked on macOS 27 and still got no drag on 26. Registered before the panel shows, this
+/// one takes drops on 26.5.1 wherever the shelf opens (seen on the test Mac). It finds the tile under the drag
+/// from the tiles' markers, keeps drag ownership across the whole pill (including inset, tile gaps and caption)
+/// so drags never fall through to windows behind it, and reads the files from the drop's own pasteboard inside
+/// the drop.
 private final class ShelfDropView: NSView {
+    private let cornerRadius: CGFloat
     private var lastTile: ShakeToUpload.Tile?
+
+    init(frame: CGRect, cornerRadius: CGFloat) {
+        self.cornerRadius = cornerRadius
+        super.init(frame: frame)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        let path = NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius)
+        return path.contains(local) ? self : nil
+    }
 
     private func tile(for sender: NSDraggingInfo) -> ShakeToUpload.Tile? {
         guard let root = superview else { return nil }
@@ -722,7 +769,8 @@ private final class ShelfDropView: NSView {
         return ShelfTileMarker.MarkerView.all(under: root).first { $0.convert($0.bounds, to: self).contains(point) }?.tile
     }
 
-    /// The files stay where they are, so a copy where the source allows one; nothing between the tiles.
+    /// Over a tile, report `.copy` (when allowed); elsewhere inside the pill, keep `.generic` so Finder behind
+    /// the shelf never lights up while the pointer crosses the inset, tile gaps or caption.
     private func follow(_ sender: NSDraggingInfo, _ what: String) -> NSDragOperation {
         let tile = tile(for: sender)
         if what != "updated" || tile != lastTile {
@@ -731,8 +779,7 @@ private final class ShelfDropView: NSView {
         }
         lastTile = tile
         ShakeToUpload.shared.setTargeted(tile)
-        guard tile != nil else { return [] }
-        return sender.draggingSourceOperationMask.contains(.copy) ? .copy : .generic
+        return ShakeShelfDrop.dragOperation(overTile: tile != nil, sourceMask: sender.draggingSourceOperationMask)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {

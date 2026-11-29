@@ -107,3 +107,30 @@ nonisolated enum ShakeShelfFiles {
         return modifiers.intersection([.command, .shift, .option, .control]) == [.command, .shift]
     }
 }
+
+/// Pure drop-target geometry and drag-operation rules for the shake shelf, kept here so hostless tests cover them.
+nonisolated enum ShakeShelfDrop {
+    /// The visible glass pill inside the panel's outer shadow margin.
+    static func pillFrame(in bounds: CGRect, margin: CGFloat) -> CGRect {
+        let inset = max(0, margin)
+        guard bounds.width > inset * 2, bounds.height > inset * 2 else { return bounds }
+        return bounds.insetBy(dx: inset, dy: inset)
+    }
+
+    /// Drag operation reported while a file drag is inside the shelf's visible pill.
+    /// Over a tile: `.copy` (showing the `+` badge) when the source allows it, else `.generic` or whatever the source allows.
+    /// Over the pill's inset, tile gaps, or caption: still a non-empty operation (`.generic`, no `+` badge) so macOS keeps
+    /// the shelf as the exclusive drag destination and never lets the drag fall through to Finder behind it; releasing
+    /// outside a tile is still rejected in `prepareForDragOperation`.
+    static func dragOperation(overTile: Bool, sourceMask: NSDragOperation) -> NSDragOperation {
+        guard !sourceMask.isEmpty else { return [] }
+        if overTile {
+            if sourceMask.contains(.copy) { return .copy }
+            if sourceMask.contains(.generic) { return .generic }
+            return sourceMask
+        }
+        if sourceMask.contains(.generic) { return .generic }
+        if sourceMask.contains(.copy) { return .copy }
+        return sourceMask
+    }
+}
