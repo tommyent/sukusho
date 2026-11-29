@@ -155,6 +155,17 @@ struct LibraryTextIndexChecks {
         try await search("zanzibar", expect: [firstID])
         try await search("CAFE MENU", expect: [firstID])
         try await search("nowhere in it", expect: [])
+        let library = CaptureLibraryModel.shared
+        for separator in ["&", "-"] {
+            library.searchText = "absentneedle"
+            try await waitUntil("unmatched query hides the fixture", timeout: .seconds(5)) { library.visibleItems.isEmpty }
+            library.searchText = separator
+            try await waitUntil("a lone \(separator) restores the capture", timeout: .seconds(5)) {
+                library.visibleItems.map(\.id) == [firstID] && library.searchHits.isEmpty
+            }
+        }
+        library.searchText = ""
+        print("CHECK: a lone & or - restores the unfiltered Library")
 
         // Never recorded: no Recordings folder, yet a deleted capture still loses its text.
         try check(!FileManager.default.fileExists(atPath: RecordingSessionStore.recordingsDirectory.path), "Recordings folder exists already")

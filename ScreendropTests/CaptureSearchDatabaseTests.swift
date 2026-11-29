@@ -76,7 +76,12 @@ struct CaptureSearchDatabaseTests {
             #expect(query.matches(fields: ["Jerry receipt Tom"]))
             #expect(try database.search(query).map(\.id) == ["note"])
         }
-        #expect(CaptureLibraryQuery("- 🙂 &").isEmpty)
+        for raw in ["&", "-", "- 🙂 &"] {
+            let query = CaptureLibraryQuery(raw)
+            #expect(query.isEmpty)
+            #expect(query.matches(fields: ["unrelated"]))
+            #expect(try database.search(query).map(\.id) == ["note"])
+        }
         let hit = try #require(database.search(.init("Connecticut")).first)
         #expect(hit.compact.runs.first(where: \.marked)?.text == "Connecticut")
         #expect(hit.compact.snippet.hasPrefix("…" + String(CaptureSearchHit.start)) || hit.compact.snippet.first == CaptureSearchHit.start)
