@@ -593,6 +593,13 @@ final class DropPipelineRun: Identifiable {
         let snapshot = rows
 
         let batchResults: [(index: Int, outcomes: [ShelfFileSave.Outcome])] = await Task.detached(priority: .utility) {
+            if let destinationFolder {
+                do {
+                    try FileManager.default.createDirectory(at: destinationFolder, withIntermediateDirectories: true)
+                } catch {
+                    return snapshot.indices.map { ($0, [ShelfFileSave.Outcome.failed(error.localizedDescription)]) }
+                }
+            }
             var collected: [(Int, [ShelfFileSave.Outcome])] = []
             for (idx, row) in snapshot.enumerated() {
                 var outcomes: [ShelfFileSave.Outcome] = []

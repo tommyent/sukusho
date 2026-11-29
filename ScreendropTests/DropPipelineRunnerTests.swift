@@ -302,4 +302,54 @@ struct DropPipelineRunnerTests {
             Issue.record("Expected stopped phase")
         }
     }
+
+    @MainActor
+    @Test func saveToFolderCreatesMissingDestinationDirectory() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineFolder-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let source = try makeTempFile(named: "hero.png", byteCount: 6_000, in: dir)
+        let webPOut = try makeTempFile(named: "hero.webp", byteCount: 2_000, in: dir)
+        let missingFolder = dir.appendingPathComponent("Nested/SukushoExports", isDirectory: true)
+        #expect(!FileManager.default.fileExists(atPath: missingFolder.path))
+
+        let pipeline = DropPipeline(name: "Web Ready", format: .webP, finish: .saveToFolder(path: nil))
+        let executor = DropPipelineExecutor(
+            defaultWebPLossless: { false },
+            webPQuality: { 75 },
+            jpegQuality: { 75 },
+            effort: { .balanced },
+            defaultExportFolder: { missingFolder },
+            resizeImage: { _, _ in nil },
+            optimizeFile: { url, _, _ in
+                .synthetic(url: webPOut, outcome: .converted, originalByteCount: 6_000, resultByteCount: 2_000,
+                           source: FileIdentity(url), output: FileIdentity(webPOut))
+            },
+            optimizeImage: { _, _, _, _ in nil },
+            recognizeText: { _ in nil },
+            saveFile: { result, original, sourceID, outputID, replacing, folder in
+                ShelfFileSave.save(result, of: original, identity: sourceID, outputIdentity: outputID,
+                                   replacing: replacing, in: folder)
+            },
+            copyFiles: { _ in },
+            copyText: { _ in },
+            uploadFiles: { _, _, _ in (0, false) },
+            canShareGallery: { _ in false }
+        )
+
+        let run = DropPipelineRun(files: [source], pipeline: pipeline, executor: executor)
+        run.start()
+        await waitUntilSettled(run)
+
+        #expect(FileManager.default.fileExists(atPath: missingFolder.path))
+        if case .completed(let summary) = run.phase {
+            #expect(!summary.isFailure)
+            #expect(summary.savedURLs.count == 1)
+            #expect(summary.savedURLs[0].deletingLastPathComponent().standardizedFileURL == missingFolder.standardizedFileURL)
+            #expect(FileManager.default.fileExists(atPath: summary.savedURLs[0].path))
+        } else {
+            Issue.record("Expected completed phase, got \(run.phase)")
+        }
+    }
 }
