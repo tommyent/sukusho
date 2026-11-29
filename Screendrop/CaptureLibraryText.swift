@@ -480,6 +480,7 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
     }
 
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)
+    private static let dateConnectors: Set<String> = ["on", "from", "since", "before", "after", "last", "this", "next"]
     private static let relativePeriods = try! NSRegularExpression(pattern: #"(?i)\b(last week|this week|past week|last month)\b"#)
 
     private static let isoDay = try! NSRegularExpression(pattern: #"(?<!\S)\d{4}-\d{2}-\d{2}(?=$|[\s.,;!?])"#)
@@ -582,7 +583,7 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
         let remaining = NSMutableString(string: text)
         for (range, interval) in hits.sorted(by: { $0.0.location > $1.0.location }) {
             dates.append(interval.start..<interval.end)
-            remaining.replaceCharacters(in: range, with: " ")
+            remaining.replaceCharacters(in: includingDateConnector(range, in: text), with: " ")
         }
         for token in (remaining as String).split(whereSeparator: \.isWhitespace) {
             var word = token
@@ -592,6 +593,16 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
             if !word.isEmpty && word.contains(where: { !".,;:!?".contains($0) }) { phrases.append(String(word)) }
         }
         return (phrases, dates)
+    }
+
+    private static func includingDateConnector(_ range: NSRange, in text: String) -> NSRange {
+        guard let span = Range(range, in: text) else { return range }
+        let prefix = text[..<span.lowerBound]
+        guard prefix.last == " " else { return range }
+        let beforeSpace = prefix.dropLast()
+        let start = beforeSpace.lastIndex(of: " ").map { text.index(after: $0) } ?? text.startIndex
+        guard dateConnectors.contains(beforeSpace[start...].lowercased()) else { return range }
+        return NSRange(start..<span.upperBound, in: text)
     }
 
     static func parse(_ raw: String, now: Date = .now, calendar: Calendar = .current)
@@ -623,11 +634,10 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
             guard !value.isEmpty else { continue }
             if let op { operators[String(op.dropLast()), default: []].append(String(value)) }
             else if quoted { terms.append((String(value), true)) }
-            else if let qualifier = plain.last?.lowercased(), ["last", "next", "this", "on", "from"].contains(qualifier),
+            else if let qualifier = plain.last?.lowercased(), dateConnectors.contains(qualifier),
                     let name = weekdayAbbreviations[value.prefix(while: \.isLetter).lowercased()],
                     value.drop(while: \.isLetter).allSatisfy({ ".,;!?".contains($0) }) {
-                // The detector misses “this mon” and excludes “on” from the range of “on thu”.
-                if qualifier == "on" { plain.removeLast() }
+                // The detector misses “this mon” unless the weekday is spelled out.
                 plain.append((name + value.drop(while: \.isLetter))[...])
             } else { plain.append(value) }
         }

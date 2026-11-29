@@ -129,6 +129,33 @@ struct CaptureSourceSearchTests {
         #expect(!mixed.matches(fields: ["Receipt"], createdAt: day(8)))
     }
 
+    @Test func connectorsBelongToTheDateTheyIntroduce() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        func day(_ number: Int) -> Date {
+            calendar.date(from: DateComponents(year: 2027, month: 1, day: number))!
+        }
+        func query(_ raw: String) -> CaptureLibraryQuery { .init(raw, now: day(8), calendar: calendar) }
+
+        let notes = query("notes on thursday")
+        #expect(notes.terms.map(\.words) == [["notes"]])
+        #expect(notes.dates == [day(7)..<day(8)])
+        #expect(notes.matches(fields: ["Notes"], createdAt: day(7)))
+        let from = query("from fri")
+        #expect(from.terms.isEmpty && from.dates == [day(8)..<day(9)])
+
+        for connector in ["ON", "from", "since", "before", "after", "last", "this", "next"] {
+            let qualified = query("notes \(connector) thursday")
+            #expect(qualified.terms.map(\.words) == [["notes"]] && qualified.dates.count == 1)
+        }
+        #expect(query("notes from last week").terms.map(\.words) == [["notes"]])
+        #expect(query("notes on call").terms.map(\.words) == [["notes"], ["on"], ["call"]])
+        #expect(query("notes on 8:13").terms.contains { $0.words == ["on"] })
+        let quoted = query(#""on thursday""#)
+        #expect(quoted.dates.isEmpty)
+        #expect(quoted.terms == [.init(words: ["on", "thursday"], quoted: true)])
+    }
+
     // MARK: Filtering
 
     @Test func onlyWordSearchesNeedTheDisplayFields() {
