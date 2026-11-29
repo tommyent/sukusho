@@ -1345,6 +1345,9 @@ struct ClipboardListTests {
         let commands = [
             "swift test",
             "ls -la",
+            "make test",
+            "bd ready",
+            "claude",
             "git -C ~/repo branch -d feat/x",
             "! git status",
             "xcodebuild test -scheme App",
@@ -1377,6 +1380,15 @@ struct ClipboardListTests {
         }
         #expect(!ClipboardList.looksLikeCode(entry(.text, "swift test", source: "com.google.Chrome")))
         #expect(!ClipboardList.looksLikeCode(entry(.text, "https://example.com", source: "com.superlogical.rex")))
+        #expect(!ClipboardList.looksLikeCode(entry(.text, "// TODO: buy milk", source: "com.apple.TextEdit")))
+
+        // Line checks inspect only the opening lines so long terminal logs stay fast, while JSON still checks the whole text.
+        let longCommandLog = Array(repeating: "swift test --filter Suite", count: 5_000).joined(separator: "\n")
+        #expect(ClipboardList.looksLikeCode(entry(.text, longCommandLog, source: "com.superlogical.rex")))
+        let longProseLog = "Build finished with one warning.\n" + longCommandLog
+        #expect(!ClipboardList.looksLikeCode(entry(.text, longProseLog, source: "com.superlogical.rex")))
+        let longJSON = "[\n" + Array(repeating: "  1", count: 80).joined(separator: ",\n") + "\n]"
+        #expect(ClipboardList.looksLikeCode(entry(.text, longJSON, source: "com.apple.TextEdit")))
     }
 }
 

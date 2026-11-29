@@ -170,186 +170,51 @@ nonisolated enum ClipboardList {
         return entry.sourceBundleID.map(codeApps.contains) == true && isCommandLike(text)
     }
 
-    private static let standaloneCommands: Set<String> = [
-        "ls", "pwd", "whoami", "clear", "sw_vers", "uname", "env", "pbpaste",
+    private static let lineCheckLimit = 50
+
+    private static let proseWords: Set<String> = [
+        "the", "a", "an", "to", "of", "with", "is", "are", "was", "were", "be", "been", "that", "this", "it",
+        "and", "or", "but", "you", "we", "they", "my", "your", "our", "can", "could", "would", "should", "will",
+        "have", "has", "had", "not", "just", "from", "into", "about", "sure", "please",
     ]
 
-    /// Commands that rarely start an English sentence.
-    private static let shellCommands: Set<String> = [
-        "git", "gh", "swift", "swiftc", "xcodebuild", "xcrun", "xcode-select", "brew",
-        "npm", "npx", "pnpm", "yarn", "bun", "node", "deno", "python", "python3", "pip", "pip3", "uv",
-        "cargo", "rustc", "docker", "podman", "kubectl", "wrangler", "tailscale", "sqlite3",
-        "ffmpeg", "ffprobe", "cmake", "bazel", "blaze", "ssh", "scp", "rsync", "curl", "wget",
-        "tar", "gzip", "unzip", "ls", "cd", "mkdir", "rmdir", "rm", "cp", "mv", "ln", "chmod", "chown",
-        "sudo", "grep", "rg", "fd", "awk", "sed", "jq", "xargs", "wc", "tr", "uniq", "ps", "lsof",
-        "pgrep", "pkill", "df", "du", "env", "export", "unset", "defaults", "plutil", "sips",
-        "osascript", "launchctl", "pmset", "codesign", "spctl", "ditto", "hdiutil", "diskutil",
-        "sw_vers", "uname", "whoami", "pbcopy", "pbpaste", "screencapture", "shasum", "openssl",
-        "base64", "tmux", "vim", "nvim", "nano", "zsh", "bash", "sh", "echo", "printf",
-    ]
+    /// Up to `lineCheckLimit` trimmed non-empty lines from the start of `text`, without scanning the rest.
+    private static func sampleLines(_ text: String) -> [String] {
+        var lines: [String] = []
+        lines.reserveCapacity(lineCheckLimit)
+        var start = text.startIndex
+        while start < text.endIndex, lines.count < lineCheckLimit {
+            let end = text[start...].firstIndex(where: \.isNewline) ?? text.endIndex
+            let line = text[start..<end].trimmingCharacters(in: .whitespaces)
+            if !line.isEmpty { lines.append(line) }
+            start = end < text.endIndex ? text.index(after: end) : text.endIndex
+        }
+        return lines
+    }
 
-    private static let shellBlockKeywords: Set<String> = ["then", "else", "fi", "do", "done", "esac"]
+    /// A sentence: it starts with a capitalized word, has an apostrophe inside a word, ends a word with
+    /// . ? ! , :, or uses English's small words outside quotes. Commands and their quoted messages don't.
+    static func readsAsProse(_ line: String) -> Bool {
+        let bare = line.replacingOccurrences(of: #"(^|[\s=])("[^"]*"|'[^']*')"#, with: "$1", options: .regularExpression)
+        let words = bare.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let first = words.first else { return false }
+        if first.range(of: #"^[A-Z][a-z]"#, options: .regularExpression) != nil { return true }
+        // An apostrophe inside a word would open a quote in a shell: "don't", "it's".
+        if bare.range(of: #"[A-Za-z]'[A-Za-z]"#, options: .regularExpression) != nil { return true }
+        if words.contains(where: { $0.range(of: #"^[A-Za-z]{2,}[.?!,:]$"#, options: .regularExpression) != nil }) { return true }
+        return words.contains { proseWords.contains($0.lowercased()) }
+    }
 
-    private static let proseStopWords: Set<String> = [
-        "the", "a", "an", "to", "of", "for", "with", "is", "are", "was", "were", "be", "been",
-        "that", "this", "it", "and", "or", "but", "if", "you", "we", "they", "my", "your", "our",
-        "can", "could", "would", "should", "will", "have", "has", "had", "not", "just", "from",
-        "into", "about", "sure", "please",
-    ]
-
-    /// Shell commands or scripts: joins trailing `\` continuations, ignores `#` comments when other lines exist,
-    /// and requires at least half the logical lines to read as a command or code.
+    /// From a terminal or code editor, text is code unless one of its first lines reads as a sentence.
     static func isCommandLike(_ text: String) -> Bool {
-        let lines = logicalCommandLines(text).filter { !$0.hasPrefix("#") }
-        guard !lines.isEmpty else { return false }
-        let matched = lines.filter { line in
-            isCodeLine(line) || isCommandLine(line) || (lines.count > 1 && shellBlockKeywords.contains(line))
-        }.count
-        return matched * 2 >= lines.count
-    }
-
-    private static func logicalCommandLines(_ text: String) -> [String] {
-        var result: [String] = []
-        var continued = false
-        for raw in text.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty else {
-                continued = false
-                continue
-            }
-            let hasContinuation = line.hasSuffix("\\") && !line.hasSuffix("\\\\")
-            let body = hasContinuation ? line.dropLast().trimmingCharacters(in: .whitespaces) : line
-            if continued, !result.isEmpty {
-                result[result.count - 1] += body.isEmpty ? "" : " " + body
-            } else if !body.isEmpty {
-                result.append(body)
-            }
-            continued = hasContinuation
-        }
-        return result
-    }
-
-    private static func tokenizeShell(_ line: String) -> [(text: String, quoted: Bool)] {
-        var tokens: [(String, Bool)] = []
-        var i = line.startIndex
-        while i < line.endIndex {
-            while i < line.endIndex && line[i].isWhitespace { i = line.index(after: i) }
-            guard i < line.endIndex else { break }
-            let startChar = line[i]
-            if startChar == "\"" || startChar == "'" {
-                let end = findClosingQuote(startChar, in: line, after: i)
-                if let end {
-                    tokens.append((String(line[i...end]), true))
-                    i = line.index(after: end)
-                    continue
-                }
-            }
-            var j = i
-            var quote: Character?
-            while j < line.endIndex {
-                let ch = line[j]
-                if let active = quote {
-                    if active == "\"" && ch == "\\" && line.index(after: j) < line.endIndex {
-                        j = line.index(after: j)
-                    } else if ch == active {
-                        quote = nil
-                    }
-                } else if ch.isWhitespace {
-                    break
-                } else if ch == "\"" || (ch == "'" && j > i && line[line.index(before: j)] == "=") {
-                    if findClosingQuote(ch, in: line, after: j) != nil { quote = ch }
-                }
-                j = line.index(after: j)
-            }
-            tokens.append((String(line[i..<j]), false))
-            i = j
-        }
-        return tokens
-    }
-
-    private static func findClosingQuote(_ quote: Character, in text: String, after start: String.Index) -> String.Index? {
-        var i = text.index(after: start)
-        while i < text.endIndex {
-            if quote == "\"" && text[i] == "\\" && text.index(after: i) < text.endIndex {
-                i = text.index(after: i)
-            } else if text[i] == quote {
-                return i
-            }
-            i = text.index(after: i)
-        }
-        return nil
-    }
-
-    private static func isPathToken(_ token: String) -> Bool {
-        guard !token.contains("://"), token.contains(where: \.isLetter) else { return false }
-        if token.hasPrefix("./") || token.hasPrefix("../") || token.hasPrefix("/") || token.hasPrefix("~/") {
-            let trimmed = token.trimmingCharacters(in: CharacterSet(charactersIn: "./~"))
-            return !trimmed.isEmpty && !",;?!.".contains(token.last ?? " ")
-        }
-        guard token.range(of: #"^[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+$"#, options: .regularExpression) != nil else { return false }
-        let parts = token.split(separator: "/")
-        return parts.count >= 3 || token.contains { "._-".contains($0) }
-    }
-
-    private static func isCommandLine(_ rawLine: String) -> Bool {
-        var line = rawLine.trimmingCharacters(in: .whitespaces)
-        for prefix in ["$ ", "% ", "! "] where line.hasPrefix(prefix) {
-            line = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-            break
-        }
-        var tokens = tokenizeShell(line)
-        guard !tokens.isEmpty else { return false }
-        var hadEnvPrefix = false
-        while tokens.count > 1, !tokens[0].quoted,
-              tokens[0].text.range(of: #"^[A-Za-z_][A-Za-z0-9_]*="#, options: .regularExpression) != nil {
-            tokens.removeFirst()
-            hadEnvPrefix = true
-        }
-        let head = tokens[0]
-        guard !head.quoted else { return false }
-        let isPathHead = isPathToken(head.text)
-        let isWordHead = head.text.range(of: #"^[a-z][a-z0-9_+.-]*[a-z0-9_+]$"#, options: .regularExpression) != nil
-        guard isPathHead || isWordHead else { return false }
-        let args = Array(tokens.dropFirst())
-        if args.isEmpty { return isPathHead || standaloneCommands.contains(head.text) }
-
-        let unquotedArgs = args.filter { !$0.quoted }.map(\.text)
-        let shellOperators: Set<String> = ["|", "&&", "||", ">", ">>", "<", "2>&1", "|&"]
-        let hasLoopClause = zip(args, args.dropFirst()).contains { a, b in
-            !a.quoted && !b.quoted && a.text.hasSuffix(";") && (b.text == "do" || b.text == "then")
-        }
-        let hasShellOperator = hasLoopClause
-            || unquotedArgs.contains { shellOperators.contains($0) || $0.hasPrefix("2>") || $0.contains("$(") }
-        let hasFlag = unquotedArgs.contains {
-            $0.range(of: #"^--?[A-Za-z0-9][A-Za-z0-9_.-]*$"#, options: .regularExpression) != nil
-                || $0.range(of: #"^\+[rwxXst]+$"#, options: .regularExpression) != nil
-        }
-        let hasPathOrVarArg = unquotedArgs.contains { arg in
-            arg == "." || arg == ".." || isPathToken(arg) || arg.hasPrefix("$") || arg.contains("*") || arg.contains("=")
-                || arg.range(of: #"^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[a-z0-9]{1,10}$"#, options: .regularExpression) != nil
-        }
-        let endsWithSentencePunctuation: Bool = {
-            guard let last = args.last, !last.quoted else { return false }
-            return last.text.range(of: #"^[A-Za-z]{2,}[.?!]$"#, options: .regularExpression) != nil
-        }()
-        let stopWordCount = unquotedArgs.filter {
-            proseStopWords.contains($0.trimmingCharacters(in: CharacterSet(charactersIn: ",")).lowercased())
-        }.count
-        let firstArgIsStopWord = !args[0].quoted
-            && proseStopWords.contains(args[0].text.trimmingCharacters(in: CharacterSet(charactersIn: ",")).lowercased())
-
-        if hasShellOperator || hasFlag { return !endsWithSentencePunctuation || hasShellOperator }
-        if endsWithSentencePunctuation { return false }
-        if isPathHead || hadEnvPrefix { return stopWordCount < 2 }
-        if shellCommands.contains(head.text) { return !firstArgIsStopWord && stopWordCount < 2 }
-        if hasPathOrVarArg { return stopWordCount == 0 }
-        return false
+        let lines = sampleLines(text).filter { !$0.hasPrefix("#") && !$0.hasPrefix("//") }
+        return !lines.isEmpty && !lines.contains(where: readsAsProse)
     }
 
     /// At least half the lines carry code's own syntax. A keyword or a closing semicolon alone isn't enough: "let me know
     /// tomorrow", "return home before dinner" and "Please send the revised draft;" are prose (Astra R2).
     static func isCodeLike(_ text: String) -> Bool {
-        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let lines = sampleLines(text)
         guard let first = lines.first else { return false }
         if first.hasPrefix("#!/") || first.hasPrefix("#! /") { return true }
         if first.hasPrefix("{") || first.hasPrefix("["),
@@ -365,10 +230,6 @@ nonisolated enum ClipboardList {
     /// sentence (a capital, then lowercase) needs one of the operators.
     static func isCodeLine(_ line: String) -> Bool {
         if ["{", "}", "};", "})", "]"].contains(line) { return true }
-        if line.hasPrefix("//") { return true }
-        if line.range(of: #"^(import\s+[A-Za-z_][A-Za-z0-9_.]*|#include\s+[<"].+[>"]);?$"#, options: .regularExpression) != nil {
-            return true
-        }
         let operators = ["->", "=>", "==", "!=", "&&", "||", "::", "+=", "-="]
         if operators.contains(where: line.contains) { return true }
         let first = line.prefix(2)
