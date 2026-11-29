@@ -316,9 +316,9 @@ struct ClipboardListRow: View {
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
         .onChange(of: entry.id) { _, _ in isHovering = false }
-        .help(model.appName(entry.sourceBundleID).map { "From \($0)" } ?? "")
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(spokenLabel(upload: upload, dateText: dateText))
+        .help(model.appName(entry.sourceBundleID).map { "From \($0)" } ?? "")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { select() }
         .accessibilityAction(named: "Copy") { select(); CaptureLibraryModel.shared.copySelection([.clip(entry)]) }
