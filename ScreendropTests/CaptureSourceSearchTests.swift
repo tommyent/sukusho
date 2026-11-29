@@ -106,6 +106,29 @@ struct CaptureSourceSearchTests {
         #expect(ranges("invoice 2024-11-15") == [day(2024, 11, 15)..<day(2024, 11, 16)])
     }
 
+    @Test func shortWeekdaysNeedAQualifierToFilterByDate() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        func day(_ number: Int) -> Date {
+            calendar.date(from: DateComponents(year: 2027, month: 1, day: number))!
+        }
+        func query(_ raw: String) -> CaptureLibraryQuery { .init(raw, now: day(8), calendar: calendar) } // Friday
+        for word in ["sun", "mon", "tue", "wed", "thu", "fri", "sat", "thurs"] {
+            let bare = query(word)
+            #expect(bare.dates.isEmpty)
+            #expect(bare.terms.map(\.words) == [[word]])
+        }
+        #expect(query("fri").matches(fields: ["Fridge"], createdAt: day(5)))
+        for (input, date) in [("last fri", 1), ("on thu", 7), ("this mon", 4), ("Friday", 8)] {
+            let filtered = query(input)
+            #expect(filtered.dates == [day(date)..<day(date + 1)])
+            #expect(filtered.terms.isEmpty)
+        }
+        let mixed = query("receipt on Thu.")
+        #expect(mixed.matches(fields: ["Receipt"], createdAt: day(7)))
+        #expect(!mixed.matches(fields: ["Receipt"], createdAt: day(8)))
+    }
+
     // MARK: Filtering
 
     @Test func onlyWordSearchesNeedTheDisplayFields() {

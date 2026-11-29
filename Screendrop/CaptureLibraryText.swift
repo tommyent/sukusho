@@ -484,7 +484,24 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
 
     private static let isoDay = try! NSRegularExpression(pattern: #"(?<!\S)\d{4}-\d{2}-\d{2}(?=$|[\s.,;!?])"#)
 
+    private static let weekdayAbbreviations: [String: String] = {
+        let calendar = Calendar.current
+        var names: [String: String] = [:]
+        for (short, full) in zip(calendar.shortWeekdaySymbols, calendar.weekdaySymbols) {
+            let shortName = short.lowercased().trimmingCharacters(in: .punctuationCharacters)
+            if shortName != full.lowercased() { names[shortName] = full }
+            switch full.lowercased() {
+            case "tuesday": names["tues"] = full
+            case "wednesday": names["weds"] = full
+            case "thursday": names["thur"] = full; names["thurs"] = full
+            default: break
+            }
+        }
+        return names
+    }()
+
     private static func detectedInterval(for words: String, date: Date, duration: TimeInterval, now: Date, calendar: Calendar) -> DateInterval? {
+        if weekdayAbbreviations[words.trimmingCharacters(in: .punctuationCharacters)] != nil { return nil }
         // A bare clock time searches every capture's displayed time, across days.
         if words.range(of: #"^\d{1,2}:\d{2}$"#, options: .regularExpression) != nil { return nil }
         let hasTime = words.range(of: #"\d:\d|[ap]\.?m\.?\b|\bat \d"#, options: .regularExpression) != nil
@@ -606,7 +623,13 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
             guard !value.isEmpty else { continue }
             if let op { operators[String(op.dropLast()), default: []].append(String(value)) }
             else if quoted { terms.append((String(value), true)) }
-            else { plain.append(value) }
+            else if let qualifier = plain.last?.lowercased(), ["last", "next", "this", "on", "from"].contains(qualifier),
+                    let name = weekdayAbbreviations[value.prefix(while: \.isLetter).lowercased()],
+                    value.drop(while: \.isLetter).allSatisfy({ ".,;!?".contains($0) }) {
+                // The detector misses “this mon” and excludes “on” from the range of “on thu”.
+                if qualifier == "on" { plain.removeLast() }
+                plain.append((name + value.drop(while: \.isLetter))[...])
+            } else { plain.append(value) }
         }
         flush()
         return (terms, operators, dates)
