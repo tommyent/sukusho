@@ -122,7 +122,7 @@ final class DropZoneCoordinator {
                 try? await Task.sleep(for: .milliseconds(80))
             }
             guard let self, let run, self.activeRun === run else { return }
-            if case .completed(let summary) = run.phase, !summary.recoveryURLs.isEmpty {
+            if let summary = run.summary, !summary.recoveryURLs.isEmpty {
                 Self.presentRecoveryAlert(summary: summary)
             }
         }

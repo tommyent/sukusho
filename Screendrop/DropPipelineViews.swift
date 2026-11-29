@@ -360,7 +360,7 @@ struct DropPipelineRunCard: View {
                     .truncationMode(.tail)
             }
             Spacer(minLength: 4)
-            if run.phase.isActive {
+            if run.phase == .running {
                 Button("Stop") { run.stop() }
                     .controlSize(.small)
                     .help("Keep what's finished; stop remaining files")

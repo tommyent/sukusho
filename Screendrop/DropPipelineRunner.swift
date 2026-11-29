@@ -212,6 +212,7 @@ final class DropPipelineRun: Identifiable {
     @ObservationIgnored private let executor: DropPipelineExecutor
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var retainedForUpload = false
+    @ObservationIgnored private var savedOutcomes: [ShelfFileSave.Outcome] = []
 
     init(
         files: [URL],
@@ -291,8 +292,16 @@ final class DropPipelineRun: Identifiable {
         }
     }
 
-    /// Stops any in-flight work; already finished files keep their results.
+    /// Stops any in-flight work; already finished files keep their saved results.
+    /// Ignored once the run has entered `.finishing` or already settled so a late tap never
+    /// clobbers a running finish or drops Trash-failure recovery URLs.
     func stop() {
+        switch phase {
+        case .running, .needsShareOptions:
+            break
+        case .finishing, .completed, .stopped:
+            return
+        }
         task?.cancel()
         task = nil
         currentIndex = nil
@@ -302,25 +311,48 @@ final class DropPipelineRun: Identifiable {
                 rows[index].status = .stopped
             }
         }
+        let texts = rows.compactMap { row -> String? in
+            guard row.status.isSettled, row.status != .stopped, let t = row.extractedText, !t.isEmpty else { return nil }
+            return t
+        }
+        if !texts.isEmpty && pipeline.finish != .copyFiles {
+            executor.copyText(texts.joined(separator: "\n\n"))
+        }
+        phase = .stopped(makeStoppedSummary())
+    }
+
+    private func makeStoppedSummary() -> Summary {
         let finishedCount = rows.count { row in
             switch row.status {
             case .done, .keptOriginal: true
             case .waiting, .running, .stopped, .failed: false
             }
         }
-        let detail = finishedCount == 0
-            ? "Stopped before any file finished."
-            : "Stopped · \(finishedCount) of \(rows.count) finished."
-        phase = .stopped(Summary(
+        let savedURLs = rows.flatMap(\.savedURLs)
+        let recoveryURLs = ShelfFileSave.summary(
+            of: savedOutcomes,
+            replacing: pipeline.finish == .replaceOriginals,
+            folder: pipeline.finish.resolvedFolder(defaultFolder: executor.defaultExportFolder())
+        ).recoveryURLs
+        let detail: String
+        if finishedCount == 0 && savedURLs.isEmpty {
+            detail = "Stopped before any file finished."
+        } else if !savedURLs.isEmpty {
+            let savedLabel = savedURLs.count == 1 ? "1 saved" : "\(savedURLs.count) saved"
+            detail = "Stopped · \(finishedCount) of \(rows.count) finished · \(savedLabel)."
+        } else {
+            detail = "Stopped · \(finishedCount) of \(rows.count) finished."
+        }
+        return Summary(
             title: "Stopped",
             detail: detail,
             isFailure: false,
-            savedURLs: rows.flatMap(\.savedURLs),
+            savedURLs: savedURLs,
             copiedLinkCount: 0,
             copiedFilesCount: 0,
             extractedTextCount: rows.count { $0.extractedText?.isEmpty == false },
-            recoveryURLs: []
-        ))
+            recoveryURLs: recoveryURLs
+        )
     }
 
     /// Continues a paused Cloud Share Options / Gallery run once the user confirms Share Options.
@@ -481,6 +513,7 @@ final class DropPipelineRun: Identifiable {
         )
         guard !Task.isCancelled else { return }
 
+        let finalStatus: RowStatus
         if let primary {
             if primary.originalByteCount > 0 && rows[index].originalBytes == 0 {
                 rows[index].originalBytes = primary.originalByteCount
@@ -489,22 +522,22 @@ final class DropPipelineRun: Identifiable {
             if Self.isStrictlyLarger(primary, originalBytes: baseline) {
                 primary.discard()
                 rows[index].largerFormat = pipeline.format
-                rows[index].status = .keptOriginal(Self.largerNote(for: pipeline.format))
+                finalStatus = .keptOriginal(Self.largerNote(for: pipeline.format))
             } else {
                 rows[index].primaryResult = primary
                 switch primary.outcome {
                 case .optimized, .converted:
-                    rows[index].status = .done
+                    finalStatus = .done
                 case .alreadyOptimized:
-                    rows[index].status = .keptOriginal("Already optimized")
+                    finalStatus = .keptOriginal("Already optimized")
                 case .timedOut:
-                    rows[index].status = .keptOriginal("Timed out · Kept original")
+                    finalStatus = .keptOriginal("Timed out · Kept original")
                 case .failed(let reason):
-                    rows[index].status = .failed(reason)
+                    finalStatus = .failed(reason)
                 }
             }
         } else {
-            rows[index].status = .failed("Couldn’t encode the file.")
+            finalStatus = .failed("Couldn’t encode the file.")
         }
         rows[index].completedSteps.append(primaryStep)
 
@@ -516,20 +549,79 @@ final class DropPipelineRun: Identifiable {
             guard !Task.isCancelled else { return }
             rows[index].extractedText = text?.trimmingCharacters(in: .whitespacesAndNewlines)
             rows[index].completedSteps.append(.ocr)
-            // Restore the transform outcome status once OCR completes.
-            if let larger = rows[index].largerFormat {
-                rows[index].status = .keptOriginal(Self.largerNote(for: larger))
-            } else if let primary = rows[index].primaryResult {
-                switch primary.outcome {
-                case .optimized, .converted: rows[index].status = .done
-                case .alreadyOptimized: rows[index].status = .keptOriginal("Already optimized")
-                case .timedOut: rows[index].status = .keptOriginal("Timed out · Kept original")
-                case .failed(let reason): rows[index].status = .failed(reason)
-                }
-            }
         }
 
+        // Step 5 (save finishes): Save each file as soon as it finishes so pressing Stop mid-batch
+        // preserves every completed file on disk (and keeps its saved URLs and any recovery alerts).
+        if isSaveFinish {
+            guard !Task.isCancelled else { return }
+            rows[index].activeStep = .finish
+            rows[index].status = .running(.finish)
+            await saveRow(at: index, settledStatus: finalStatus)
+            guard !Task.isCancelled else { return }
+            rows[index].activeStep = nil
+            return
+        }
+
+        rows[index].status = finalStatus
         rows[index].activeStep = nil
+    }
+
+    private var isSaveFinish: Bool {
+        switch pipeline.finish {
+        case .saveBeside, .saveToFolder, .replaceOriginals: true
+        case .copyFiles, .uploadNow, .shareOptions, .gallery: false
+        }
+    }
+
+    private func saveRow(at index: Int, settledStatus: RowStatus) async {
+        let replacing = pipeline.finish == .replaceOriginals
+        let destinationFolder = pipeline.finish.resolvedFolder(defaultFolder: executor.defaultExportFolder())
+        let saveFile = executor.saveFile
+        let row = rows[index]
+
+        let outcomes: [ShelfFileSave.Outcome] = await Task.detached(priority: .utility) {
+            if let destinationFolder {
+                do {
+                    try FileManager.default.createDirectory(at: destinationFolder, withIntermediateDirectories: true)
+                } catch {
+                    return [ShelfFileSave.Outcome.failed(error.localizedDescription)]
+                }
+            }
+            var collected: [ShelfFileSave.Outcome] = []
+            if replacing {
+                // Safety rule: Replace ONLY when strictly smaller, with original moved to Trash.
+                if row.isPrimaryStrictlySmaller, let result = row.primaryResult {
+                    collected.append(saveFile(result.url, row.source, result.source, result.output, true, nil))
+                }
+            } else {
+                if row.hasNewSecondaryFile, let secondary = row.secondaryResult {
+                    collected.append(saveFile(secondary.url, row.source, secondary.source, secondary.output, false, destinationFolder))
+                }
+                if row.hasNewPrimaryFile, let primary = row.primaryResult {
+                    collected.append(saveFile(primary.url, row.source, primary.source, primary.output, false, destinationFolder))
+                }
+            }
+            return collected
+        }.value
+
+        let saved = outcomes.compactMap { outcome -> URL? in
+            if case .saved(let url, _) = outcome { return url }
+            return nil
+        }
+        rows[index].savedURLs = saved
+        if !rows[index].completedSteps.contains(.finish) {
+            rows[index].completedSteps.append(.finish)
+        }
+        savedOutcomes.append(contentsOf: outcomes)
+        rows[index].status = settledStatus
+        rows[index].activeStep = nil
+
+        // If Stop landed while this file's detached save was finishing on disk, fold the saved
+        // outputs and any Trash-failure recovery URLs into the stopped summary so nothing is lost.
+        if case .stopped = phase {
+            phase = .stopped(makeStoppedSummary())
+        }
     }
 
     /// Resolves the encoder target when encoding an in-memory resized `CGImage`.
@@ -667,54 +759,7 @@ final class DropPipelineRun: Identifiable {
     private func finishBySaving() async {
         let replacing = pipeline.finish == .replaceOriginals
         let destinationFolder = pipeline.finish.resolvedFolder(defaultFolder: executor.defaultExportFolder())
-        let saveFile = executor.saveFile
-        let snapshot = rows
-
-        let batchResults: [(index: Int, outcomes: [ShelfFileSave.Outcome])] = await Task.detached(priority: .utility) {
-            if let destinationFolder {
-                do {
-                    try FileManager.default.createDirectory(at: destinationFolder, withIntermediateDirectories: true)
-                } catch {
-                    return snapshot.indices.map { ($0, [ShelfFileSave.Outcome.failed(error.localizedDescription)]) }
-                }
-            }
-            var collected: [(Int, [ShelfFileSave.Outcome])] = []
-            for (idx, row) in snapshot.enumerated() {
-                var outcomes: [ShelfFileSave.Outcome] = []
-                if replacing {
-                    // Safety rule: Replace ONLY when strictly smaller, with original moved to Trash.
-                    if row.isPrimaryStrictlySmaller, let result = row.primaryResult {
-                        outcomes.append(saveFile(result.url, row.source, result.source, result.output, true, nil))
-                    }
-                } else {
-                    if row.hasNewSecondaryFile, let secondary = row.secondaryResult {
-                        outcomes.append(saveFile(secondary.url, row.source, secondary.source, secondary.output, false, destinationFolder))
-                    }
-                    if row.hasNewPrimaryFile, let primary = row.primaryResult {
-                        outcomes.append(saveFile(primary.url, row.source, primary.source, primary.output, false, destinationFolder))
-                    }
-                }
-                collected.append((idx, outcomes))
-            }
-            return collected
-        }.value
-
-        guard !Task.isCancelled else { return }
-
-        var allOutcomes: [ShelfFileSave.Outcome] = []
-        for entry in batchResults {
-            let saved = entry.outcomes.compactMap { outcome -> URL? in
-                if case .saved(let url, _) = outcome { return url }
-                return nil
-            }
-            rows[entry.index].savedURLs = saved
-            if !rows[entry.index].completedSteps.contains(.finish) {
-                rows[entry.index].completedSteps.append(.finish)
-            }
-            allOutcomes.append(contentsOf: entry.outcomes)
-        }
-
-        let saveSummary = ShelfFileSave.summary(of: allOutcomes, replacing: replacing, folder: destinationFolder)
+        let saveSummary = ShelfFileSave.summary(of: savedOutcomes, replacing: replacing, folder: destinationFolder)
         let extractedCount = rows.count { $0.extractedText?.isEmpty == false }
         let detail = extractedCount > 0 && !saveSummary.isFailure
             ? "\(saveSummary.detail) · Text copied"

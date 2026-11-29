@@ -126,15 +126,15 @@ struct DropPipelineRunnerTests {
         run.start()
         await waitUntilSettled(run)
 
-        // Exact step ordering: resize -> optimize -> webP -> ocr -> copyText -> save both outputs.
+        // Exact step ordering: resize -> optimize -> webP -> ocr -> save both outputs -> copyText.
         #expect(recorder.events == [
             "resize:1920:shot.png",
             "optimize",
             "webP",
             "ocr:shot.png",
-            "copyText",
             "save:shot-opt.png:replacing=false",
             "save:shot.webp:replacing=false",
+            "copyText",
         ])
         #expect(recorder.texts == ["Hello drop zone"])
         #expect(recorder.saves.count == 2)
@@ -265,7 +265,8 @@ struct DropPipelineRunnerTests {
         await waitUntilSettled(optRun)
         #expect(optRun.phase == .needsShareOptions(files: [outA], gallery: false))
 
-        // 2. Stopping mid-batch keeps the first file's completed output and marks the second stopped.
+        // 2. Stopping mid-batch saves and keeps the first file's completed output and marks the second stopped.
+        let stopRecorder = Recorder()
         let stopExecutor = DropPipelineExecutor(
             defaultWebPLossless: { false },
             webPQuality: { 75 },
@@ -282,7 +283,10 @@ struct DropPipelineRunnerTests {
             },
             optimizeImage: { _, _, _, _ in nil },
             recognizeText: { _ in nil },
-            saveFile: { r, _, _, _, _, _ in .saved(r) },
+            saveFile: { result, original, _, _, replacing, folder in
+                stopRecorder.recordSave(result: result, original: original, replacing: replacing, folder: folder)
+                return .saved(result)
+            },
             copyFiles: { _ in },
             copyText: { _ in },
             uploadFiles: { _, _, _ in (0, false) },
@@ -295,7 +299,7 @@ struct DropPipelineRunnerTests {
             executor: stopExecutor
         )
         stopRun.start()
-        // Wait for fileA to settle while fileB is running, then hit Stop.
+        // Wait for fileA to finish and save while fileB is running, then hit Stop.
         let deadline = Date.now.addingTimeInterval(3)
         while stopRun.rows[0].status != .done && Date.now < deadline {
             try? await Task.sleep(for: .milliseconds(10))
@@ -303,10 +307,58 @@ struct DropPipelineRunnerTests {
         stopRun.stop()
         #expect(stopRun.rows[0].status == .done)
         #expect(stopRun.rows[1].status == .stopped)
+        #expect(stopRecorder.saves.count == 1)
+        #expect(stopRecorder.saves[0].original == fileA)
+        #expect(stopRun.rows[0].savedURLs == [outA])
         if case .stopped(let summary) = stopRun.phase {
             #expect(summary.detail.contains("1 of 2"))
+            #expect(summary.detail.contains("1 saved"))
+            #expect(summary.savedURLs == [outA])
         } else {
             Issue.record("Expected stopped phase")
+        }
+
+        // 3. Calling stop() during `.finishing` is a no-op so an in-flight finish isn't clobbered.
+        let finishExecutor = DropPipelineExecutor(
+            defaultWebPLossless: { false },
+            webPQuality: { 75 },
+            jpegQuality: { 75 },
+            effort: { .balanced },
+            defaultExportFolder: { dir },
+            resizeImage: { _, _ in nil },
+            optimizeFile: { url, _, _ in
+                .synthetic(url: outA, outcome: .converted, originalByteCount: 4_000, resultByteCount: 1_200,
+                           source: FileIdentity(url), output: FileIdentity(outA))
+            },
+            optimizeImage: { _, _, _, _ in nil },
+            recognizeText: { _ in nil },
+            saveFile: { r, _, _, _, _, _ in .saved(r) },
+            copyFiles: { _ in },
+            copyText: { _ in },
+            uploadFiles: { _, _, _ in
+                try? await Task.sleep(for: .milliseconds(120))
+                return (1, false)
+            },
+            canShareGallery: { _ in true }
+        )
+        let finishRun = DropPipelineRun(
+            files: [fileA],
+            pipeline: DropPipeline(name: "WebP & Upload", format: .webP, finish: .uploadNow),
+            executor: finishExecutor
+        )
+        finishRun.start()
+        let finishDeadline = Date.now.addingTimeInterval(3)
+        while finishRun.phase != .finishing && Date.now < finishDeadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(finishRun.phase == .finishing)
+        finishRun.stop()
+        #expect(finishRun.phase == .finishing)
+        await waitUntilSettled(finishRun)
+        if case .completed(let summary) = finishRun.phase {
+            #expect(summary.copiedLinkCount == 1)
+        } else {
+            Issue.record("Expected completed phase after ignored stop during finishing, got \(finishRun.phase)")
         }
     }
 
