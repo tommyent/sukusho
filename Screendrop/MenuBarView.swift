@@ -83,11 +83,28 @@ struct CaptureMenuItems: View {
 struct MenuBarView: View {
     @State private var historyStore = ScreenshotHistoryStore.shared
     @State private var projectStore = RecordingProjectStore.shared
+    @State private var dropZone = DropZoneCoordinator.shared
 
     var body: some View {
         // Shortcuts change in Settings; this re-reads them.
         let _ = HotkeyManager.shared.revision
         Group {
+            if let run = dropZone.activeRun {
+                Button {
+                    ShakeToUpload.shared.showActivePipelineRun()
+                } label: {
+                    if run.phase.isActive {
+                        let pct = Int((run.fraction * 100).rounded())
+                        Label("Drop Zone: \(run.pipeline.name) (\(pct)%)", systemImage: "arrow.triangle.2.circlepath")
+                    } else if let summary = run.summary {
+                        Label("Drop Zone: \(summary.title)", systemImage: summary.isFailure ? "exclamationmark.triangle" : "checkmark.circle")
+                    } else {
+                        Label("Drop Zone: \(run.pipeline.name)", systemImage: "tray.and.arrow.down")
+                    }
+                }
+                Divider()
+            }
+
             CaptureMenuItems()
 
             Divider()
@@ -100,6 +117,13 @@ struct MenuBarView: View {
             // Shown here, registered system-wide by `HotkeyManager`: a menu's own shortcut
             // only fires while Sukusho is the front app.
             .keyboardShortcut(Self.shortcut(for: .library))
+
+            Button {
+                CaptureLibrarySidebarSelection.show(.dropZone)
+                CaptureLibraryModel.shared.show()
+            } label: {
+                Label("Drop Zone…", systemImage: "tray.and.arrow.down")
+            }
 
             // The ⌃⌘V popup, for the frontmost app, as its global shortcut opens it (Fable #10).
             Button {

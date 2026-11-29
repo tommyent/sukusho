@@ -373,6 +373,7 @@ final class CloudLibraryModel {
         CommentsLibraryModel.shared.setShown(false)
         LikesLibraryModel.shared.setShown(false)
         LibrarySavedModel.shared.isShown = false
+        DropZoneLibraryModel.shared.isShown = false
         isShown = true
         // The feed's own type: the uploads list may not have loaded yet.
         showsReceived = false
@@ -387,6 +388,7 @@ final class CloudLibraryModel {
         CommentsLibraryModel.shared.setShown(false)
         LikesLibraryModel.shared.setShown(false)
         LibrarySavedModel.shared.isShown = false
+        DropZoneLibraryModel.shared.isShown = false
         isShown = true
         showsFiles = false
         showsReceived = true
@@ -512,6 +514,7 @@ final class CloudLibraryModel {
     func showInLibrary(_ item: CaptureLibraryItem) {
         isShown = false
         LibrarySavedModel.shared.isShown = item.isSaved
+        DropZoneLibraryModel.shared.isShown = false
         LibrarySavedModel.shared.filter = .all
         ClipboardHistoryModel.shared.isShown = false
         let library = CaptureLibraryModel.shared

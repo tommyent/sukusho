@@ -52,6 +52,8 @@ struct CaptureLibraryView: View {
     @State private var likes = LikesLibraryModel.shared
     @State private var clipboard = ClipboardHistoryModel.shared
     @State private var saved = LibrarySavedModel.shared
+    @State private var dropZone = DropZoneLibraryModel.shared
+    @State private var dropPipelines = DropPipelineStore.shared
     @AppStorage(ScreendropPreferences.clipboardHistoryEnabledKey) private var clipboardEnabled = false
     @State private var history = ScreenshotHistoryStore.shared
     @State private var projects = RecordingProjectStore.shared
@@ -81,7 +83,7 @@ struct CaptureLibraryView: View {
     private var activeFilter: CaptureLibraryFilter { model.filter ?? .all }
     private var captureWordingFilter: CaptureLibraryFilter { model.tagFilter == nil ? activeFilter : .all }
     private var title: String {
-        saved.isShown ? "Saved" : clipboard.isShown ? (clipboard.showsSnippets ? "Snippets" : "Clipboard") : comments.isShown ? "Comments" : likes.isShown ? "Likes" : cloud.isShown ? (!CloudUploader.shared.isConfigured ? "Cloud" : cloud.showsReceived ? "Received" : cloud.showsFiles ? "Files" : "Uploads") : model.tagFilter ?? activeFilter.title
+        dropZone.isShown ? "Drop Zone" : saved.isShown ? "Saved" : clipboard.isShown ? (clipboard.showsSnippets ? "Snippets" : "Clipboard") : comments.isShown ? "Comments" : likes.isShown ? "Likes" : cloud.isShown ? (!CloudUploader.shared.isConfigured ? "Cloud" : cloud.showsReceived ? "Received" : cloud.showsFiles ? "Files" : "Uploads") : model.tagFilter ?? activeFilter.title
     }
     @FloatingGlassChrome private var floatingChrome
     @Environment(\.colorScheme) private var colorScheme
@@ -405,6 +407,9 @@ struct CaptureLibraryView: View {
                     SidebarCount(clipboard.snippetCount)
                 }
             }
+            sidebarRow("Drop Zone", systemImage: "tray.and.arrow.down", selection: .dropZone) {
+                SidebarCount(dropPipelines.pipelines.count)
+            }
         }
         // Uploads and their comments live on the Worker, apart from
         // the captures on this Mac. Until a Worker is set up, one row
@@ -512,7 +517,9 @@ struct CaptureLibraryView: View {
         // Keep the split view in charge of pane sizing across selection changes.
         GeometryReader { pane in
             Group {
-                if (saved.isShown || clipboard.isShown), clipboard.librarySelectionIDs.count + model.selection.count > 1 {
+                if dropZone.isShown {
+                    DropZoneLibraryInspector()
+                } else if (saved.isShown || clipboard.isShown), clipboard.librarySelectionIDs.count + model.selection.count > 1 {
                     Text("\(clipboard.librarySelectionIDs.count + model.selection.count) items selected")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if saved.isShown, clipboard.librarySelection != nil {
@@ -544,7 +551,9 @@ struct CaptureLibraryView: View {
     }
 
     @ViewBuilder private func browser(cardWidth: Double) -> some View {
-        if saved.isShown {
+        if dropZone.isShown {
+            DropZoneLibraryPage()
+        } else if saved.isShown {
             LibrarySavedPage(cardWidth: cardWidth, layout: layout)
         } else if clipboard.isShown {
             ClipboardLibraryPage(model: clipboard, cardWidth: cardWidth, layout: layout)
@@ -681,18 +690,18 @@ struct CaptureLibraryView: View {
     private var hasLeadingStatus: Bool {
         if model.operationTitle != nil || model.actionFeedback.message != nil
             || model.savedAgentPrompt != nil || model.copiedLink != nil
-            || comments.isShown || likes.isShown || cloud.isShown || saved.isShown {
+            || dropZone.isShown || comments.isShown || likes.isShown || cloud.isShown || saved.isShown {
             return true
         }
         return !clipboard.isShown || clipboardEnabled
     }
 
     private var isStatusRefreshing: Bool {
-        clipboard.isShown ? false : comments.isShown ? comments.isLoading : likes.isShown ? likes.isLoading : cloud.isShown ? cloud.isLoading : model.isLoading
+        dropZone.isShown || clipboard.isShown ? false : comments.isShown ? comments.isLoading : likes.isShown ? likes.isLoading : cloud.isShown ? cloud.isLoading : model.isLoading
     }
 
     private var showsViewControls: Bool {
-        !comments.isShown && !likes.isShown && (!clipboard.isShown || clipboardEnabled)
+        !dropZone.isShown && !comments.isShown && !likes.isShown && (!clipboard.isShown || clipboardEnabled)
     }
 
     @ViewBuilder private var statusLeading: some View {
@@ -758,6 +767,10 @@ struct CaptureLibraryView: View {
             Text("\(count) \(cloud.showsFiles || cloud.showsReceived ? (count == 1 ? "file" : "files") : count == 1 ? "upload" : "uploads")")
             if !cloud.selection.isEmpty { Text("· \(cloud.selection.count) selected") }
             if !cloud.deletingIDs.isEmpty { Text("· Deleting…") }
+        } else if dropZone.isShown {
+            let count = dropPipelines.pipelines.count
+            Text("\(count) \(count == 1 ? "pipeline" : "pipelines")")
+            if let active = dropPipelines.selectedPipeline { Text("· \(active.name)") }
         } else if saved.isShown {
             let count = saved.cards.count
             Text("\(count) saved")
@@ -900,7 +913,7 @@ struct CaptureLibraryView: View {
             }
             LibrarySearchField(
                 text: $model.searchText,
-                prompt: saved.isShown ? "Search saved" : clipboard.isShown ? (clipboard.showsSnippets ? "Search snippets" : "Search clipboard") : comments.isShown ? "Search comments" : likes.isShown ? "Search likes" : cloud.isShown ? (cloud.showsReceived ? "Search received files" : cloud.showsFiles ? "Search files" : "Search uploads") : captureWordingFilter.searchPrompt,
+                prompt: dropZone.isShown ? "Search pipelines" : saved.isShown ? "Search saved" : clipboard.isShown ? (clipboard.showsSnippets ? "Search snippets" : "Search clipboard") : comments.isShown ? "Search comments" : likes.isShown ? "Search likes" : cloud.isShown ? (cloud.showsReceived ? "Search received files" : cloud.showsFiles ? "Search files" : "Search uploads") : captureWordingFilter.searchPrompt,
                 bezel: !onGlass,
                 focusRequest: searchFocusRequest
             )
@@ -1597,6 +1610,7 @@ enum CaptureLibrarySidebarSelection: Hashable {
     case clipboard
     case snippets
     case saved
+    case dropZone
     case tag(String)
 
     var layoutStorageKey: String {
@@ -1610,6 +1624,7 @@ enum CaptureLibrarySidebarSelection: Hashable {
         case .clipboard: "clipboard"
         case .snippets: "snippets"
         case .saved: "saved"
+        case .dropZone: "dropZone"
         case .tag(let tag): "tag.\(tag)"
         }
     }
@@ -1617,6 +1632,7 @@ enum CaptureLibrarySidebarSelection: Hashable {
     /// The page the Library shows.
     static var current: Self? {
         let model = CaptureLibraryModel.shared, cloud = CloudLibraryModel.shared, clipboard = ClipboardHistoryModel.shared
+        if DropZoneLibraryModel.shared.isShown { return .dropZone }
         if LibrarySavedModel.shared.isShown { return .saved }
         if clipboard.isShown { return clipboard.showsSnippets ? .snippets : .clipboard }
         if CommentsLibraryModel.shared.isShown { return .comments }
@@ -1641,6 +1657,7 @@ enum CaptureLibrarySidebarSelection: Hashable {
         clipboard.isShown = selection == .clipboard || selection == .snippets
         clipboard.showsSnippets = selection == .snippets
         LibrarySavedModel.shared.isShown = selection == .saved
+        DropZoneLibraryModel.shared.isShown = selection == .dropZone
         switch selection {
         case .saved:
             // Every saved capture, whatever kind or tag the captures page was on.
@@ -1648,7 +1665,7 @@ enum CaptureLibrarySidebarSelection: Hashable {
             clipboard.librarySelection = nil
             model.tagFilter = nil
             model.filter = .all
-        case .cloud, .files, .received, .comments, .likes, .clipboard, .snippets:
+        case .dropZone, .cloud, .files, .received, .comments, .likes, .clipboard, .snippets:
             // The toolbar's capture actions mustn't act on captures out of sight.
             model.selection = []
         case .tag(let tag):
