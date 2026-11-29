@@ -698,17 +698,13 @@ final class ShakeToUpload {
         }
         let container = NSView(frame: CGRect(origin: .zero, size: panel.frame.size))
         let pillFrame = ShakeShelfDrop.pillFrame(in: container.bounds, margin: ShakeShelfView.margin)
-        // Liquid Glass leaves 0-alpha backing pixels across the inset, tile gaps and caption, which WindowServer
-        // would pass straight through to Finder behind the panel. A 5% tint behind `host`, clipped strictly to
-        // the pill, makes the whole visible shelf solid to drag hit-testing from frame 0 while leaving the 12 pt
-        // outer shadow margin pass-through and keeping foreground tiles/text unwashed.
-        let backing = ShelfPillHitBacking(frame: pillFrame, cornerRadius: DS.Radius.panel)
+        // `panel.ignoresMouseEvents = false` disables WindowServer's alpha-based shape pass-through on the
+        // Liquid Glass panel; `ShelfDropView` spans the visible rounded pill and holds drag ownership across
+        // its inset, tile gaps, and caption so Finder behind the panel never lights up while crossing them.
         let drops = ShelfDropView(frame: pillFrame, cornerRadius: DS.Radius.panel)
         host.frame = container.bounds
         host.autoresizingMask = [.width, .height]
-        backing.autoresizingMask = [.width, .height]
         drops.autoresizingMask = [.width, .height]
-        container.addSubview(backing)
         container.addSubview(host)
         container.addSubview(drops)
         drops.registerForDraggedTypes([.fileURL])
@@ -994,28 +990,6 @@ private struct ShelfTileMarker: NSViewRepresentable {
         static func all(under view: NSView) -> [MarkerView] {
             view.subviews.flatMap { ($0 as? MarkerView).map { [$0] } ?? all(under: $0) }
         }
-    }
-}
-
-/// Imperceptible rounded-rect hit-test backing under the Liquid Glass pill so WindowServer never treats the
-/// pill's inset, tile gaps or caption as 0-alpha pass-through pixels during a Finder drag.
-private final class ShelfPillHitBacking: NSView {
-    private let cornerRadius: CGFloat
-
-    init(frame: CGRect, cornerRadius: CGFloat) {
-        self.cornerRadius = cornerRadius
-        super.init(frame: frame)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius)
-        NSColor.windowBackgroundColor.withAlphaComponent(0.05).setFill()
-        path.fill()
     }
 }
 
