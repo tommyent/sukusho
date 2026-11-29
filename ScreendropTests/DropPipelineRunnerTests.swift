@@ -1,6 +1,8 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 
 @Suite
 struct DropPipelineRunnerTests {
@@ -80,7 +82,12 @@ struct DropPipelineRunnerTests {
             defaultExportFolder: { dir },
             resizeImage: { url, maxEdge in
                 recorder.log("resize:\(Int(maxEdge)):\(url.lastPathComponent)")
-                return (dummyImage, 10_000, srcID!)
+                return DropPipelineExecutor.ResizedImage(
+                    image: dummyImage,
+                    originalBytes: 10_000,
+                    sourceIdentity: srcID!,
+                    sourceType: .png
+                )
             },
             optimizeFile: { _, _, _ in
                 Issue.record("Expected optimizeImage when resize is active")
@@ -351,5 +358,110 @@ struct DropPipelineRunnerTests {
         } else {
             Issue.record("Expected completed phase, got \(run.phase)")
         }
+    }
+
+    @MainActor
+    @Test func resizeSameFormatPreservesJPEGAndSkipsAlreadySmallImages() async throws {
+        // 1. Target mapping preserves source format for Same Format instead of funneling everything through PNG.
+        #expect(DropPipelineRun.resizedEncodeTarget(
+            for: .same, sourceType: .jpeg, target: .smaller(jpegQuality: 80),
+            defaultWebPLossless: true, webPQuality: 75, jpegQuality: 80
+        ) == .jpeg(quality: 80))
+        #expect(DropPipelineRun.resizedEncodeTarget(
+            for: .same, sourceType: .png, target: .smaller(jpegQuality: 80),
+            defaultWebPLossless: true, webPQuality: 75, jpegQuality: 80
+        ) == .smaller(jpegQuality: 80))
+        #expect(DropPipelineRun.resizedEncodeTarget(
+            for: .same, sourceType: .webP, target: .smaller(jpegQuality: 80),
+            defaultWebPLossless: false, webPQuality: 72, jpegQuality: 80
+        ) == .webP(quality: 72, photoQuality: 72))
+        #expect(DropPipelineRun.resizedEncodeTarget(
+            for: .same, sourceType: .tiff, target: .smaller(jpegQuality: 80),
+            defaultWebPLossless: true, webPQuality: 75, jpegQuality: 80
+        ) == nil)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineResize-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func writeJPEG(named name: String, width: Int, height: Int) throws -> URL {
+            let space = CGColorSpaceCreateDeviceRGB()
+            let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            ctx.setFillColor(red: 0.25, green: 0.5, blue: 0.75, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            let image = ctx.makeImage()!
+            let url = dir.appendingPathComponent(name)
+            let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, image, nil)
+            #expect(CGImageDestinationFinalize(dest))
+            return url
+        }
+
+        // 2. Real `defaultResize` shrinks a 2400x1200 JPEG and reports `.jpeg`, while skipping an 800x600 JPEG.
+        let largeJPEG = try writeJPEG(named: "photo-large.jpg", width: 2400, height: 1200)
+        let smallJPEG = try writeJPEG(named: "photo-small.jpg", width: 800, height: 600)
+
+        let resizedLarge = try #require(await DropPipelineExecutor.defaultResize(url: largeJPEG, maxPixelSize: 1920))
+        #expect(resizedLarge.image.width == 1920)
+        #expect(resizedLarge.image.height == 960)
+        #expect(resizedLarge.sourceType?.conforms(to: .jpeg) == true)
+
+        let skippedSmall = await DropPipelineExecutor.defaultResize(url: smallJPEG, maxPixelSize: 1920)
+        #expect(skippedSmall == nil)
+
+        // 3. Running Resize + Same Format on a JPEG passes `.jpeg(quality:)` to `optimizeImage`, never `.smaller` (PNG).
+        let outDir = dir.appendingPathComponent("encoded", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        let resizedOut = try makeTempFile(named: "photo-large.jpg", byteCount: Int(max(1, resizedLarge.originalBytes / 2)), in: outDir)
+        let recorder = Recorder()
+        let pipeline = DropPipeline(name: "Shrink Same Format", resize: .px1920, format: .same, finish: .saveBeside)
+        let executor = DropPipelineExecutor(
+            defaultWebPLossless: { true },
+            webPQuality: { 75 },
+            jpegQuality: { 82 },
+            effort: { .balanced },
+            defaultExportFolder: { dir },
+            resizeImage: { url, maxEdge in
+                await DropPipelineExecutor.defaultResize(url: url, maxPixelSize: maxEdge)
+            },
+            optimizeFile: { _, _, _ in
+                Issue.record("Expected optimizeImage for oversized JPEG")
+                return .original(largeJPEG)
+            },
+            optimizeImage: { _, _, target, _ in
+                if case .jpeg(let q) = target {
+                    recorder.log("encode:jpeg:\(q)")
+                } else {
+                    recorder.log("encode:other")
+                }
+                return .synthetic(
+                    url: resizedOut,
+                    outcome: .converted,
+                    originalByteCount: resizedLarge.originalBytes,
+                    resultByteCount: Int64(max(1, resizedLarge.originalBytes / 2)),
+                    source: resizedLarge.sourceIdentity,
+                    output: FileIdentity(resizedOut)
+                )
+            },
+            recognizeText: { _ in nil },
+            saveFile: { result, original, _, _, replacing, folder in
+                recorder.recordSave(result: result, original: original, replacing: replacing, folder: folder)
+                return .saved(result)
+            },
+            copyFiles: { _ in },
+            copyText: { _ in },
+            uploadFiles: { _, _, _ in (0, false) },
+            canShareGallery: { _ in false }
+        )
+
+        let run = DropPipelineRun(files: [largeJPEG], pipeline: pipeline, executor: executor)
+        run.start()
+        await waitUntilSettled(run)
+
+        #expect(recorder.events == ["encode:jpeg:82"])
+        #expect(run.rows[0].status == .done)
+        #expect(run.rows[0].primaryResult?.outcome == .optimized)
+        #expect(recorder.saves.count == 1)
     }
 }

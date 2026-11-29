@@ -18,16 +18,24 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Observation
+import UniformTypeIdentifiers
 
 /// Dependency bundle for running a `DropPipeline` so hostless unit tests can exercise step ordering,
 /// progress, Stop, larger-file guards, dual output, and replace-only-when-smaller without live encoders or Cloud.
 nonisolated struct DropPipelineExecutor: Sendable {
+    nonisolated struct ResizedImage: Sendable {
+        let image: CGImage
+        let originalBytes: Int64
+        let sourceIdentity: FileIdentity
+        let sourceType: UTType?
+    }
+
     var defaultWebPLossless: @Sendable () -> Bool
     var webPQuality: @Sendable () -> Int
     var jpegQuality: @Sendable () -> Int
     var effort: @Sendable () -> ImageOptimizationEffort
     var defaultExportFolder: @Sendable () -> URL
-    var resizeImage: @Sendable (URL, CGFloat) async -> (image: CGImage, originalBytes: Int64, sourceIdentity: FileIdentity)?
+    var resizeImage: @Sendable (URL, CGFloat) async -> ResizedImage?
     var optimizeFile: @Sendable (URL, ImageOptimizationTarget, ImageOptimizationEffort) async throws -> ImageOptimizationResult
     var optimizeImage: @Sendable (CGImage, String, ImageOptimizationTarget, ImageOptimizationEffort) async throws -> ImageOptimizationResult?
     var recognizeText: @Sendable (URL) async -> String?
@@ -38,13 +46,23 @@ nonisolated struct DropPipelineExecutor: Sendable {
     var canShareGallery: @Sendable ([URL]) -> Bool
 
     /// Default off-main-actor image resizer using Sukusho's `ScreenshotImageLoader` + `PixelBuffer.resized`.
-    static func defaultResize(url: URL, maxPixelSize: CGFloat) async -> (image: CGImage, originalBytes: Int64, sourceIdentity: FileIdentity)? {
+    /// Returns `nil` when the image already fits within `maxPixelSize` so the untouched original file goes
+    /// straight to the file optimizer (keeping EXIF, animation frames, and lossless repacking intact).
+    static func defaultResize(url: URL, maxPixelSize: CGFloat) async -> ResizedImage? {
         await Task.detached(priority: .utility) {
             guard let sourceIdentity = FileIdentity(url),
-                  let upright = ScreenshotImageLoader.uprightImage(at: url),
+                  let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let sourceType = (CGImageSourceGetType(imageSource) as String?).flatMap { UTType($0) }
+            guard let upright = ScreenshotImageLoader.uprightImage(at: url),
+                  CGFloat(max(upright.width, upright.height)) > maxPixelSize,
                   let pixels = PixelBuffer(image: upright),
                   let resized = pixels.resized(maxPixelSize: maxPixelSize) else { return nil }
-            return (resized, sourceIdentity.byteCount, sourceIdentity)
+            return ResizedImage(
+                image: resized,
+                originalBytes: sourceIdentity.byteCount,
+                sourceIdentity: sourceIdentity,
+                sourceType: sourceType
+            )
         }.value
     }
 }
@@ -378,7 +396,10 @@ final class DropPipelineRun: Identifiable {
                 at: index,
                 primaryTarget: primaryTarget,
                 secondaryTarget: secondaryTarget,
-                effort: effort
+                effort: effort,
+                defaultWebPLossless: defaultLossless,
+                webPQuality: webPQuality,
+                jpegQuality: jpegQuality
             )
         }
         guard !Task.isCancelled else { return }
@@ -391,10 +412,13 @@ final class DropPipelineRun: Identifiable {
         at index: Int,
         primaryTarget: ImageOptimizationTarget,
         secondaryTarget: ImageOptimizationTarget?,
-        effort: ImageOptimizationEffort
+        effort: ImageOptimizationEffort,
+        defaultWebPLossless: Bool,
+        webPQuality: Int,
+        jpegQuality: Int
     ) async {
         let source = rows[index].source
-        var resizedPayload: (image: CGImage, originalBytes: Int64, sourceIdentity: FileIdentity)?
+        var resizedPayload: DropPipelineExecutor.ResizedImage?
 
         // Step 1: Optional Resize
         if let maxEdge = pipeline.resize.maxPixelSize {
@@ -417,7 +441,10 @@ final class DropPipelineRun: Identifiable {
                 resized: resizedPayload,
                 target: secondaryTarget,
                 effort: effort,
-                format: .same
+                format: .same,
+                defaultWebPLossless: defaultWebPLossless,
+                webPQuality: webPQuality,
+                jpegQuality: jpegQuality
             )
             guard !Task.isCancelled else { return }
             if let secondary {
@@ -447,7 +474,10 @@ final class DropPipelineRun: Identifiable {
             resized: resizedPayload,
             target: primaryTarget,
             effort: effort,
-            format: pipeline.format
+            format: pipeline.format,
+            defaultWebPLossless: defaultWebPLossless,
+            webPQuality: webPQuality,
+            jpegQuality: jpegQuality
         )
         guard !Task.isCancelled else { return }
 
@@ -502,15 +532,61 @@ final class DropPipelineRun: Identifiable {
         rows[index].activeStep = nil
     }
 
+    /// Resolves the encoder target when encoding an in-memory resized `CGImage`.
+    /// For explicit conversions (`.webP` / `.jpeg`), uses `target` directly.
+    /// For `.same`, maps the source file's UTType to the matching encoder target so a resized JPEG
+    /// stays JPEG (via MozJPEG) instead of passing through PNG; returns `nil` for formats ImageOptimizer
+    /// cannot re-encode in-place.
+    nonisolated static func resizedEncodeTarget(
+        for format: ShelfOptimization.Format,
+        sourceType: UTType?,
+        target: ImageOptimizationTarget,
+        defaultWebPLossless: Bool,
+        webPQuality: Int,
+        jpegQuality: Int
+    ) -> ImageOptimizationTarget? {
+        guard format == .same else { return target }
+        if sourceType?.conforms(to: .jpeg) == true {
+            return .jpeg(quality: jpegQuality)
+        }
+        if sourceType?.conforms(to: .png) == true {
+            return target
+        }
+        if sourceType?.conforms(to: .webP) == true {
+            return .webP(quality: defaultWebPLossless ? nil : webPQuality, photoQuality: webPQuality)
+        }
+        return nil
+    }
+
     private func runEncode(
         source: URL,
-        resized: (image: CGImage, originalBytes: Int64, sourceIdentity: FileIdentity)?,
+        resized: DropPipelineExecutor.ResizedImage?,
         target: ImageOptimizationTarget,
         effort: ImageOptimizationEffort,
-        format: ShelfOptimization.Format
+        format: ShelfOptimization.Format,
+        defaultWebPLossless: Bool,
+        webPQuality: Int,
+        jpegQuality: Int
     ) async -> ImageOptimizationResult? {
         if let resized {
-            guard var result = try? await executor.optimizeImage(resized.image, source.lastPathComponent, target, effort) else {
+            guard let encodeTarget = Self.resizedEncodeTarget(
+                for: format,
+                sourceType: resized.sourceType,
+                target: target,
+                defaultWebPLossless: defaultWebPLossless,
+                webPQuality: webPQuality,
+                jpegQuality: jpegQuality
+            ) else {
+                return ImageOptimizationResult.synthetic(
+                    url: source,
+                    outcome: .failed("Only PNG, JPEG, and WebP images can be resized while keeping their format."),
+                    originalByteCount: resized.originalBytes,
+                    resultByteCount: resized.originalBytes,
+                    source: resized.sourceIdentity,
+                    output: nil
+                )
+            }
+            guard var result = try? await executor.optimizeImage(resized.image, source.lastPathComponent, encodeTarget, effort) else {
                 return nil
             }
             // Re-anchor source identity and original byte count to the real file on disk so
@@ -520,8 +596,10 @@ final class DropPipelineRun: Identifiable {
                 result.output = await Task.detached(priority: .utility) { FileIdentity(result.url) }.value
             }
             let effectiveOutcome: ImageOptimizationResult.Outcome
-            if result.outcome == .alreadyOptimized && result.url != source {
-                effectiveOutcome = format == .same ? .optimized : .converted
+            if (result.outcome == .alreadyOptimized || result.outcome == .converted) && format == .same && result.url != source {
+                effectiveOutcome = .optimized
+            } else if result.outcome == .alreadyOptimized && result.url != source {
+                effectiveOutcome = .converted
             } else {
                 effectiveOutcome = result.outcome
             }
