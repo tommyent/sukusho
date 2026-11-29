@@ -442,4 +442,22 @@ struct HistoryMetadataTests {
             #expect(try store.read(loadedLegacy).document == encoded)
         }
     }
+
+    /// sd-mofy: a session keeps the base its window opened on, a clone of it that costs no space of its own.
+    @Test(.enabled(if: CloneProbe.temporaryFolderIsAPFS))
+    func aSessionsBaseSharesTheOpenedBasesBlocks() throws {
+        try withIndex { history in
+            let folder = history.deletingLastPathComponent()
+            let opened = folder.appendingPathComponent("shot.base.png")
+            try CloneProbe.writeRandomFile(at: opened)
+            let store = CaptureSessionSnapshots(directory: folder.appendingPathComponent("shot.png.sessions", isDirectory: true))
+
+            let kept = try store.keep(document: Data("{}".utf8), baseImage: opened, openedAt: Date())
+            let entry = try #require(kept.first)
+            let base = try #require(try store.read(entry).baseImage)
+
+            #expect(FileManager.default.contentsEqual(atPath: opened.path, andPath: base.path))
+            #expect(CloneProbe.isClone(base, of: opened))
+        }
+    }
 }
