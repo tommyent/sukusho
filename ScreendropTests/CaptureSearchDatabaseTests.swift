@@ -26,7 +26,8 @@ struct CaptureSearchDatabaseTests {
         #expect(try database.search(.init(#""stack trace""#)).count == 2)
         #expect(try database.search(.init(#""trace stack""#)).isEmpty)
         #expect(CaptureSearchDatabase.expression([#"odd"quote"#, "OR", "*", "-cat"]) == #""odd""quote" AND "OR" AND "*" AND "-cat""#)
-        for input in ["*", "NOT", #"a" OR *"#, "(test)", "-cat", "name:other"] {
+        #expect(CaptureLibraryQuery("*").isEmpty)
+        for input in ["NOT", #"a" OR *"#, "(test)", "-cat", "name:other"] {
             #expect(try database.search(.init(input)).isEmpty)
         }
         // Reopening uses the same rows. Removing a document prunes its FTS posting too.
@@ -42,7 +43,7 @@ struct CaptureSearchDatabaseTests {
         let rows = [CaptureSearchDocument(id: "invoice", created: firstDay, title: "Safari: Invoice", dateTitle: "Nov 15, 8:13 AM"),
                     CaptureSearchDocument(id: "note", created: later, title: "Desk", paragraphs: "Nov 15")]
         try database.update(rows, complete: true)
-        for raw in ["Nov 15", "15 Nov", "2024-11-15", "11/15", "Nov 15 invoice", "8:13"] {
+        for raw in ["Nov 15", "15 Nov", "2024-11-15", "invoice 2024-11-15", "11/15", "Nov 15 invoice", "8:13"] {
             let query = CaptureLibraryQuery(raw, now: later, calendar: calendar)
             #expect(try database.search(query).map(\.id) == ["invoice"])
         }

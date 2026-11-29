@@ -450,8 +450,10 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
 
     init(_ raw: String, now: Date = .now, calendar: Calendar = .current) {
         let parsed = Self.parse(raw, now: now, calendar: calendar)
-        phrases = parsed.phrases
-        foldedPhrases = phrases.map(Self.wordSequence)
+        let words = parsed.phrases.filter { phrase in phrase.contains { $0.isLetter || $0.isNumber } }
+        let tokens = words.map { ($0, Self.wordSequence($0)) }.filter { !$0.1.isEmpty }
+        phrases = tokens.map(\.0)
+        foldedPhrases = tokens.map(\.1)
         apps = (parsed.operators["app"] ?? []).map(Self.fold)
         tags = (parsed.operators["tag"] ?? []).map(Self.fold)
         dates = parsed.dates
@@ -472,30 +474,54 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)
     private static let relativePeriods = try! NSRegularExpression(pattern: #"(?i)\b(last week|this week|past week|last month)\b"#)
 
+    private static let isoDay = try! NSRegularExpression(pattern: #"(?<!\S)\d{4}-\d{2}-\d{2}(?=$|[\s.,;!?])"#)
+
     private static func detectedInterval(for words: String, date: Date, duration: TimeInterval, now: Date, calendar: Calendar) -> DateInterval? {
         // A bare clock time searches every capture's displayed time, across days.
         if words.range(of: #"^\d{1,2}:\d{2}$"#, options: .regularExpression) != nil { return nil }
         let hasTime = words.range(of: #"\d:\d|[ap]\.?m\.?\b|\bat \d"#, options: .regularExpression) != nil
+        let today = calendar.startOfDay(for: now)
+        let parts = Set(words.split { !$0.isLetter }.map(String.init))
+        let qualifiers: Set<String> = ["on", "from", "last", "next", "this", "at", "am", "pm"]
+        let weekdayNames = parts.subtracting(qualifiers)
+        // NSDataDetector uses the system locale even when the caller supplies a frozen calendar.
+        let namesCalendar = Calendar.current
+        let weekday = zip(namesCalendar.weekdaySymbols, namesCalendar.shortWeekdaySymbols).enumerated().first { _, names in
+            let spellings = [names.0, names.1].map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) }
+            return weekdayNames.count == 1 && spellings.contains(where: weekdayNames.contains)
+        }.map { $0.offset + 1 }
         var day = date
-        if let relative = ["yesterday": -1, "today": 0, "tomorrow": 1].first(where: { words.contains($0.key) }) {
-            day = calendar.date(byAdding: .day, value: relative.value, to: now) ?? date
+        if let relative = ["yesterday": -1, "today": 0, "tomorrow": 1].first(where: { parts.contains($0.key) }) {
+            day = calendar.date(byAdding: .day, value: relative.value, to: today) ?? date
         } else if hasTime && words.range(of: #"^\d{1,2}(:\d{2})?\s*[ap]m$"#, options: .regularExpression) != nil {
-            day = now
-        } else if words.range(of: #"\b(last|next) "#, options: .regularExpression) != nil {
-            let direction: Calendar.SearchDirection = words.hasPrefix("last ") ? .backward : .forward
-            day = calendar.nextDate(after: calendar.startOfDay(for: now), matching: DateComponents(weekday: calendar.component(.weekday, from: date)),
-                                    matchingPolicy: .nextTime, direction: direction) ?? date
+            day = today
+        } else if let weekday {
+            let previous = (calendar.component(.weekday, from: today) - weekday + 7) % 7
+            var offset = -previous
+            if parts.contains("next") { offset += 7 }
+            if previous == 0 && parts.contains("last") { offset = -7 }
+            day = calendar.date(byAdding: .day, value: offset, to: today) ?? date
         } else if words.range(of: #"\b\d{4}\b|\d+[/.-]\d+[/.-]\d+"#, options: .regularExpression) == nil {
-            var parts = calendar.dateComponents([.month, .day], from: date)
-            parts.year = calendar.component(.year, from: now)
-            day = calendar.date(from: parts) ?? date
+            var monthDay = calendar.dateComponents([.month, .day], from: date)
+            // The detector normalizes a leap day to March 1 when the real clock is in a non-leap year.
+            if monthDay.month == 3 && monthDay.day == 1 && words.range(of: #"\b29\b"#, options: .regularExpression) != nil {
+                monthDay.month = 2
+                monthDay.day = 29
+            }
+            guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: today),
+                  let latest = calendar.nextDate(after: tomorrow, matching: monthDay, matchingPolicy: .strict, direction: .backward) else { return nil }
+            day = latest
         }
         if hasTime {
             let clock = calendar.dateComponents([.hour, .minute], from: date)
             day = calendar.date(bySettingHour: clock.hour ?? 0, minute: clock.minute ?? 0, second: 0, of: day) ?? day
+            return duration > 0 ? DateInterval(start: day, duration: duration) : calendar.dateInterval(of: .hour, for: day)
         }
-        if duration > 0 { return DateInterval(start: day, duration: duration) }
-        return calendar.dateInterval(of: hasTime ? .hour : .day, for: day)
+        // The detector's end is the last named day, and "from Nov 15" can carry a nominal one-hour duration.
+        let extraDays = calendar.dateComponents([.day], from: calendar.startOfDay(for: date),
+                                                to: calendar.startOfDay(for: date.addingTimeInterval(duration))).day ?? 0
+        let start = calendar.startOfDay(for: day)
+        return calendar.date(byAdding: .day, value: extraDays + 1, to: start).map { DateInterval(start: start, end: $0) }
     }
 
     private static func extractDates(from text: String, now: Date, calendar: Calendar) -> (words: [String], dates: [Range<Date>]) {
@@ -513,7 +539,12 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
                 hits.append((match.range, interval))
             }
         }
-        for match in detector?.matches(in: text, range: range) ?? [] {
+        var detected = detector?.matches(in: text, range: range) ?? []
+        // In surrounding prose the detector can miss an ISO day it recognizes in isolation.
+        for iso in isoDay.matches(in: text, range: range) where !detected.contains(where: { NSIntersectionRange($0.range, iso.range).length > 0 }) {
+            detected += detector?.matches(in: text, range: iso.range) ?? []
+        }
+        for match in detected {
             guard let span = Range(match.range, in: text), let date = match.date,
                   span.lowerBound == text.startIndex || text[text.index(before: span.lowerBound)].isWhitespace,
                   span.upperBound == text.endIndex || text[span.upperBound].isWhitespace || ".,;!?".contains(text[span.upperBound]),
@@ -584,7 +615,7 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
         guard matchesMetadata(source: source, tags: tags, createdAt: createdAt) else { return false }
         guard !phrases.isEmpty else { return true }
         let words = (fields() + [foldedText].compactMap { $0 }).map { " " + Self.wordSequence($0) + " " }
-        return foldedPhrases.allSatisfy { phrase in !phrase.isEmpty && words.contains { $0.contains(" " + phrase + " ") } }
+        return foldedPhrases.allSatisfy { phrase in words.contains { $0.contains(" " + phrase + " ") } }
     }
     /// Paragraphs that contain a phrase first, each group in its own order.
     func ordered(_ paragraphs: [String]) -> [String] {

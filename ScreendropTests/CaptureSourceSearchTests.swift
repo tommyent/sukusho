@@ -83,6 +83,29 @@ struct CaptureSourceSearchTests {
         #expect(query("İstanbul 123").matches(fields: ["İstanbul １２３"]))
     }
 
+    @Test func datesUseTheMostRecentDayAndIncludeTheEndOfWrittenRanges() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        func day(_ year: Int, _ month: Int, _ day: Int) -> Date {
+            calendar.date(from: DateComponents(year: year, month: month, day: day))!
+        }
+        // Tuesday in January, deliberately unrelated to the wall clock.
+        let now = day(2027, 1, 5)
+        func ranges(_ input: String) -> [Range<Date>] {
+            CaptureLibraryQuery(input, now: now, calendar: calendar).dates
+        }
+        #expect(ranges("Nov 15") == [day(2026, 11, 15)..<day(2026, 11, 16)])
+        #expect(ranges("12/31") == [day(2026, 12, 31)..<day(2027, 1, 1)])
+        #expect(ranges("Feb 29") == [day(2024, 2, 29)..<day(2024, 3, 1)])
+        #expect(ranges("Monday") == [day(2027, 1, 4)..<day(2027, 1, 5)])
+        #expect(ranges("Tuesday") == [now..<day(2027, 1, 6)])
+        #expect(ranges("last Tuesday") == [day(2026, 12, 29)..<day(2026, 12, 30)])
+        #expect(ranges("next Tuesday") == [day(2027, 1, 12)..<day(2027, 1, 13)])
+        #expect(ranges("report from Nov 15") == [day(2026, 11, 15)..<day(2026, 11, 16)])
+        #expect(ranges("Nov 15-17") == [day(2026, 11, 15)..<day(2026, 11, 18)])
+        #expect(ranges("invoice 2024-11-15") == [day(2024, 11, 15)..<day(2024, 11, 16)])
+    }
+
     // MARK: Filtering
 
     @Test func onlyWordSearchesNeedTheDisplayFields() {
