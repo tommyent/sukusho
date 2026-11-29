@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 enum CaptureLibraryAction: String {
@@ -54,7 +55,7 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
     /// The card for an entry, given whether it's selected and a callback for
     /// where its title is drawn (clicking the title renames).
     var sections: [LibraryCollectionSection] = []
-    var listRowHeight: (Entry) -> CGFloat = { _ in LibraryGridMetrics.captureListRowHeight }
+    var listRowHeight: (Entry) -> CGFloat = { _ in LibraryListMetrics.captureRowHeight }
     let cell: (Entry, Bool, @escaping (CGRect) -> Void) -> AnyView
     /// The context menu, for the number of selected entries.
     let menu: (Int) -> [LibraryMenuItem]
@@ -67,9 +68,12 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = LibraryFadingScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = false
+        scrollView.onWidthChange = { [weak coordinator = context.coordinator] width in
+            coordinator?.listSheetState.detailWidth = width
+        }
         let collection = LibraryCollectionView()
         collection.takesInitialFocus = takesInitialFocus
         collection.autoresizingMask = [.width]
@@ -115,16 +119,22 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         let old = coordinator.parent
         coordinator.parent = self
         guard let collection = coordinator.collection else { return }
+        let floatingChrome = FloatingGlassChrome.isEnabled(in: context.environment)
+        if let fading = scrollView as? LibraryFadingScrollView {
+            fading.fadesBottom = layout == .list && floatingChrome
+        }
         if coordinator.headerPlates != context.environment.overGlassPicture {
             coordinator.headerPlates = context.environment.overGlassPicture
             for case let header as LibrarySectionHeader in collection.visibleSupplementaryViews(ofKind: NSCollectionView.elementKindSectionHeader) {
                 header.plate.isHidden = !coordinator.headerPlates
             }
         }
-        let footerInset: CGFloat = FloatingGlassChrome.isEnabled(in: context.environment) ? 40 : 0
+        let footerInset: CGFloat = floatingChrome
+            ? (layout == .list ? LibraryListMetrics.floatingFooterInset : 40)
+            : 0
         if let flow = collection.collectionViewLayout as? LibraryCollectionLayout,
            flow.floatingFooterInset != footerInset {
-            // The floating footer pills (32 pt tall + 8 pt bottom inset) sit over the collection.
+            // The floating footer pills (32 pt tall + 8 pt bottom inset) sit over the collection; list mode also fades 54 pt above them.
             flow.floatingFooterInset = footerInset
             flow.invalidateLayout()
         }
@@ -138,14 +148,17 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
             coordinator.order = LibraryDisplayOrder(sectionCounts: sections.isEmpty ? [items.count] : sections.map(\.count))
             (collection.collectionViewLayout as? LibraryCollectionLayout)?.order = coordinator.order
             coordinator.indices = Dictionary(items.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+            coordinator.rebuildRowYOffsets()
             if inPlace {
                 for path in collection.indexPathsForVisibleItems() {
                     if let item = collection.item(at: path) { coordinator.configure(item, at: path) }
                 }
             } else {
-                (collection.collectionViewLayout as? LibraryCollectionLayout)?.displayLayout = layout
-                (collection.collectionViewLayout as? LibraryCollectionLayout)?.headerReferenceSize =
-                    sections.isEmpty ? .zero : NSSize(width: 1, height: 28)
+                if let flow = collection.collectionViewLayout as? LibraryCollectionLayout {
+                    flow.displayLayout = layout
+                    flow.hasSections = !sections.isEmpty
+                    flow.headerReferenceSize = sections.isEmpty ? .zero : NSSize(width: 1, height: layout == .list ? 26 : 28)
+                }
                 collection.reloadData()
                 collection.collectionViewLayout?.invalidateLayout()
             }
@@ -158,6 +171,9 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
             coordinator.indices[id].map { coordinator.order.paths[$0] }
         })
         if collection.selectionIndexPaths != paths { collection.selectionIndexPaths = paths }
+        if coordinator.listSheetState.selectedIDs != selection {
+            coordinator.listSheetState.selectedIDs = selection
+        }
     }
 
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
@@ -178,11 +194,33 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         var headerPlates = false
         var order = LibraryDisplayOrder(sectionCounts: [])
         var indices: [String: Int] = [:]
+        var rowYOffsets: [CGFloat] = []
+        let listSheetState = LibraryListSheetState()
         private var selectionAnchorID: String?
         private var pendingRange: (anchor: String, end: String)?
         private var menuItems: [LibraryMenuItem] = []
 
         init(_ parent: CaptureLibraryCollection) { self.parent = parent }
+
+        func rebuildRowYOffsets() {
+            var offsets = Array(repeating: CGFloat(0), count: parent.items.count)
+            guard parent.layout == .list else {
+                rowYOffsets = offsets
+                return
+            }
+            var y: CGFloat = 0
+            var currentSection = -1
+            for (flatIndex, path) in order.paths.enumerated() where parent.items.indices.contains(flatIndex) {
+                if path.section != currentSection {
+                    currentSection = path.section
+                    y = 0
+                }
+                offsets[flatIndex] = y
+                let pos = order.sectionPosition(at: path)
+                y += LibraryListMetrics.cellHeight(contentHeight: parent.listRowHeight(parent.items[flatIndex]), position: pos)
+            }
+            rowYOffsets = offsets
+        }
 
         func numberOfSections(in collectionView: NSCollectionView) -> Int {
             max(1, parent.sections.count)
@@ -191,8 +229,8 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         func collectionView(_ collectionView: NSCollectionView, viewForSupplementaryElementOfKind kind: NSCollectionView.SupplementaryElementKind,
                             at indexPath: IndexPath) -> NSView {
             let header = collectionView.makeSupplementaryView(ofKind: kind, withIdentifier: LibrarySectionHeader.identifier, for: indexPath) as! LibrarySectionHeader
-            header.title.stringValue = parent.sections[indexPath.section].title
-            header.plate.isHidden = !headerPlates
+            let section = parent.sections[indexPath.section]
+            header.configure(title: section.title, count: section.count, listMode: parent.layout == .list, showsPlate: headerPlates)
             return header
         }
 
@@ -204,10 +242,11 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
                             sizeForItemAt indexPath: IndexPath) -> NSSize {
             guard let flow = collectionViewLayout as? LibraryCollectionLayout else { return .zero }
             guard flow.displayLayout == .list else { return flow.itemSize }
-            let height = order.index(at: indexPath)
+            let contentHeight = order.index(at: indexPath)
                 .flatMap { parent.items.indices.contains($0) ? parent.listRowHeight(parent.items[$0]) : nil }
-                ?? LibraryGridMetrics.captureListRowHeight
-            return NSSize(width: flow.listRowWidth, height: height)
+                ?? LibraryListMetrics.captureRowHeight
+            let pos = order.sectionPosition(at: indexPath)
+            return NSSize(width: flow.listRowWidth, height: LibraryListMetrics.cellHeight(contentHeight: contentHeight, position: pos))
         }
 
         func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
@@ -234,13 +273,24 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
             guard let cell = item as? LibraryCollectionItem, let index = order.index(at: indexPath), parent.items.indices.contains(index) else { return }
             let entry = parent.items[index]
             let draw = parent.cell
+            let previousID = order.previousIndexInSection(before: indexPath)
+                .flatMap { parent.items.indices.contains($0) ? parent.items[$0].id : nil }
+            let rowContext = LibraryListRowContext(
+                position: order.sectionPosition(at: indexPath),
+                entryID: entry.id,
+                previousID: previousID,
+                rowYOffset: rowYOffsets.indices.contains(index) ? rowYOffsets[index] : 0,
+                sheetState: listSheetState
+            )
             cell.configure { [weak self] selected, onTitleFrame in
-                AnyView(draw(entry, selected, onTitleFrame).environment(\.selectLibraryCell) { [weak self] in
-                    guard let self, let collection, let index = indices[entry.id] else { return }
-                    collection.window?.makeFirstResponder(collection)
-                    collection.selectionIndexPaths = [order.paths[index]]
-                    selectionChanged()
-                })
+                AnyView(draw(entry, selected, onTitleFrame)
+                    .environment(\.libraryListRowContext, rowContext)
+                    .environment(\.selectLibraryCell) { [weak self] in
+                        guard let self, let collection, let index = indices[entry.id] else { return }
+                        collection.window?.makeFirstResponder(collection)
+                        collection.selectionIndexPaths = [order.paths[index]]
+                        selectionChanged()
+                    })
             }
         }
 
@@ -262,10 +312,12 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
 
         fileprivate func selectionChanged() {
             guard !updating, let collection else { return }
-            parent.selection = Set(collection.selectionIndexPaths.compactMap {
+            let ids = Set(collection.selectionIndexPaths.compactMap {
                 order.index(at: $0).map { parent.items[$0].id }
             })
-            if parent.selection.count == 1 { selectionAnchorID = parent.selection.first }
+            parent.selection = ids
+            if listSheetState.selectedIDs != ids { listSheetState.selectedIDs = ids }
+            if ids.count == 1 { selectionAnchorID = ids.first }
         }
 
         func handleMouseSelection(_ event: NSEvent) {
@@ -513,11 +565,69 @@ struct LibraryCollectionSection: Equatable {
     let count: Int
 }
 
+/// Scroll view that softly fades the bottom `54 pt` of the list above the floating footer pills (sd-an2y)
+/// and reports viewport width changes so list rows step through the 5-tier narrowing ladder.
+private final class LibraryFadingScrollView: NSScrollView {
+    var fadesBottom = false {
+        didSet {
+            guard oldValue != fadesBottom else { return }
+            updateFadeMask()
+        }
+    }
+    var onWidthChange: ((CGFloat) -> Void)?
+    private var lastReportedWidth: CGFloat = 0
+    private let fadeMask = CAGradientLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        fadeMask.isGeometryFlipped = true
+        fadeMask.colors = [
+            NSColor.black.cgColor,
+            NSColor.black.cgColor,
+            NSColor.black.withAlphaComponent(0.12).cgColor,
+            NSColor.clear.cgColor,
+        ]
+        fadeMask.startPoint = CGPoint(x: 0.5, y: 0)
+        fadeMask.endPoint = CGPoint(x: 0.5, y: 1)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        updateFadeMask()
+        let width = contentSize.width
+        if width > 0, abs(width - lastReportedWidth) > 0.5 {
+            lastReportedWidth = width
+            let notify = onWidthChange
+            DispatchQueue.main.async { notify?(width) }
+        }
+    }
+
+    private func updateFadeMask() {
+        let h = bounds.height
+        guard fadesBottom, h > LibraryListMetrics.sheetBottomFadeHeight else {
+            layer?.mask = nil
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fadeMask.frame = bounds
+        let fadeStart = max(0, (h - LibraryListMetrics.sheetBottomFadeHeight) / h)
+        let fadeKnee = max(fadeStart, (h - 14) / h)
+        fadeMask.locations = [0, NSNumber(value: fadeStart), NSNumber(value: fadeKnee), 1]
+        layer?.mask = fadeMask
+        CATransaction.commit()
+    }
+}
+
 private final class LibrarySectionHeader: NSView, NSCollectionViewElement {
     static let identifier = NSUserInterfaceItemIdentifier("LibrarySectionHeader")
     let title = NSTextField(labelWithString: "")
     /// Glass: the opaque chrome behind the title, as under the empty pages' text, so it never sits on the bare picture.
     let plate = NSBox()
+    private var leadingConstraint: NSLayoutConstraint?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -531,12 +641,39 @@ private final class LibrarySectionHeader: NSView, NSCollectionViewElement {
         plate.translatesAutoresizingMaskIntoConstraints = false
         addSubview(plate)
         addSubview(title)
-        NSLayoutConstraint.activate([title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: LibraryGridMetrics.edgeMargin),
+        let leading = title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: LibraryGridMetrics.edgeMargin)
+        leadingConstraint = leading
+        NSLayoutConstraint.activate([leading,
                                      title.bottomAnchor.constraint(equalTo: bottomAnchor),
                                      plate.leadingAnchor.constraint(equalTo: title.leadingAnchor, constant: -8),
                                      plate.trailingAnchor.constraint(equalTo: title.trailingAnchor, constant: 8),
                                      plate.topAnchor.constraint(equalTo: title.topAnchor, constant: -3),
                                      plate.bottomAnchor.constraint(equalTo: title.bottomAnchor, constant: 3)])
+    }
+
+    func configure(title text: String, count: Int, listMode: Bool, showsPlate: Bool) {
+        plate.isHidden = !showsPlate
+        if listMode {
+            leadingConstraint?.constant = LibraryListMetrics.sheetHorizontalMargin + 6
+            plate.cornerRadius = 9
+            let baseFont = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+            let countFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+            let attributed = NSMutableAttributedString(
+                string: text,
+                attributes: [.font: baseFont, .foregroundColor: NSColor.secondaryLabelColor]
+            )
+            attributed.append(NSAttributedString(
+                string: " · \(count.formatted())",
+                attributes: [.font: countFont, .foregroundColor: NSColor.tertiaryLabelColor]
+            ))
+            title.attributedStringValue = attributed
+        } else {
+            leadingConstraint?.constant = LibraryGridMetrics.edgeMargin
+            plate.cornerRadius = 7
+            title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+            title.textColor = .labelColor
+            title.stringValue = text
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -545,6 +682,7 @@ private final class LibrarySectionHeader: NSView, NSCollectionViewElement {
 final class LibraryCollectionLayout: NSCollectionViewFlowLayout {
     var order = LibraryDisplayOrder(sectionCounts: [])
     var displayLayout: CaptureLibraryLayout = .grid
+    var hasSections = false
     /// Grid cell width, from the Library's card size slider.
     var cardWidth: CGFloat = 220
     /// Extra scroll room at the bottom when the floating footer pills sit over the collection, so the last row
@@ -566,15 +704,12 @@ final class LibraryCollectionLayout: NSCollectionViewFlowLayout {
     }
 
     var listRowWidth: CGFloat {
-        max(1, availableWidth - 32)
+        max(1, availableWidth - 2 * LibraryListMetrics.sheetHorizontalMargin)
     }
 
     override func prepare() {
         let width = availableWidth
         preparedWidth = width
-        sectionInset = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
-        minimumInteritemSpacing = 16
-        minimumLineSpacing = displayLayout == .grid ? 16 : 6
         if displayLayout == .grid {
             // LibraryGridMetrics: one card width, Finder-like gaps, the rest to centred margins.
             // A part-filled last row keeps to the same columns.
@@ -585,7 +720,16 @@ final class LibraryCollectionLayout: NSCollectionViewFlowLayout {
             sectionInset = NSEdgeInsets(top: LibraryGridMetrics.edgeMargin, left: metrics.leftInset,
                                         bottom: LibraryGridMetrics.edgeMargin, right: metrics.rightInset)
         } else {
-            itemSize = CGSize(width: listRowWidth, height: LibraryGridMetrics.captureListRowHeight)
+            // Grouped sheets: 0 pt line spacing connects rows seamlessly into one sheet per section.
+            minimumInteritemSpacing = 0
+            minimumLineSpacing = 0
+            sectionInset = NSEdgeInsets(
+                top: hasSections ? 6 : 12,
+                left: LibraryListMetrics.sheetHorizontalMargin,
+                bottom: 14,
+                right: LibraryListMetrics.sheetHorizontalMargin
+            )
+            itemSize = CGSize(width: listRowWidth, height: LibraryListMetrics.captureRowHeight)
         }
         super.prepare()
     }
@@ -678,9 +822,11 @@ extension EnvironmentValues {
 
 struct LibraryCellContent: View {
     @Environment(\.selectLibraryCell) private var selectCell
+    @Environment(\.libraryListRowContext) private var listContext
     let item: CaptureLibraryItem?
     let selected: Bool
     var layout: CaptureLibraryLayout = .grid
+    var inSavedPage: Bool = false
     var onTitleFrame: (CGRect) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
@@ -688,25 +834,21 @@ struct LibraryCellContent: View {
     var body: some View {
         Group {
             if let item {
-                // The picture as a chip on the card, the caption under it on two lines, lined up with its left edge.
+                let upload = CloudLibraryModel.shared.upload(for: item.cloudURL)
+                let cardMarks = LibraryCardMarks(
+                    captureLink: item.cloudURL,
+                    upload: upload,
+                    tall: item.isTall,
+                    recordingLength: item.isVideo ? item.durationText : nil
+                )
                 Group {
                     if layout == .list {
-                        HStack(spacing: 12) {
-                            CaptureLibraryThumbnail(item: item).frame(width: 84, height: 52)
-                            labels(item)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 12)
+                        listRow(item, cardMarks: cardMarks)
+                            .modifier(LibraryListRowChrome(selected: selected, hovering: isHovering, dividerLeadingInset: 78))
                     } else {
-                        LibraryGridCard(marks: LibraryCardMarks(captureLink: item.cloudURL,
-                            upload: CloudLibraryModel.shared.upload(for: item.cloudURL), tall: item.isTall,
-                            recordingLength: item.isVideo ? item.durationText : nil),
-                            cloudAction: {
-                                let model = CaptureLibraryModel.shared
-                                model.selection = [item.id]
-                                if item.cloudURL != nil { model.copyLink(item) }
-                                else { model.pendingCloudUpload = item }
-                            }, cloudEnabled: item.cloudURL != nil || CloudUploader.shared.isConfigured) {
+                        LibraryGridCard(marks: cardMarks,
+                            cloudAction: { cloudAction(for: item) },
+                            cloudEnabled: item.cloudURL != nil || CloudUploader.shared.isConfigured) {
                             CaptureLibraryThumbnail(item: item, showsTopOfTall: true)
                         } caption: {
                             LibraryGridCaption(date: item.createdAt, sourceIcon: ClipboardHistoryModel.shared.libraryCardIcon(item.source?.bundleIdentifier),
@@ -722,25 +864,27 @@ struct LibraryCellContent: View {
                                 }
                             }
                         }
+                        .modifier(LibraryCardSurface(layout: .grid, selected: selected, hovering: isHovering))
                     }
                 }
-                .modifier(LibraryCardSurface(layout: layout, selected: selected, hovering: isHovering))
-                .onHover { isHovering = $0 }
+                .onHover { hovering in
+                    isHovering = hovering
+                    if layout == .list, let state = listContext.sheetState {
+                        if hovering { state.hoveredID = listContext.entryID }
+                        else if state.hoveredID == listContext.entryID { state.hoveredID = nil }
+                    }
+                }
                 .onChange(of: item.id) { _, _ in isHovering = false }
                 .animation(reduceMotion ? nil : .hover, value: selected)
                 .animation(reduceMotion ? nil : .hover, value: isHovering)
                 .accessibilityElement(children: isRenaming(item) ? .contain : .ignore)
-                .accessibilityLabel("\(layout == .grid ? item.gridTitle : item.title), \(item.kindTitle), \(layout == .grid ? item.dateTitle : item.subtitle)"
-                    + (item.isVideo ? ", \(item.durationText)" : "")
-                    + (item.cloudURL != nil ? ", shared" : "")
-                    + (layout == .grid || item.tags.isEmpty ? "" : ", tags: \(item.tags.joined(separator: ", "))")
-                    + agentPromptDescription(item))
+                .accessibilityLabel(spokenLabel(for: item, upload: upload))
                 .accessibilityAddTraits(selected ? [.isSelected] : [])
                 .accessibilityAction { selectCell() }
                 .accessibilityActions {
                     Button("Open") { act(.edit, on: item) }
                     Button("Quick Look") { act(.preview, on: item) }
-                    if layout == .grid, !item.isSaved, !CaptureLibraryModel.shared.isBusy {
+                    if !item.isSaved, !CaptureLibraryModel.shared.isBusy {
                         Button("Move to Saved") { CaptureLibraryModel.shared.moveToSaved([item]) }
                     }
                     Button("Rename") { CaptureLibraryModel.shared.beginRename(item, at: .card) }
@@ -760,6 +904,109 @@ struct LibraryCellContent: View {
     }
 
     private static let cellSpace = "LibraryCell"
+
+    private func cloudAction(for item: CaptureLibraryItem) {
+        let model = CaptureLibraryModel.shared
+        model.selection = [item.id]
+        if item.cloudURL != nil { model.copyLink(item) }
+        else { model.pendingCloudUpload = item }
+    }
+
+    private func listRow(_ item: CaptureLibraryItem, cardMarks: LibraryCardMarks) -> some View {
+        let density = listContext.density
+        let rowMarks = LibraryListRowMarks(
+            cardMarks: cardMarks,
+            hasDraft: item.hasDraft,
+            hasEdits: item.hasEdits,
+            canMoveToSaved: !item.isSaved && !inSavedPage && !CaptureLibraryModel.shared.isBusy,
+            canShareToCloud: item.cloudURL == nil && CloudUploader.shared.isConfigured,
+            tags: item.tags,
+            density: density
+        )
+        let dateText = density.usesCompactDate ? LibraryListMetrics.compactDate(item.createdAt) : item.dateTitle
+
+        return LibraryListRowLayout(leadingWidth: 56) {
+            LibraryListThumbnailFrame(width: 56, height: 36, cornerPill: rowMarks.cornerPill) {
+                CaptureLibraryThumbnail(item: item, showsTopOfTall: true)
+            }
+        } line1: {
+            HStack(spacing: 5) {
+                if isRenaming(item) {
+                    CaptureNameField(id: item.id, location: .card, font: .system(size: 13, weight: .medium), placeholder: item.gridTitle)
+                } else {
+                    Text(item.gridTitle)
+                        .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.cellSpace)) } action: { onTitleFrame($0) }
+                }
+                if let status = rowMarks.line1Status {
+                    LibraryListLine1Status(status: status)
+                }
+                if item.session != nil {
+                    AgentPromptCardMark(item: item, size: 15).id(item.id).fixedSize()
+                }
+            }
+        } line2: {
+            HStack(spacing: 5) {
+                if let icon = ClipboardHistoryModel.shared.appIcon(item.source?.bundleIdentifier) {
+                    Image(nsImage: icon).resizable().frame(width: 12, height: 12)
+                }
+                Text(captureLine2Text(item, density: density))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                LibraryListTagChips(visibleTags: rowMarks.visibleTags, overflowCount: rowMarks.overflowTagCount)
+            }
+        } trailing: {
+            LibraryListRightRail(
+                marks: rowMarks,
+                density: density,
+                hovering: isHovering,
+                dateText: dateText,
+                onMoveToSaved: (!item.isSaved && !inSavedPage && !CaptureLibraryModel.shared.isBusy)
+                    ? { CaptureLibraryModel.shared.moveToSaved([item]) } : nil,
+                onCloudAction: (item.cloudURL != nil || CloudUploader.shared.isConfigured)
+                    ? { cloudAction(for: item) } : nil
+            )
+        }
+    }
+
+    private func captureLine2Text(_ item: CaptureLibraryItem, density: LibraryListRowDensity) -> String {
+        var parts: [String] = []
+        if inSavedPage {
+            parts.append(item.isVideo ? "Recording" : "Screenshot")
+            if let app = item.source?.appName, !app.isEmpty { parts.append(app) }
+        } else {
+            parts.append(item.source?.appName ?? (item.isVideo ? "Recording" : "Screenshot"))
+        }
+        if density.showsLine2Specs, item.pixelWidth > 0, item.pixelHeight > 0 {
+            parts.append(item.dimensions)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func spokenLabel(for item: CaptureLibraryItem, upload: CloudUpload?) -> String {
+        var parts: [String] = [
+            item.gridTitle,
+            item.kindTitle,
+            item.dateTitle,
+        ]
+        if item.isVideo { parts.append(item.durationText) }
+        if item.hasDraft { parts.append("unsaved draft") }
+        else if item.hasEdits { parts.append("edited") }
+        if item.cloudURL != nil { parts.append("shared") }
+        if let upload {
+            if let c = CloudUploadText.comments(upload.commentCount) { parts.append(c) }
+            if let l = CloudUploadText.likes(upload.likeCount) { parts.append(l) }
+            if upload.encrypted == true { parts.append("encrypted") }
+            if upload.hasPassword == true { parts.append("password protected") }
+            if let exp = CloudUploadText.expiry(upload.expiresAt) { parts.append(exp) }
+        }
+        if !item.tags.isEmpty { parts.append("tags: \(item.tags.joined(separator: ", "))") }
+        return parts.joined(separator: ", ") + agentPromptDescription(item)
+    }
 
     private func act(_ action: CaptureLibraryAction, on item: CaptureLibraryItem) {
         let model = CaptureLibraryModel.shared
@@ -782,43 +1029,6 @@ struct LibraryCellContent: View {
         let session = CaptureLibraryModel.shared.renameSession
         return session?.id == item.id && session?.location == .card
     }
-
-    private func labels(_ item: CaptureLibraryItem) -> some View {
-        HStack(spacing: 6) {
-            titleAndSubtitle(item)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if item.session != nil {
-                // A reused cell must not animate the last capture's circle into this one.
-                AgentPromptCardMark(item: item).id(item.id)
-            }
-        }
-    }
-
-    private func titleAndSubtitle(_ item: CaptureLibraryItem) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                if isRenaming(item) {
-                    CaptureNameField(id: item.id, location: .card, font: .system(size: 13, weight: .medium), placeholder: item.automaticTitle)
-                } else {
-                    // Cut at the end, so the app's name in "Finder: Sukusho Dev" stays whole (Fable 15 #4).
-                    Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.tail)
-                        .libraryRaisedText()
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.cellSpace)) } action: { onTitleFrame($0) }
-                }
-                if item.hasDraft { Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.orange) }
-            }
-            HStack(spacing: 4) {
-                // The app the capture came from, as clipboard cards show it (owner, 2026-11-17).
-                if let icon = ClipboardHistoryModel.shared.appIcon(item.source?.bundleIdentifier) {
-                    Image(nsImage: icon).resizable().frame(width: 13, height: 13)
-                        .libraryRaisedIcon(ringed: ClipboardHistoryModel.shared.appIconIsLight(item.source?.bundleIdentifier))
-                }
-                Text(item.subtitle).lineLimit(1).libraryRaisedText()
-            }
-            .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
 }
 
 /// A recording's Agent Prompt circle, at the right of its card's title, where

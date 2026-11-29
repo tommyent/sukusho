@@ -37,11 +37,11 @@ struct LibraryClipCollection: View {
             selection: selection, isBusy: library.isBusy,
             accessibilityLabel: isSavedPage ? "Saved" : clipboard.showsSnippets ? "Snippets" : "Clipboard",
             sections: sections,
-            listRowHeight: { LibraryGridMetrics.listRowHeight(isClip: $0.clipEntry != nil) },
+            listRowHeight: { $0.clipEntry != nil ? LibraryListMetrics.clipRowHeight : LibraryListMetrics.captureRowHeight },
             cell: { card, selected, titleFrame in
                 switch card {
                 case .capture(let item):
-                    AnyView(LibraryCellContent(item: item, selected: selected, layout: layout, onTitleFrame: titleFrame))
+                    AnyView(LibraryCellContent(item: item, selected: selected, layout: layout, inSavedPage: isSavedPage, onTitleFrame: titleFrame))
                 case .clip(let entry):
                     AnyView(clipView(entry, selected: selected))
                 }
@@ -64,7 +64,7 @@ struct LibraryClipCollection: View {
 
     @ViewBuilder private func clipView(_ entry: ClipboardEntry, selected: Bool) -> some View {
         if layout == .list {
-            ClipboardListRow(entry: entry, model: clipboard, isSelected: selected)
+            ClipboardListRow(entry: entry, model: clipboard, isSelected: selected, inSavedPage: isSavedPage)
         } else {
             ClipboardCard(entry: entry, model: clipboard, isSelected: selected)
         }

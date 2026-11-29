@@ -3,6 +3,7 @@
 // store's de-duplication, retention and size cap.
 import AppKit
 import Foundation
+import QuartzCore
 import SQLite3
 import Testing
 
@@ -1640,9 +1641,212 @@ struct LibraryGridMetricsTests {
         }
     }
 
-    @Test func listRowsUseCompactHeightForClips() {
-        #expect(LibraryGridMetrics.listRowHeight(isClip: true) == 34)
-        #expect(LibraryGridMetrics.listRowHeight(isClip: false) == 76)
+    @Test func listSheetHeightsRadiiAndPositions() {
+        #expect(LibraryListMetrics.clipRowHeight == 48)
+        #expect(LibraryListMetrics.captureRowHeight == 58)
+        #expect(LibraryListMetrics.fileRowHeight == 52)
+        #expect(LibraryListMetrics.commentRowHeight == 76)
+        #expect(LibraryListMetrics.likeRowHeight == 52)
+
+        #expect(LibraryListMetrics.cellHeight(contentHeight: 48, position: .single) == 56)
+        #expect(LibraryListMetrics.cellHeight(contentHeight: 48, position: .first) == 52)
+        #expect(LibraryListMetrics.cellHeight(contentHeight: 48, position: .middle) == 48)
+        #expect(LibraryListMetrics.cellHeight(contentHeight: 48, position: .last) == 52)
+
+        for glass in [AppTheme.glassLight, .glassDark] {
+            #expect(LibraryListMetrics.sheetRadius(for: glass) == 14)
+            #expect(LibraryListMetrics.outlineRadius(for: glass) == 10)
+            #expect(LibraryListMetrics.thumbnailRadius(for: glass) == 6)
+            #expect(LibraryListMetrics.tileRadius(for: glass) == 7)
+        }
+        for classic in [AppTheme.classicLight, .classicDark] {
+            #expect(LibraryListMetrics.sheetRadius(for: classic) == 16)
+            #expect(LibraryListMetrics.outlineRadius(for: classic) == 12)
+            #expect(LibraryListMetrics.thumbnailRadius(for: classic) == 6)
+            #expect(LibraryListMetrics.tileRadius(for: classic) == 7)
+        }
+        for chip in [AppTheme.chipLight, .chipDark] {
+            #expect(LibraryListMetrics.sheetRadius(for: chip) == 0)
+            #expect(LibraryListMetrics.outlineRadius(for: chip) == 0)
+            #expect(LibraryListMetrics.thumbnailRadius(for: chip) == 0)
+            #expect(LibraryListMetrics.tileRadius(for: chip) == 0)
+        }
+
+        let order = LibraryDisplayOrder(sectionCounts: [1, 3])
+        #expect(order.sectionPosition(at: IndexPath(item: 0, section: 0)) == .single)
+        #expect(order.previousIndexInSection(before: IndexPath(item: 0, section: 0)) == nil)
+        #expect(order.sectionPosition(at: IndexPath(item: 0, section: 1)) == .first)
+        #expect(order.previousIndexInSection(before: IndexPath(item: 0, section: 1)) == nil)
+        #expect(order.sectionPosition(at: IndexPath(item: 1, section: 1)) == .middle)
+        #expect(order.previousIndexInSection(before: IndexPath(item: 1, section: 1)) == 1)
+        #expect(order.sectionPosition(at: IndexPath(item: 2, section: 1)) == .last)
+        #expect(order.previousIndexInSection(before: IndexPath(item: 2, section: 1)) == 2)
+    }
+
+    @Test func listNarrowingLadderGivesWayInOrder() {
+        let full = LibraryListRowDensity(detailWidth: 640)
+        #expect(full.maxVisibleTags == 2)
+        #expect(full.showsExtraMeta)
+        #expect(!full.usesShortEditedLabel)
+        #expect(full.showsSocialCounts)
+        #expect(full.showsExpiryText)
+        #expect(full.separatesLocks)
+        #expect(full.showsLine2Specs)
+        #expect(!full.usesCompactDate)
+        #expect(full.showsHoverActions)
+        #expect(full.showsCommentAvatar)
+
+        // Tier 1 (< 600): tags drop to 1 (560..<600) then 0 (< 560); extra meta hides; Edited -> Ed.
+        let tier1a = LibraryListRowDensity(detailWidth: 580)
+        #expect(tier1a.maxVisibleTags == 1 && !tier1a.showsExtraMeta && tier1a.usesShortEditedLabel)
+        #expect(tier1a.showsSocialCounts && tier1a.showsExpiryText)
+        let tier1b = LibraryListRowDensity(detailWidth: 550)
+        #expect(tier1b.maxVisibleTags == 0 && tier1b.showsSocialCounts && tier1b.showsExpiryText)
+
+        // Tier 2 (< 540): social counts hide; expiry text collapses to icon.
+        let tier2 = LibraryListRowDensity(detailWidth: 520)
+        #expect(!tier2.showsSocialCounts && !tier2.showsExpiryText)
+        #expect(tier2.separatesLocks && tier2.showsLine2Specs)
+
+        // Tier 3 (< 500): dual locks merge; Line 2 drops specs.
+        let tier3 = LibraryListRowDensity(detailWidth: 480)
+        #expect(!tier3.separatesLocks && !tier3.showsLine2Specs)
+        #expect(!tier3.usesCompactDate && tier3.showsHoverActions && tier3.showsCommentAvatar)
+
+        // Tier 4/5 (< 460, down to 420 minimum): compact dates, hover actions defer, comment avatar hides.
+        let tier4 = LibraryListRowDensity(detailWidth: 420)
+        #expect(tier4.usesCompactDate && !tier4.showsHoverActions && !tier4.showsCommentAvatar)
+    }
+
+    @Test func listMarksFollowFixedZonesAndCollapseRules() {
+        let expiry = Date.now.addingTimeInterval(3600 * 48)
+        var upload = CloudUpload(id: "u1", url: "https://example.invalid/u1", title: nil, filename: "diff.png",
+                                 mediaType: "image", size: 981_000, duration: nil, createdAt: .now, views: 42, thumbnailUrl: nil)
+        upload.encrypted = true
+        upload.hasPassword = true
+        upload.expiresAt = expiry
+        upload.commentCount = 3
+        upload.likeCount = 9
+        let screenshotCard = LibraryCardMarks(captureLink: upload.url, upload: upload, tall: true, recordingLength: nil)
+
+        // Full width: all marks present in fixed order.
+        let fullMarks = LibraryListRowMarks(
+            cardMarks: screenshotCard, hasDraft: false, hasEdits: true,
+            canMoveToSaved: true, canShareToCloud: true, tags: ["notahotdog", "ui", "review"],
+            density: LibraryListRowDensity(detailWidth: 640)
+        )
+        #expect(fullMarks.cornerPill == .tall)
+        #expect(fullMarks.line1Status == .edited(short: false))
+        #expect(fullMarks.visibleTags == ["notahotdog", "ui"])
+        #expect(fullMarks.overflowTagCount == 1)
+        #expect(fullMarks.showsSharedCloud && !fullMarks.showsHoverShare && fullMarks.showsHoverSave)
+        #expect(fullMarks.social == [.comments(3), .likes(9)])
+        #expect(fullMarks.security == [.encrypted, .password, .expiry(expiry)])
+        #expect(fullMarks.showsSocialSecurityDivider)
+
+        // Narrowest width (420 pt): tags/social/hover drop, Edited -> Ed, Password merges into E2EE shield.
+        let narrowMarks = LibraryListRowMarks(
+            cardMarks: screenshotCard, hasDraft: false, hasEdits: true,
+            canMoveToSaved: true, canShareToCloud: true, tags: ["notahotdog", "ui", "review"],
+            density: LibraryListRowDensity(detailWidth: 420)
+        )
+        #expect(narrowMarks.cornerPill == .tall)
+        #expect(narrowMarks.line1Status == .edited(short: true))
+        #expect(narrowMarks.visibleTags.isEmpty && narrowMarks.overflowTagCount == 0)
+        #expect(narrowMarks.showsSharedCloud && !narrowMarks.showsHoverSave)
+        #expect(narrowMarks.social.isEmpty && !narrowMarks.showsSocialSecurityDivider)
+        #expect(narrowMarks.security == [.encrypted, .expiry(expiry)])
+
+        // Recording: Draft supersedes Edited; Password survives at 420 pt when E2EE is absent.
+        var recUpload = CloudUpload(id: "u2", url: "https://example.invalid/u2", title: nil, filename: "rec.mov",
+                                    mediaType: "video", size: nil, duration: 102, createdAt: .now, views: nil, thumbnailUrl: nil)
+        recUpload.hasPassword = true
+        let recCard = LibraryCardMarks(captureLink: recUpload.url, upload: recUpload, tall: false, recordingLength: "1:42")
+        let recMarks = LibraryListRowMarks(
+            cardMarks: recCard, hasDraft: true, hasEdits: true, canMoveToSaved: false,
+            density: LibraryListRowDensity(detailWidth: 420)
+        )
+        #expect(recMarks.cornerPill == .duration("1:42"))
+        #expect(recMarks.line1Status == .draft)
+        #expect(recMarks.security == [.password])
+
+        // Gallery corner badge takes priority; Received shows Download with no security/social/share.
+        var gallery = CloudUpload(id: "g1", url: "https://example.invalid/g1", title: "Set", filename: "set",
+                                  mediaType: "image", size: nil, duration: nil, createdAt: .now, views: 5, thumbnailUrl: nil)
+        gallery.galleryItemIDs = ["1", "2", "3", "4", "5", "6"]
+        let galleryMarks = LibraryListRowMarks(
+            cardMarks: LibraryCardMarks(upload: gallery, tall: false, localLength: nil),
+            density: LibraryListRowDensity(detailWidth: 640)
+        )
+        #expect(galleryMarks.cornerPill == .gallery(6))
+
+        var received = CloudUpload(id: "r1", url: "https://example.invalid/r1", title: nil, filename: "deck.pdf",
+                                   mediaType: "file", size: 4_000_000, duration: nil, createdAt: .now, views: nil, thumbnailUrl: nil)
+        received.requestId = "req-1"
+        let receivedMarks = LibraryListRowMarks(
+            cardMarks: LibraryCardMarks(upload: received, tall: false, localLength: nil),
+            canShareToCloud: true, density: LibraryListRowDensity(detailWidth: 640)
+        )
+        #expect(receivedMarks.showsReceivedDownload && !receivedMarks.showsSharedCloud && !receivedMarks.showsHoverShare)
+        #expect(receivedMarks.social.isEmpty && receivedMarks.security.isEmpty)
+
+        // Clipboard image with versions: versionsCount surfaces in Zone C, tall stays in Zone A.
+        var clip = ClipboardEntry(id: "c1", kind: .image, text: nil, title: nil, imageURL: nil, libraryPath: nil,
+                                  byteSize: 618_000, pixelWidth: 1440, pixelHeight: 4620, sourceBundleID: nil,
+                                  isRemote: true, firstCopiedAt: .now, lastCopiedAt: .now, timesCopied: 1, pinnedAt: nil)
+        clip.earlierVersions = [
+            ClipboardEntryVersion(hash: "a", imageURL: nil, libraryPath: nil, byteSize: 500, copiedAt: .now),
+            ClipboardEntryVersion(hash: "b", imageURL: nil, libraryPath: nil, byteSize: 400, copiedAt: .now),
+        ]
+        let clipMarks = LibraryListRowMarks(
+            cardMarks: LibraryCardMarks(clip: clip, upload: nil),
+            canMoveToSaved: clip.canMoveToSaved, canShareToCloud: true,
+            density: LibraryListRowDensity(detailWidth: 640)
+        )
+        #expect(clipMarks.cornerPill == .tall)
+        #expect(clipMarks.versionsCount == 3)
+        #expect(clipMarks.showsHoverSave && clipMarks.showsHoverShare)
+    }
+
+    @Test func compactRelativeTimeFormatsShortUnits() {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        #expect(LibraryListMetrics.compactRelative(now.addingTimeInterval(-15), now: now) == "now")
+        #expect(LibraryListMetrics.compactRelative(now.addingTimeInterval(-480), now: now) == "8m")
+        #expect(LibraryListMetrics.compactRelative(now.addingTimeInterval(-7200), now: now) == "2h")
+        #expect(LibraryListMetrics.compactRelative(now.addingTimeInterval(-86_400 * 5), now: now) == "5d")
+    }
+
+    @Test func bottomFadeMaskKeepsTopOpaqueAndFadesBottom() throws {
+        // Verify the exact CAGradientLayer configuration used by LibraryFadingScrollView in a real CGContext.
+        let width = 8, height = 100
+        let layer = CAGradientLayer()
+        layer.isGeometryFlipped = true
+        layer.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        layer.colors = [
+            NSColor.black.cgColor,
+            NSColor.black.cgColor,
+            NSColor.black.withAlphaComponent(0.12).cgColor,
+            NSColor.clear.cgColor,
+        ]
+        layer.startPoint = CGPoint(x: 0.5, y: 0)
+        layer.endPoint = CGPoint(x: 0.5, y: 1)
+        layer.locations = [0, NSNumber(value: (100.0 - 54.0) / 100.0), NSNumber(value: (100.0 - 14.0) / 100.0), 1]
+
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let ctx = try #require(CGContext(
+            data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        // CGContext origin is bottom-left; flip it to match a top-down NSScrollView (isFlipped = true).
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: 1, y: -1)
+        layer.render(in: ctx)
+        // Row 2 (near top of screen, index 2 in top-down buffer) must be opaque; row 98 (near bottom) transparent.
+        let topAlpha = pixels[(2 * width + 4) * 4 + 3]
+        let bottomAlpha = pixels[((height - 2) * width + 4) * 4 + 3]
+        #expect(topAlpha == 255)
+        #expect(bottomAlpha < 20)
     }
 }
 

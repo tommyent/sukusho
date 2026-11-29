@@ -23,13 +23,6 @@ nonisolated struct LibraryGridMetrics: Equatable, Sendable {
     static let captionTopPadding: CGFloat = 8
     /// The original two-row caption plus the space above its title.
     static let captionHeight: CGFloat = 50 + captionTopPadding
-    /// List row heights: captures keep 76 pt; clipboard rows match their 34 pt view so there is no gap between them.
-    static let captureListRowHeight: CGFloat = 76
-    static let clipListRowHeight: CGFloat = 34
-
-    static func listRowHeight(isClip: Bool) -> CGFloat {
-        isClip ? clipListRowHeight : captureListRowHeight
-    }
 
     static func minimumGap(for cellWidth: CGFloat) -> CGFloat { max(20, (cellWidth * 0.2).rounded()) }
     static func maximumGap(for cellWidth: CGFloat) -> CGFloat { max(minimumGap(for: cellWidth), (cellWidth * 0.5).rounded()) }
@@ -126,6 +119,7 @@ nonisolated struct LibraryShadowShape: Shape {
 nonisolated struct LibraryDisplayOrder {
     let paths: [IndexPath]
     private let starts: [Int]
+    private let counts: [Int]
 
     init(sectionCounts: [Int]) {
         var paths: [IndexPath] = []
@@ -135,6 +129,7 @@ nonisolated struct LibraryDisplayOrder {
             paths += (0..<count).map { IndexPath(item: $0, section: section) }
         }
         self.starts = starts
+        self.counts = sectionCounts
         self.paths = paths
     }
 
@@ -146,6 +141,20 @@ nonisolated struct LibraryDisplayOrder {
         guard path.count == 2, starts.indices.contains(path.section) else { return nil }
         let index = starts[path.section] + path.item
         return paths.indices.contains(index) && paths[index] == path ? index : nil
+    }
+
+    func sectionPosition(at path: IndexPath) -> LibraryListRowPosition {
+        guard path.count == 2, counts.indices.contains(path.section) else { return .single }
+        return LibraryListRowPosition(indexInSection: path.item, sectionCount: counts[path.section])
+    }
+
+    func previousIndexInSection(before path: IndexPath) -> Int? {
+        guard path.count == 2, path.item > 0 else { return nil }
+        return index(at: IndexPath(item: path.item - 1, section: path.section))
+    }
+
+    func sectionCount(for section: Int) -> Int {
+        counts.indices.contains(section) ? counts[section] : 0
     }
 }
 
@@ -159,7 +168,7 @@ enum CardMark {
     static let kindSymbol = Color(nsColor: .secondaryLabelColor)
 }
 
-nonisolated enum LibraryClipKind: String {
+nonisolated enum LibraryClipKind: String, Sendable {
     case text, code, link
 
     var symbol: String {
@@ -172,9 +181,9 @@ nonisolated enum LibraryClipKind: String {
 }
 
 /// The pills read left to right within each corner of the picture.
-nonisolated struct LibraryCardMarks {
-    enum CloudState { case unshared, shared, received }
-    enum Pill: Equatable {
+nonisolated struct LibraryCardMarks: Sendable {
+    enum CloudState: Equatable, Sendable { case unshared, shared, received }
+    enum Pill: Equatable, Sendable {
         case encrypted, password, expiry(Date), comments(Int), likes(Int), tall, versions(Int)
         case duration(String), kind(LibraryClipKind), gallery(Int)
     }
@@ -243,4 +252,195 @@ nonisolated struct LibraryCardDensity {
     var showsPillText: Bool { width >= 180 }
     var separatesLocks: Bool { width >= 165 }
     var showsFullDate: Bool { width >= 165 }
+}
+
+/// Glass Sheet list layout metrics, per-page row heights, and per-theme sheet/outline radii (sd-an2y).
+nonisolated enum LibraryListMetrics {
+    static let clipRowHeight: CGFloat = 48
+    static let captureRowHeight: CGFloat = 58
+    static let fileRowHeight: CGFloat = 52
+    static let commentRowHeight: CGFloat = 76
+    static let likeRowHeight: CGFloat = 52
+
+    static let sheetHorizontalMargin: CGFloat = 16
+    static let sheetVerticalPadding: CGFloat = 4
+    static let sheetBottomFadeHeight: CGFloat = 54
+    static let floatingFooterInset: CGFloat = 56
+    static let rowHorizontalInset: CGFloat = 4
+    static let rowVerticalInset: CGFloat = 1
+
+    /// Outer corner radius of a grouped list sheet for the active theme.
+    static func sheetRadius(for theme: AppTheme) -> CGFloat {
+        switch theme.card.recipe {
+        case .flat: 0
+        case .stock: theme.card.radius
+        case .frost: 14
+        }
+    }
+
+    /// Concentric selection outline radius for a row inset inside its sheet.
+    static func outlineRadius(for theme: AppTheme) -> CGFloat {
+        max(0, sheetRadius(for: theme) - rowHorizontalInset)
+    }
+
+    static func thumbnailRadius(for theme: AppTheme) -> CGFloat {
+        theme.card.recipe.flatEdge != nil ? 0 : 6
+    }
+
+    static func tileRadius(for theme: AppTheme) -> CGFloat {
+        theme.card.recipe.flatEdge != nil ? 0 : 7
+    }
+
+    /// Total cell height including the sheet's top/bottom padding on end rows.
+    static func cellHeight(contentHeight: CGFloat, position: LibraryListRowPosition) -> CGFloat {
+        contentHeight + position.topSheetPadding + position.bottomSheetPadding
+    }
+
+    /// Compact date text used at Tier 4 (< 460 pt): "10:03 AM" -> "10:03", "Nov 28, 5:31 PM" -> "Nov 28".
+    static func compactDate(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) {
+            return date.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute(.twoDigits))
+        }
+        let sameYear = calendar.isDate(date, equalTo: now, toGranularity: .year)
+        let style: Date.FormatStyle = sameYear ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year()
+        return date.formatted(style)
+    }
+
+    /// Short relative time for Comments & Likes at Tier 4 (< 460 pt): "8m", "2h", "3d".
+    static func compactRelative(_ date: Date, now: Date = .now) -> String {
+        let seconds = max(0, Int(now.timeIntervalSince(date)))
+        if seconds < 60 { return "now" }
+        if seconds < 3600 { return "\(seconds / 60)m" }
+        if seconds < 86_400 { return "\(seconds / 3600)h" }
+        if seconds < 86_400 * 30 { return "\(seconds / 86_400)d" }
+        return compactDate(date, now: now)
+    }
+}
+
+/// Where a row sits inside its section's grouped sheet.
+nonisolated enum LibraryListRowPosition: Equatable, Sendable {
+    case single, first, middle, last
+
+    init(indexInSection: Int, sectionCount: Int) {
+        if sectionCount <= 1 { self = .single }
+        else if indexInSection <= 0 { self = .first }
+        else if indexInSection >= sectionCount - 1 { self = .last }
+        else { self = .middle }
+    }
+
+    var isFirst: Bool { self == .single || self == .first }
+    var isLast: Bool { self == .single || self == .last }
+    var topSheetPadding: CGFloat { isFirst ? LibraryListMetrics.sheetVerticalPadding : 0 }
+    var bottomSheetPadding: CGFloat { isLast ? LibraryListMetrics.sheetVerticalPadding : 0 }
+}
+
+/// The 5-tier narrowing collapse ladder shared across every Library list page (sd-an2y).
+/// `detailWidth` is the collection's available width (420 pt minimum with the inspector open).
+nonisolated struct LibraryListRowDensity: Equatable, Sendable {
+    let detailWidth: CGFloat
+
+    /// Tier 1 (< 600 pt): tags drop from 2 to 1 (560..<600), then hide (< 560).
+    var maxVisibleTags: Int {
+        if detailWidth >= 600 { return 2 }
+        if detailWidth >= 560 { return 1 }
+        return 0
+    }
+    /// Tier 1 (< 600 pt): views, "Cloud only", "Another device" text, and "file request" suffix hide.
+    var showsExtraMeta: Bool { detailWidth >= 600 }
+    /// Tier 1 (< 600 pt): "Edited" shortens to "Ed".
+    var usesShortEditedLabel: Bool { detailWidth < 600 }
+
+    /// Tier 2 (< 540 pt): social counts hide; expiry text collapses to the hourglass glyph.
+    var showsSocialCounts: Bool { detailWidth >= 540 }
+    var showsExpiryText: Bool { detailWidth >= 540 }
+
+    /// Tier 3 (< 500 pt): dual locks merge into the E2EE shield; Line 2 drops specs.
+    var separatesLocks: Bool { detailWidth >= 500 }
+    var showsLine2Specs: Bool { detailWidth >= 500 }
+
+    /// Tier 4 (< 460 pt): dates/moments shorten, hover actions defer to the context menu, comment avatar hides.
+    var usesCompactDate: Bool { detailWidth < 460 }
+    var showsHoverActions: Bool { detailWidth >= 460 }
+    var showsCommentAvatar: Bool { detailWidth >= 460 }
+}
+
+/// Fixed-zone mark placement for one list row, derived from `LibraryCardMarks` and the active narrowing tier (sd-an2y).
+nonisolated struct LibraryListRowMarks: Equatable, Sendable {
+    enum Line1Status: Equatable, Sendable {
+        case draft
+        case edited(short: Bool)
+    }
+
+    /// Zone A: at most one corner badge on the leading tile/thumbnail (gallery > duration > tall).
+    let cornerPill: LibraryCardMarks.Pill?
+    /// Zone B: Draft supersedes Edited (recordings with an unsaved draft never show Edited).
+    let line1Status: Line1Status?
+    /// Zone C: up to `density.maxVisibleTags` tags plus `+N` overflow count.
+    let visibleTags: [String]
+    let overflowTagCount: Int
+    /// Zone C: clip earlier-version count (> 1) when present.
+    let versionsCount: Int?
+    /// Zone D-Top: persistent cloud/download state and hover action availability.
+    let showsSharedCloud: Bool
+    let showsReceivedDownload: Bool
+    let showsHoverSave: Bool
+    let showsHoverShare: Bool
+    /// Zone D-Bottom: fixed order [Comments, Likes] | [Encrypted, Password, Expiry].
+    let social: [LibraryCardMarks.Pill]
+    let security: [LibraryCardMarks.Pill]
+    var showsSocialSecurityDivider: Bool { !social.isEmpty && !security.isEmpty }
+
+    init(
+        cardMarks: LibraryCardMarks,
+        hasDraft: Bool = false,
+        hasEdits: Bool = false,
+        canMoveToSaved: Bool = false,
+        canShareToCloud: Bool = false,
+        tags: [String] = [],
+        density: LibraryListRowDensity
+    ) {
+        if let gallery = cardMarks.content.first(where: { if case .gallery = $0 { true } else { false } }) {
+            cornerPill = gallery
+        } else if let duration = cardMarks.content.first(where: { if case .duration = $0 { true } else { false } }) {
+            cornerPill = duration
+        } else if cardMarks.content.contains(.tall) {
+            cornerPill = .tall
+        } else {
+            cornerPill = nil
+        }
+
+        if hasDraft {
+            line1Status = .draft
+        } else if hasEdits {
+            line1Status = .edited(short: density.usesShortEditedLabel)
+        } else {
+            line1Status = nil
+        }
+
+        let maxTags = density.maxVisibleTags
+        if maxTags > 0, !tags.isEmpty {
+            visibleTags = Array(tags.prefix(maxTags))
+            overflowTagCount = max(0, tags.count - visibleTags.count)
+        } else {
+            visibleTags = []
+            overflowTagCount = 0
+        }
+
+        versionsCount = cardMarks.content.compactMap { pill -> Int? in
+            if case .versions(let count) = pill, count > 1 { return count }
+            return nil
+        }.first
+
+        showsSharedCloud = cardMarks.cloud == .shared
+        showsReceivedDownload = cardMarks.cloud == .received
+        showsHoverSave = density.showsHoverActions && canMoveToSaved
+        showsHoverShare = density.showsHoverActions && canShareToCloud && !showsSharedCloud && !showsReceivedDownload
+
+        social = density.showsSocialCounts ? cardMarks.social : []
+        if !density.separatesLocks && cardMarks.settings.contains(.encrypted) && cardMarks.settings.contains(.password) {
+            security = cardMarks.settings.filter { $0 != .password }
+        } else {
+            security = cardMarks.settings
+        }
+    }
 }

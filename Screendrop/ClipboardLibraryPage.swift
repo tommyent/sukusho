@@ -237,47 +237,192 @@ struct ClipboardCard: View {
     }
 }
 
-/// One copy as a row of the list view, as the popup lists them: its tile, what it is, and when (mockup 08 B).
+/// One copy or snippet in the Glass Sheet list view: kind tile, two-line stack, fixed mark slots, and outline selection (sd-an2y).
 struct ClipboardListRow: View {
     let entry: ClipboardEntry
     let model: ClipboardHistoryModel
     let isSelected: Bool
+    var inSavedPage: Bool = false
     @Environment(\.selectLibraryCell) private var select
+    @Environment(\.libraryListRowContext) private var listContext
     @State private var isHovering = false
 
     var body: some View {
-        HStack(spacing: DS.Space.ml) {
-            ClipboardRowTile(entry: entry, size: 24, imageURL: entry.imageURL)
+        let density = listContext.density
+        let upload = CloudLibraryModel.shared.upload(for: entry.cloudLinks.first)
+        let cardMarks = LibraryCardMarks(clip: entry, upload: upload)
+        let rowMarks = LibraryListRowMarks(
+            cardMarks: cardMarks,
+            canMoveToSaved: entry.canMoveToSaved && !inSavedPage,
+            canShareToCloud: entry.cloudLinks.isEmpty && CloudUploader.shared.isConfigured,
+            density: density
+        )
+        let displayDate = entry.kind == .snippet ? (entry.snippetEditedAt ?? entry.firstCopiedAt) : entry.lastCopiedAt
+        let dateText = density.usesCompactDate
+            ? LibraryListMetrics.compactDate(displayDate)
+            : ClipboardInfo.shortWhen(displayDate)
+
+        LibraryListRowLayout(leadingWidth: inSavedPage ? 56 : 30) {
+            LibraryListClipTile(entry: entry, cornerPill: rowMarks.cornerPill)
                 .id(CaptureLibraryModel.shared.contentRevision)
+        } line1: {
             Text(ClipboardList.cardTitle(of: entry) ?? ClipboardList.title(of: entry))
-                .font(ClipboardList.looksLikeCode(entry) ? .system(size: 12.5, design: .monospaced) : .system(size: 13))
+                .font(ClipboardList.looksLikeCode(entry)
+                    ? .system(size: 12, weight: .medium, design: .monospaced)
+                    : .system(size: 13, weight: .medium))
                 .lineLimit(1)
                 .truncationMode(.tail)
-            Spacer(minLength: DS.Space.m)
-            Text(entry.kind == .snippet ? (model.appName(entry.sourceBundleID) ?? "") : ClipboardInfo.shortWhen(entry.lastCopiedAt))
-                .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+        } line2: {
+            HStack(spacing: 5) {
+                if entry.kind != .snippet, let icon = model.appIcon(entry.sourceBundleID) {
+                    Image(nsImage: icon).resizable().frame(width: 12, height: 12)
+                }
+                Text(line2Summary(density: density))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if entry.isRemote && density.showsLine2Specs {
+                    HStack(spacing: 3) {
+                        Image(systemName: "laptopcomputer.and.iphone").font(.system(size: 10))
+                        if density.showsExtraMeta { Text("Another device").font(.system(size: 10.5)) }
+                    }
+                    .foregroundStyle(.secondary)
+                    .help("Copied on another device")
+                    .fixedSize()
+                }
+                if let versions = rowMarks.versionsCount, !density.usesCompactDate {
+                    LibraryListVersionsChip(count: versions)
+                }
+            }
+        } trailing: {
+            LibraryListRightRail(
+                marks: rowMarks,
+                density: density,
+                hovering: isHovering,
+                dateText: dateText,
+                onMoveToSaved: (entry.canMoveToSaved && !inSavedPage) ? { model.moveToSaved([entry]) } : nil,
+                onCloudAction: {
+                    select()
+                    if !entry.cloudLinks.isEmpty {
+                        CloudShareLinks.copy(entry.cloudLinks, feedback: CaptureLibraryModel.shared.actionFeedback)
+                    } else if CloudUploader.shared.isConfigured {
+                        CaptureLibraryModel.shared.prepareClipUpload([.clip(entry)])
+                    }
+                }
+            )
         }
-        .padding(.horizontal, DS.Space.m)
-        .frame(height: LibraryGridMetrics.clipListRowHeight)
-        .background(isSelected ? AnyShapeStyle(.tint.opacity(0.22)) : isHovering ? AnyShapeStyle(.quaternary.opacity(0.5)) : AnyShapeStyle(.clear),
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        // Glass: frost under the hover and selection fills, so the title and time never sit on the bare picture.
-        .glassFrostBacking(in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .modifier(LibraryListRowChrome(selected: isSelected, hovering: isHovering, dividerLeadingInset: inSavedPage ? 78 : 52))
         .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
-
+        .onHover { hovering in
+            isHovering = hovering
+            if let state = listContext.sheetState {
+                if hovering { state.hoveredID = listContext.entryID }
+                else if state.hoveredID == listContext.entryID { state.hoveredID = nil }
+            }
+        }
+        .onChange(of: entry.id) { _, _ in isHovering = false }
         .help(model.appName(entry.sourceBundleID).map { "From \($0)" } ?? "")
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(spokenLabel(upload: upload, dateText: dateText))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { select() }
         .accessibilityAction(named: "Copy") { select(); CaptureLibraryModel.shared.copySelection([.clip(entry)]) }
         .accessibilityAction(named: "Share") { select(); CaptureLibraryModel.shared.shareSelection([.clip(entry)]) }
+        .accessibilityActions {
+            if entry.canMoveToSaved { Button("Move to Saved") { model.moveToSaved([entry]) } }
+            if !entry.cloudLinks.isEmpty {
+                Button("Copy Cloud Link") { select(); CloudShareLinks.copy(entry.cloudLinks, feedback: CaptureLibraryModel.shared.actionFeedback) }
+            }
+        }
         .accessibilityAction(named: "Export") { select(); CaptureLibraryModel.shared.export([.clip(entry)]) }
         .accessibilityAction(named: "Quick Look") {
             let followed = QuickLookPreviewPresenter.followsLibrary && !isSelected
             select()
             if !followed { model.quickLook(entry) }
         }
+    }
+
+    private func line2Summary(density: LibraryListRowDensity) -> String {
+        if entry.kind == .snippet {
+            let text = entry.text ?? ""
+            let rawLines = text.split(separator: "\n", omittingEmptySubsequences: false)
+            let lineCount = max(1, rawLines.count)
+            let lineLabel = lineCount == 1 ? "1 line" : "\(lineCount) lines"
+            let excerpt = rawLines.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
+            if density.showsLine2Specs, !excerpt.isEmpty {
+                return "\(lineLabel) · \(excerpt)"
+            }
+            return lineLabel
+        }
+
+        var parts: [String] = []
+        if inSavedPage { parts.append("Clip") }
+        if let app = model.appName(entry.sourceBundleID), !app.isEmpty { parts.append(app) }
+
+        if density.showsLine2Specs {
+            switch entry.kind {
+            case .image:
+                if entry.pixelWidth > 0, entry.pixelHeight > 0 {
+                    parts.append("\(entry.pixelWidth) × \(entry.pixelHeight)")
+                }
+                if entry.byteSize > 0 {
+                    parts.append(ByteCountFormatter.string(fromByteCount: Int64(entry.byteSize), countStyle: .file))
+                }
+            case .files:
+                if entry.byteSize > 0 {
+                    parts.append(ByteCountFormatter.string(fromByteCount: Int64(entry.byteSize), countStyle: .file))
+                }
+                if let first = entry.filePaths.first {
+                    let folder = ((first as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath
+                    if !folder.isEmpty { parts.append(folder) }
+                }
+            case .text:
+                switch ClipboardList.textForm(of: entry) {
+                case .link:
+                    parts.append("Link")
+                    if let host = URL(string: (entry.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines))?.host(), !host.isEmpty {
+                        parts.append(host)
+                    }
+                case .color(let hex):
+                    parts.append("Color")
+                    if let color = Color(clipboardHex: hex).map(NSColor.init)?.usingColorSpace(.sRGB) {
+                        let rgb = [color.redComponent, color.greenComponent, color.blueComponent].map { Int(($0 * 255).rounded()) }
+                        parts.append("RGB \(rgb.map(String.init).joined(separator: ", "))")
+                    }
+                case .plain, nil:
+                    let kindLabel = ClipboardList.looksLikeCode(entry) ? "Code" : "Text"
+                    parts.append(kindLabel)
+                    let text = entry.text ?? ""
+                    parts.append("\(text.count.formatted()) chars")
+                }
+            case .snippet:
+                break
+            }
+        } else if parts.isEmpty {
+            parts.append(ClipboardList.typeName(of: entry))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func spokenLabel(upload: CloudUpload?, dateText: String) -> String {
+        var parts: [String] = [
+            ClipboardList.cardTitle(of: entry) ?? ClipboardList.title(of: entry),
+            ClipboardList.typeName(of: entry),
+        ]
+        if let app = model.appName(entry.sourceBundleID), !app.isEmpty { parts.append("from \(app)") }
+        if entry.isRemote { parts.append("copied on another device") }
+        if entry.earlierVersions.count >= 1 { parts.append("\(entry.earlierVersions.count + 1) versions") }
+        if !entry.cloudLinks.isEmpty { parts.append("shared") }
+        if let upload {
+            if let c = CloudUploadText.comments(upload.commentCount) { parts.append(c) }
+            if let l = CloudUploadText.likes(upload.likeCount) { parts.append(l) }
+            if upload.encrypted == true { parts.append("encrypted") }
+            if upload.hasPassword == true { parts.append("password protected") }
+            if let exp = CloudUploadText.expiry(upload.expiresAt) { parts.append(exp) }
+        }
+        parts.append(dateText)
+        return parts.joined(separator: ", ")
     }
 }
 

@@ -487,10 +487,7 @@ struct CaptureLibraryView: View {
             // Empty pages are only as tall as their message; fill the column anyway.
             browser(cardWidth: cardWidth.wrappedValue)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .modifier(LibraryBrowserSurface(
-                    showsWorkspace: comments.isShown ? comments.visibleComments.isEmpty
-                        : likes.isShown ? likes.visibleLikes.isEmpty : true
-                ))
+                .modifier(LibraryBrowserSurface(showsWorkspace: true))
                 .overlay(alignment: .bottom) {
                     if floatingChrome { glassFooter(cardWidth: cardWidth) }
                 }
