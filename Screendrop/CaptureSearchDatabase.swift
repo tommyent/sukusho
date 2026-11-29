@@ -117,8 +117,33 @@ nonisolated struct CaptureSearchHit: Sendable, Equatable {
 
 nonisolated struct CaptureSearchDatabase: Sendable {
     let url: URL
+    private let memory: MemoryConnection?
 
-    private struct Failure: Error { let code: Int32 }
+    init(url: URL) { self.url = url; memory = nil }
+    private init(url: URL, memory: MemoryConnection) { self.url = url; self.memory = memory }
+
+    /// Only the index uses a retained connection, under its database gate, when disk storage is unavailable.
+    private final class MemoryConnection: @unchecked Sendable {
+        let handle: OpaquePointer
+        init() throws {
+            var connection: OpaquePointer?
+            let code = sqlite3_open(":memory:", &connection)
+            guard code == SQLITE_OK, let connection else {
+                sqlite3_close(connection)
+                throw Failure(code: code)
+            }
+            handle = connection
+        }
+
+        deinit { sqlite3_close(handle) }
+    }
+
+    func memoryCopy() throws -> Self { try Self(url: url, memory: MemoryConnection()) }
+
+    struct Failure: Error {
+        let code: Int32
+        var needsRebuild: Bool { [SQLITE_CORRUPT, SQLITE_NOTADB, SQLITE_SCHEMA, SQLITE_ERROR].contains(code & 0xff) }
+    }
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     private func execute(_ db: OpaquePointer, _ sql: String) throws {
@@ -144,12 +169,18 @@ nonisolated struct CaptureSearchDatabase: Sendable {
         guard code == SQLITE_DONE else { throw Failure(code: code) }
     }
 
-    private func connected<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        var handle: OpaquePointer?
-        let code = sqlite3_open(url.path, &handle)
-        defer { sqlite3_close(handle) }
-        guard code == SQLITE_OK, let db = handle else { throw Failure(code: code) }
+    private func connected<T>(createSchema: Bool = false, _ body: (OpaquePointer) throws -> T) throws -> T {
+        var handle = memory?.handle
+        if memory == nil {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let code = sqlite3_open(url.path, &handle)
+            guard code == SQLITE_OK else { sqlite3_close(handle); throw Failure(code: code) }
+        }
+        guard let db = handle else { throw Failure(code: SQLITE_CANTOPEN) }
+        defer {
+            if memory == nil { sqlite3_close(db) }
+            else if sqlite3_get_autocommit(db) == 0 { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
+        }
         sqlite3_busy_timeout(db, 5000)
         try execute(db, "PRAGMA secure_delete=ON")
         let version = try statement(db, "PRAGMA user_version") { stmt in
@@ -157,6 +188,7 @@ nonisolated struct CaptureSearchDatabase: Sendable {
             return sqlite3_column_int(stmt, 0)
         }
         if version != 1 {
+            guard createSchema else { throw Failure(code: SQLITE_SCHEMA) }
             try execute(db, """
                 BEGIN IMMEDIATE;
                 DROP TABLE IF EXISTS docs;
@@ -173,14 +205,26 @@ nonisolated struct CaptureSearchDatabase: Sendable {
         return try body(db)
     }
 
-    /// An authoritative snapshot can prune missing rows. A single OCR completion only upserts its own row.
-    func update(_ documents: [CaptureSearchDocument], complete: Bool) throws {
+    func ids() throws -> Set<String> {
+        try connected(createSchema: true) { db in
+            try statement(db, "SELECT id FROM captures") { stmt in
+                var ids: Set<String> = []
+                var code = sqlite3_step(stmt)
+                while code == SQLITE_ROW {
+                    ids.insert(String(cString: sqlite3_column_text(stmt, 0)))
+                    code = sqlite3_step(stmt)
+                }
+                guard code == SQLITE_DONE else { throw Failure(code: code) }
+                return ids
+            }
+        }
+    }
+
+    func upsert(_ documents: [CaptureSearchDocument]) throws {
         try connected { db in
             try execute(db, "BEGIN IMMEDIATE")
-            if complete { try execute(db, "CREATE TEMP TABLE live(id TEXT PRIMARY KEY)") }
             for doc in documents {
                 try Task.checkCancellation()
-                if complete { try statement(db, "INSERT OR IGNORE INTO live VALUES(?)", [doc.id], finish) }
                 let signature = doc.signature
                 let unchanged = try statement(db, "SELECT 1 FROM captures WHERE id=? AND signature=?", [doc.id, signature]) {
                     sqlite3_step($0) == SQLITE_ROW
@@ -197,13 +241,12 @@ nonisolated struct CaptureSearchDatabase: Sendable {
                 try statement(db, "INSERT INTO docs(rowid,name,title,dateTitle,app,window,tags,filename,paragraphs,transcript,annotations,keywords,keystrokes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                               [String(sqlite3_last_insert_rowid(db))] + values, finish)
             }
-            if complete { try execute(db, "DELETE FROM captures WHERE id NOT IN (SELECT id FROM live)") }
             try execute(db, "COMMIT")
         }
     }
 
     func purge(_ ids: [String]) throws {
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        guard memory != nil || FileManager.default.fileExists(atPath: url.path) else { return }
         try connected { db in
             try execute(db, "BEGIN IMMEDIATE")
             for id in ids { try statement(db, "DELETE FROM captures WHERE id=?", [id], finish) }
@@ -211,9 +254,21 @@ nonisolated struct CaptureSearchDatabase: Sendable {
         }
     }
 
+    func discard() throws {
+        // Only remove the private SQLite files. A directory at this path is a storage error.
+        let manager = FileManager.default
+        for suffix in ["-journal", "-wal", "-shm", ""] {
+            let path = url.path + suffix
+            guard manager.fileExists(atPath: path) else { continue }
+            let attributes = try manager.attributesOfItem(atPath: path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else { throw CocoaError(.fileWriteNoPermission) }
+            try manager.removeItem(atPath: path)
+        }
+    }
+
     static func expression(_ phrases: [String]) -> String {
         phrases.map { "\"" + $0.folding(options: .widthInsensitive, locale: nil)
-            .replacingOccurrences(of: "\"", with: "\"\"") + "\"" }.joined(separator: " AND ")
+            .replacingOccurrences(of: "\0", with: " ").replacingOccurrences(of: "\"", with: "\"\"") + "\"" }.joined(separator: " AND ")
     }
 
     func search(_ query: CaptureLibraryQuery) throws -> [CaptureSearchHit] {
@@ -245,39 +300,130 @@ nonisolated struct CaptureSearchDatabase: Sendable {
     }
 }
 
-/// Submission is synchronous on the main actor. A purge drains earlier snapshots before it returns,
-/// and the JSON fence rejects late OCR writes. SQLite work and result decoding run on the serial queue.
+/// The queue owns the document snapshot. The database queue admits one batch at a time, in FIFO order.
+/// A purge can delete its row between write batches or while a snapshot is being prepared.
 nonisolated final class CaptureSearchIndex: @unchecked Sendable {
     private let queue = DispatchQueue(label: "Sukusho.LibrarySearch", qos: .userInitiated)
     private let database: CaptureSearchDatabase
+    private let databaseQueue = DispatchQueue(label: "Sukusho.LibrarySearch.Database", qos: .userInitiated)
+    private let order = NSLock()
+    private var generation: UInt64 = 0
+    private var purgedAt: [String: UInt64] = [:]
+    private var snapshot: [String: CaptureSearchDocument] = [:]
+    private var hasSnapshot = false
     private var ready = false
+    private var fallback: CaptureSearchDatabase?
+    private let batchSize = 32
 
     init(url: URL) { database = CaptureSearchDatabase(url: url) }
 
     func update(complete: Bool, documents: @escaping @Sendable () -> [CaptureSearchDocument]) {
-        queue.async { [self] in
-            do {
-                try database.update(documents(), complete: complete)
-                if complete { ready = true }
-            } catch { ready = false }
+        order.withLock {
+            let version = generation
+            queue.async { [self] in
+                let rows = documents()
+                if complete {
+                    snapshot.removeAll(keepingCapacity: true)
+                    hasSnapshot = true
+                }
+                for row in rows { snapshot[row.id] = row }
+                guard hasSnapshot else { return }
+                do {
+                    let target = databaseQueue.sync { complete ? database : fallback ?? database }
+                    try synchronize(ready ? rows : Array(snapshot.values), in: target, complete: complete || !ready, version: version)
+                    if complete { databaseQueue.sync { fallback = nil } }
+                    ready = true
+                } catch { recover(error, version: version) }
+            }
         }
     }
 
+    private func synchronize(_ rows: [CaptureSearchDocument], in database: CaptureSearchDatabase, complete: Bool, version: UInt64) throws {
+        if complete {
+            let existing = try databaseQueue.sync { try database.ids() }
+            let missing = Array(existing.subtracting(snapshot.keys))
+            for start in stride(from: 0, to: missing.count, by: batchSize) {
+                let batch = Array(missing[start..<min(start + batchSize, missing.count)])
+                try databaseQueue.sync { try database.purge(batch) }
+            }
+        }
+        for start in stride(from: 0, to: rows.count, by: batchSize) {
+            let batch = rows[start..<min(start + batchSize, rows.count)]
+            try databaseQueue.sync {
+                let valid = order.withLock { batch.filter { (purgedAt[$0.id] ?? 0) <= version } }
+                if !valid.isEmpty { try database.upsert(valid) }
+            }
+        }
+    }
+
+    private func recover(_ error: Error, version: UInt64) {
+        let rows = Array(snapshot.values)
+        if let failure = error as? CaptureSearchDatabase.Failure, failure.needsRebuild {
+            do {
+                try databaseQueue.sync { try database.discard() }
+                try synchronize(rows, in: database, complete: true, version: version)
+                databaseQueue.sync { fallback = nil }
+                ready = true
+                return
+            } catch { /* Use the same FTS schema in memory until the next full refresh. */ }
+        }
+        do {
+            let memory = try database.memoryCopy()
+            databaseQueue.sync { fallback = memory }
+            try synchronize(rows, in: memory, complete: true, version: version)
+            ready = true
+        } catch { ready = false }
+    }
+
     func purge(_ ids: [String]) {
-        queue.sync {
+        databaseQueue.sync {
+            order.withLock {
+                generation &+= 1
+                let version = generation
+                for id in ids { purgedAt[id] = version }
+                queue.async { [self] in
+                    for id in ids { snapshot[id] = nil }
+                    order.withLock {
+                        for id in ids where purgedAt[id] == version { purgedAt[id] = nil }
+                    }
+                }
+            }
             do { try database.purge(ids) }
             catch {
-                ready = false
-                // A damaged derived index must not retain text a purge removed from the source.
-                try? FileManager.default.removeItem(at: database.url)
+                try? database.discard()
+                queue.async { [self] in ready = false }
             }
+            do { try fallback?.purge(ids) }
+            catch { fallback = nil; queue.async { [self] in ready = false } }
+        }
+    }
+
+    private func hits(for query: CaptureLibraryQuery, version: UInt64) -> [CaptureSearchHit] {
+        guard hasSnapshot else { return [] }
+        do {
+            let target = databaseQueue.sync { fallback ?? database }
+            if !ready {
+                try synchronize(Array(snapshot.values), in: target, complete: true, version: version)
+                ready = true
+            }
+            return try databaseQueue.sync { try target.search(query) }
+        } catch {
+            recover(error, version: version)
+            return ready ? (try? databaseQueue.sync { try (fallback ?? database).search(query) }) ?? [] : []
         }
     }
 
     func search(_ query: CaptureLibraryQuery) async -> [CaptureSearchHit] {
         await withCheckedContinuation { continuation in
-            queue.async { [self] in
-                continuation.resume(returning: ready ? (try? database.search(query)) ?? [] : [])
+            order.withLock {
+                let version = generation
+                queue.async { [self] in
+                    let results = hits(for: query, version: version)
+                    let visible = order.withLock {
+                        version == generation ? results : results.filter { (purgedAt[$0.id] ?? 0) <= version }
+                    }
+                    continuation.resume(returning: visible)
+                }
             }
         }
     }

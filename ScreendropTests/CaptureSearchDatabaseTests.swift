@@ -7,7 +7,7 @@ struct CaptureSearchDatabaseTests {
     private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private var database: CaptureSearchDatabase { .init(url: directory.appendingPathComponent("search.sqlite")) }
 
-    @Test func rankedLiteralWordsAndSnippets() throws {
+    @Test func rankedLiteralWordsAndSnippets() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         var tight = CaptureSearchDocument(id: "older", created: .distantPast)
         tight.title = "Connecticut"
@@ -18,7 +18,10 @@ struct CaptureSearchDatabaseTests {
         // The same hit with a later date wins the tie.
         let twin = CaptureSearchDocument(id: "twin", created: .now, title: tight.title,
                                      transcript: tight.transcript, annotations: tight.annotations)
-        try database.update([weak, tight, twin], complete: true)
+        let index = CaptureSearchIndex(url: database.url)
+        let initial = [weak, tight, twin]
+        index.update(complete: true) { initial }
+        #expect(await index.search(.init("Connecticut")).count == 3)
         let hits = try database.search(.init("Connecticut."))
         #expect(hits.map(\.id) == ["twin", "older", "newer"])
         #expect(hits.first?.runs.filter(\.marked).map(\.text) == ["Connecticut"])
@@ -31,13 +34,16 @@ struct CaptureSearchDatabaseTests {
             #expect(try database.search(.init(input)).isEmpty)
         }
         // Reopening uses the same rows. Removing a document prunes its FTS posting too.
-        try database.update([weak], complete: true)
-        #expect(try database.search(.init("Istanbul")).isEmpty)
+        let remaining = [weak]
+        index.update(complete: true) { remaining }
+        #expect(await index.search(.init("Istanbul")).isEmpty)
+        #expect(try database.search(.init("Connecticut")).map(\.id) == ["newer"])
     }
 
     @Test func punctuationDoesNotHideHitsAndCompactSnippetsStartWithAMarkedWord() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
-        try database.update([.init(id: "note", created: .now, paragraphs: "Cafe receipt\nTom & Jerry\nConnecticut shoreline")], complete: true)
+        _ = try database.ids()
+        try database.upsert([.init(id: "note", created: .now, paragraphs: "Cafe receipt\nTom & Jerry\nConnecticut shoreline")])
         for input in ["Tom & Jerry - receipt", "Tom 🙂 Jerry", #"Tom "&" Jerry"#] {
             let query = CaptureLibraryQuery(input)
             #expect(query.matches(fields: ["Jerry receipt Tom"]))
@@ -58,7 +64,8 @@ struct CaptureSearchDatabaseTests {
         let later = try #require(calendar.date(byAdding: .day, value: 6, to: firstDay))
         let rows = [CaptureSearchDocument(id: "invoice", created: firstDay, title: "Safari: Invoice", dateTitle: "Nov 15, 8:13 AM"),
                     CaptureSearchDocument(id: "note", created: later, title: "Desk", paragraphs: "Nov 15")]
-        try database.update(rows, complete: true)
+        _ = try database.ids()
+        try database.upsert(rows)
         for raw in ["Nov 15", "15 Nov", "2024-11-15", "invoice 2024-11-15", "11/15", "Nov 15 invoice", "8:13"] {
             let query = CaptureLibraryQuery(raw, now: later, calendar: calendar)
             #expect(try database.search(query).map(\.id) == ["invoice"])
@@ -67,13 +74,15 @@ struct CaptureSearchDatabaseTests {
 
     @Test func schemaVersionChangeRebuildsFromTheSnapshot() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
-        try database.update([.init(id: "previous", created: .now, title: "old")], complete: true)
+        _ = try database.ids()
+        try database.upsert([.init(id: "previous", created: .now, title: "old")])
         var handle: OpaquePointer?
         try #require(sqlite3_open(database.url.path, &handle) == SQLITE_OK)
         let code = sqlite3_exec(handle, "PRAGMA user_version=72", nil, nil, nil)
         sqlite3_close(handle)
         try #require(code == SQLITE_OK)
-        try database.update([.init(id: "current", created: .now, title: "replacement")], complete: true)
+        #expect(try database.ids().isEmpty)
+        try database.upsert([.init(id: "current", created: .now, title: "replacement")])
         #expect(try database.search(.init("old")).isEmpty)
         #expect(try database.search(.init("replacement")).map(\.id) == ["current"])
     }
@@ -96,13 +105,85 @@ struct CaptureSearchDatabaseTests {
         #expect(await index.search(.init("disappears")).isEmpty)
     }
 
+    @Test func damagedDatabaseRebuildsFromTheCurrentSnapshot() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let corrupt = Data(repeating: 0x78, count: 4096)
+        try corrupt.write(to: database.url)
+        let index = CaptureSearchIndex(url: database.url)
+        let keep = CaptureSearchDocument(id: "keep", created: .now, title: "original")
+        let edit = CaptureSearchDocument(id: "edit", created: .now, title: "obsolete")
+        index.update(complete: true) { [keep, edit] }
+        #expect(await index.search(.init("original")).map(\.id) == ["keep"])
+
+        try corrupt.write(to: database.url)
+        index.update(complete: false) { [.init(id: "edit", created: .now, title: "revised")] }
+        #expect(await index.search(.init("original")).map(\.id) == ["keep"])
+        #expect(try database.search(.init("revised")).map(\.id) == ["edit"])
+        try FileManager.default.removeItem(at: database.url)
+        #expect(await index.search(.init("revised")).map(\.id) == ["edit"])
+        #expect(try database.search(.init("obsolete")).isEmpty)
+
+        var db: OpaquePointer?
+        try #require(sqlite3_open(database.url.path, &db) == SQLITE_OK)
+        let code = sqlite3_exec(db, "DROP TABLE docs", nil, nil, nil)
+        sqlite3_close(db)
+        try #require(code == SQLITE_OK)
+        #expect(await index.search(.init("original")).map(\.id) == ["keep"])
+        #expect(try database.search(.init("revised")).map(\.id) == ["edit"])
+    }
+
+    @Test func unavailableStorageUsesFTSInMemoryAndReturnsToDiskOnRefresh() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Occupy the parent with a regular file, which also works when the test runs as an administrator.
+        try Data("keep this file".utf8).write(to: directory)
+        let index = CaptureSearchIndex(url: database.url)
+        let row = CaptureSearchDocument(id: "note", created: .now, title: "fallback needle")
+        index.update(complete: true) { [row] }
+        let hits = await index.search(.init("needle"))
+        #expect(hits.first?.runs.first(where: \.marked)?.text == "needle")
+        index.purge([row.id])
+        #expect(await index.search(.init("needle")).isEmpty)
+        #expect(try String(contentsOf: directory, encoding: .utf8) == "keep this file")
+        try FileManager.default.removeItem(at: directory)
+        index.update(complete: true) { [row] }
+        #expect(await index.search(.init("needle")).map(\.id) == [row.id])
+        #expect(try database.search(.init("needle")).map(\.id) == [row.id])
+    }
+
+    @Test @MainActor func purgeDoesNotWaitForAnOlderSnapshotOrLetItRestoreText() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = CaptureSearchIndex(url: database.url)
+        let old = CaptureSearchDocument(id: "redacted", created: .now, title: "covered")
+        let keep = CaptureSearchDocument(id: "keep", created: .now, title: "survives")
+        index.update(complete: true) { [old] }
+        #expect(await index.search(.init("covered")).count == 1)
+
+        let resume = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { started in
+            index.update(complete: true) {
+                started.resume()
+                #expect(resume.wait(timeout: .now() + 5) == .success)
+                return [old, keep]
+            }
+        }
+        index.purge([old.id])
+        #expect(try database.search(.init("covered")).isEmpty)
+        resume.signal()
+        #expect(await index.search(.init("covered")).isEmpty)
+        #expect(try database.search(.init("survives")).count == 1)
+        index.update(complete: false) { [.init(id: old.id, created: .now, title: "safe")] }
+        #expect(await index.search(.init("safe")).count == 1)
+    }
+
     @Test func switchingOffReadingRemovesStoredTextFromSearch() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let entry = CaptureTextEntry(id: "card", fingerprint: "v2", paragraphs: ["needle"])
+        _ = try database.ids()
         for readsText in [true, false, true] {
             var doc = CaptureSearchDocument(id: entry.id, created: .distantPast, name: "invoice")
             doc.includeStoredText(entry, readsText: readsText, insight: nil)
-            try database.update([doc], complete: true)
+            try database.upsert([doc])
             #expect(try database.search(.init("needle")).count == (readsText ? 1 : 0))
             #expect(try database.search(.init("invoice")).count == 1)
         }
@@ -150,17 +231,36 @@ struct CaptureSearchDatabaseTests {
         let index = CaptureSearchIndex(url: database.url)
         let subjects = ["invoice", "roadmap", "Connecticut shoreline", "café receipt", "stack trace", "deploy notes"]
         for count in [5_000, 20_000] {
+            let secret = CaptureSearchDocument(id: "redacted", created: .now, title: "purgeproof")
+            index.update(complete: true) { [secret] }
+            try #require(await index.search(.init("purgeproof")).count == 1)
+            let firstBatch = CaptureSearchDocument(id: "progress", created: .now, title: "progress\(count)")
+            let buildStart = ContinuousClock.now
             index.update(complete: true) {
-                (0..<count).map { i in
+                let rows = (0..<count).map { i in
                     let body = "Synthetic capture \(i) about \(subjects[i % subjects.count]). "
                         + String(repeating: "lorem ipsum dolor sit amet \(i % 97). ", count: 40)
                     return CaptureSearchDocument(id: "capture-\(i)", created: Date(timeIntervalSince1970: Double(i)), title: "Note \(i)", paragraphs: body)
                 }
+                // The stale copy is in the final batch. Observe the first committed batch on another connection.
+                return [firstBatch] + rows + [secret]
             }
+            let progress = CaptureLibraryQuery(firstBatch.title)
+            let deadline = ContinuousClock.now + .seconds(90)
+            while try database.search(progress).isEmpty && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(try database.search(progress).count == 1)
+            let purgeStart = ContinuousClock.now
+            index.purge([secret.id])
+            let purgeTime = purgeStart.duration(to: .now)
+            #expect(try database.search(.init("purgeproof")).isEmpty)
             let query = CaptureLibraryQuery("Connecticut.")
             let expected = (count + 3) / 6
             let warm = await index.search(query)
             try #require(warm.count == expected)
+            #expect(await index.search(.init("purgeproof")).isEmpty)
+            print("Search rebuild with \(count) synthetic captures and two probes: main-actor purge \(purgeTime), build and first query \(buildStart.duration(to: .now))")
             var samples: [Double] = []
             for _ in 0..<10 {
                 let start = ContinuousClock.now
