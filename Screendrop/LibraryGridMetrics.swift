@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 import Synchronization
 
@@ -442,5 +443,63 @@ nonisolated struct LibraryListRowMarks: Equatable, Sendable {
         } else {
             security = cardMarks.settings
         }
+    }
+}
+
+/// Scroll view that softly fades the bottom `54 pt` of the list above the floating footer pills (sd-an2y)
+/// and reports viewport width changes so list rows step through the 5-tier narrowing ladder.
+final class LibraryFadingScrollView: NSScrollView {
+    var fadesBottom = false {
+        didSet {
+            guard oldValue != fadesBottom else { return }
+            updateFadeMask()
+        }
+    }
+    var onWidthChange: ((CGFloat) -> Void)?
+    private var lastReportedWidth: CGFloat = 0
+    private let fadeMask = CAGradientLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        // NSScrollView's backing layer is already flipped (y = 0 at top, y = 1 at bottom),
+        // so leaving fadeMask.isGeometryFlipped at its default (false) runs the gradient top-to-bottom.
+        fadeMask.colors = [
+            NSColor.black.cgColor,
+            NSColor.black.cgColor,
+            NSColor.black.withAlphaComponent(0.12).cgColor,
+            NSColor.clear.cgColor,
+        ]
+        fadeMask.startPoint = CGPoint(x: 0.5, y: 0)
+        fadeMask.endPoint = CGPoint(x: 0.5, y: 1)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        updateFadeMask()
+        let width = contentSize.width
+        if width > 0, abs(width - lastReportedWidth) > 0.5 {
+            lastReportedWidth = width
+            let notify = onWidthChange
+            DispatchQueue.main.async { notify?(width) }
+        }
+    }
+
+    private func updateFadeMask() {
+        let h = bounds.height
+        guard fadesBottom, h > LibraryListMetrics.sheetBottomFadeHeight else {
+            layer?.mask = nil
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fadeMask.frame = bounds
+        let fadeStart = max(0, (h - LibraryListMetrics.sheetBottomFadeHeight) / h)
+        let fadeKnee = max(fadeStart, (h - 14) / h)
+        fadeMask.locations = [0, NSNumber(value: fadeStart), NSNumber(value: fadeKnee), 1]
+        layer?.mask = fadeMask
+        CATransaction.commit()
     }
 }

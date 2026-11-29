@@ -1816,37 +1816,74 @@ struct LibraryGridMetricsTests {
         #expect(LibraryListMetrics.compactRelative(now.addingTimeInterval(-86_400 * 5), now: now) == "5d")
     }
 
-    @Test func bottomFadeMaskKeepsTopOpaqueAndFadesBottom() throws {
-        // Verify the exact CAGradientLayer configuration used by LibraryFadingScrollView in a real CGContext.
-        let width = 8, height = 100
-        let layer = CAGradientLayer()
-        layer.isGeometryFlipped = true
-        layer.frame = CGRect(x: 0, y: 0, width: width, height: height)
-        layer.colors = [
-            NSColor.black.cgColor,
-            NSColor.black.cgColor,
-            NSColor.black.withAlphaComponent(0.12).cgColor,
-            NSColor.clear.cgColor,
-        ]
-        layer.startPoint = CGPoint(x: 0.5, y: 0)
-        layer.endPoint = CGPoint(x: 0.5, y: 1)
-        layer.locations = [0, NSNumber(value: (100.0 - 54.0) / 100.0), NSNumber(value: (100.0 - 14.0) / 100.0), 1]
+    @Test func bottomFadeMaskKeepsTopOpaqueAndFadesBottom() {
+        // Exercise the real LibraryFadingScrollView inside an unflipped NSWindow contentView:
+        // green band at top (y = 0..20 in flipped scrollView coords), red band at bottom (y = 80..100).
+        let width = 40, height = 100
+        let frame = NSRect(x: 0, y: 0, width: width, height: height)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSView(frame: frame)
+        host.wantsLayer = true
+        window.contentView = host
 
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let ctx = try #require(CGContext(
-            data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        // CGContext origin is bottom-left; flip it to match a top-down NSScrollView (isFlipped = true).
-        ctx.translateBy(x: 0, y: CGFloat(height))
-        ctx.scaleBy(x: 1, y: -1)
-        layer.render(in: ctx)
-        // Row 2 (near top of screen, index 2 in top-down buffer) must be opaque; row 98 (near bottom) transparent.
-        let topAlpha = pixels[(2 * width + 4) * 4 + 3]
-        let bottomAlpha = pixels[((height - 2) * width + 4) * 4 + 3]
-        #expect(topAlpha == 255)
-        #expect(bottomAlpha < 20)
+        let scrollView = LibraryFadingScrollView(frame: frame)
+        scrollView.drawsBackground = false
+        host.addSubview(scrollView)
+        window.layoutIfNeeded()
+
+        guard let hostLayer = host.layer, let scrollLayer = scrollView.layer else {
+            Issue.record("Expected layer-backed host and LibraryFadingScrollView")
+            return
+        }
+        #expect(scrollView.isFlipped)
+        #expect(scrollLayer.isGeometryFlipped)
+
+        let topBand = CALayer()
+        topBand.frame = CGRect(x: 0, y: 0, width: width, height: 20)
+        topBand.backgroundColor = NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1).cgColor
+        let bottomBand = CALayer()
+        bottomBand.frame = CGRect(x: 0, y: 80, width: width, height: 20)
+        bottomBand.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).cgColor
+        scrollLayer.addSublayer(topBand)
+        scrollLayer.addSublayer(bottomBand)
+
+        func renderPixels() -> [UInt8] {
+            window.layoutIfNeeded()
+            CATransaction.flush()
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            guard let ctx = CGContext(
+                data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                Issue.record("Failed to allocate bitmap context")
+                return pixels
+            }
+            hostLayer.render(in: ctx)
+            return pixels
+        }
+        func pixel(_ pixels: [UInt8], row: Int) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+            let i = (row * width + width / 2) * 4
+            return (pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3])
+        }
+
+        // Control (no fade): prove row 5 is the green top band and row 98 is the red bottom band.
+        scrollView.fadesBottom = false
+        let unmasked = renderPixels()
+        #expect(scrollLayer.mask == nil)
+        let unmaskedTop = pixel(unmasked, row: 5)
+        let unmaskedBottom = pixel(unmasked, row: 98)
+        #expect(unmaskedTop.g == 255 && unmaskedTop.r == 0 && unmaskedTop.a == 255, "unmaskedTop=\(unmaskedTop)")
+        #expect(unmaskedBottom.r == 255 && unmaskedBottom.g == 0 && unmaskedBottom.a == 255, "unmaskedBottom=\(unmaskedBottom)")
+
+        // With fade enabled: the green top stays fully opaque while the red bottom fades out.
+        scrollView.fadesBottom = true
+        let masked = renderPixels()
+        #expect(scrollLayer.mask != nil)
+        let maskedTop = pixel(masked, row: 5)
+        let maskedBottom = pixel(masked, row: 98)
+        #expect(maskedTop.a == 255 && maskedTop.g == 255, "maskedTop=\(maskedTop) maskedBottom=\(maskedBottom)")
+        #expect(maskedBottom.a < 25, "maskedTop=\(maskedTop) maskedBottom=\(maskedBottom)")
     }
 }
 
