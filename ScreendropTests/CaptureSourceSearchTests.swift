@@ -11,10 +11,10 @@ struct CaptureSourceSearchTests {
     // MARK: Parsing
 
     @Test func operatorsSplitFromWords() {
-        #expect(CaptureLibraryQuery.parse("app:chrome").phrases.isEmpty)
+        #expect(CaptureLibraryQuery.parse("app:chrome").terms.isEmpty)
         #expect(CaptureLibraryQuery.parse("app:chrome").operators == ["app": ["chrome"]])
         let mixed = CaptureLibraryQuery.parse("login bug app:safari  stack trace")
-        #expect(mixed.phrases == ["login", "bug", "stack", "trace"])
+        #expect(mixed.terms.map(\.text) == ["login", "bug", "stack", "trace"])
         #expect(mixed.operators == ["app": ["safari"]])
         // Operator names ignore case; several values all apply.
         #expect(CaptureLibraryQuery.parse("App:Chrome app:google").operators == ["app": ["Chrome", "google"]])
@@ -22,9 +22,9 @@ struct CaptureSourceSearchTests {
 
     @Test func oneSpaceAfterTheColonIsFine() {
         #expect(CaptureLibraryQuery.parse("app: chrome").operators == ["app": ["chrome"]])
-        #expect(CaptureLibraryQuery.parse("app: chrome").phrases.isEmpty)
+        #expect(CaptureLibraryQuery.parse("app: chrome").terms.isEmpty)
         let quoted = CaptureLibraryQuery.parse(#"bug app: "visual studio""#)
-        #expect(quoted.phrases == ["bug"] && quoted.operators == ["app": ["visual studio"]])
+        #expect(quoted.terms.map(\.text) == ["bug"] && quoted.operators == ["app": ["visual studio"]])
         #expect(CaptureLibraryQuery("app: chrome").matches(fields: ["Chrome tips"], foldedText: nil, source: nil) == false)
         // Still half-typed: no value yet, so nothing narrows.
         #expect(CaptureLibraryQuery("report app: ").isEmpty == false)
@@ -34,22 +34,22 @@ struct CaptureSourceSearchTests {
     @Test func quotedValuesKeepTheirSpaces() {
         let parsed = CaptureLibraryQuery.parse(#"app:"visual studio" error"#)
         #expect(parsed.operators == ["app": ["visual studio"]])
-        #expect(parsed.phrases == ["error"])
+        #expect(parsed.terms.map(\.text) == ["error"])
         // An unclosed quote runs to the end, as it does while typing.
         #expect(CaptureLibraryQuery.parse(#"app:"visual stu"#).operators == ["app": ["visual stu"]])
     }
 
     @Test func unknownOperatorsAndColonsStayWords() {
         #expect(CaptureLibraryQuery.parse("tag:work").operators == ["tag": ["work"]])
-        #expect(CaptureLibraryQuery.parse("https://example.com/app:chrome").phrases == ["https://example.com/app:chrome"])
-        #expect(CaptureLibraryQuery.parse("12:30 meeting").phrases == ["12:30", "meeting"])
-        #expect(CaptureLibraryQuery.parse("snapp:chrome").phrases == ["snapp:chrome"])
+        #expect(CaptureLibraryQuery.parse("https://example.com/app:chrome").terms.map(\.text) == ["https://example.com/app:chrome"])
+        #expect(CaptureLibraryQuery.parse("12:30 meeting").terms.map(\.text) == ["12:30", "meeting"])
+        #expect(CaptureLibraryQuery.parse("snapp:chrome").terms.map(\.text) == ["snapp:chrome"])
         // Half-typed operators narrow nothing yet.
         let empty = CaptureLibraryQuery.parse("report app:")
-        #expect(empty.phrases == ["report"] && empty.operators.isEmpty)
+        #expect(empty.terms.map(\.text) == ["report"] && empty.operators.isEmpty)
         #expect(CaptureLibraryQuery("app:").isEmpty)
         // Repeated whitespace separates the same words.
-        #expect(CaptureLibraryQuery.parse("  two  spaces ").phrases == ["two", "spaces"])
+        #expect(CaptureLibraryQuery.parse("  two  spaces ").terms.map(\.text) == ["two", "spaces"])
     }
 
     @Test func tokensDatesAndFilters() throws {

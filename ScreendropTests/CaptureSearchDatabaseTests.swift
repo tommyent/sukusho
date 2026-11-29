@@ -28,7 +28,8 @@ struct CaptureSearchDatabaseTests {
         #expect(try database.search(.init("123 cafe istanbul")).count == 2)
         #expect(try database.search(.init(#""stack trace""#)).count == 2)
         #expect(try database.search(.init(#""trace stack""#)).isEmpty)
-        #expect(CaptureSearchDatabase.expression([#"odd"quote"#, "OR", "*", "-cat"]) == #""odd""quote" AND "OR" AND "*" AND "-cat""#)
+        let expression = CaptureSearchDatabase.expression([.init(words: [#"odd"quote"#], quoted: false), .init(words: ["or"], quoted: true)])
+        #expect(expression == #""odd""quote"* AND "or""#)
         #expect(CaptureLibraryQuery("*").isEmpty)
         for input in ["NOT", #"a" OR *"#, "(test)", "-cat", "name:other"] {
             #expect(try database.search(.init(input)).isEmpty)
@@ -38,6 +39,32 @@ struct CaptureSearchDatabaseTests {
         index.update(complete: true) { remaining }
         #expect(await index.search(.init("Istanbul")).isEmpty)
         #expect(try database.search(.init("Connecticut")).map(\.id) == ["newer"])
+    }
+
+    @Test func everyUnquotedWordMatchesAPrefixInBothMatchers() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        _ = try database.ids()
+        let rows = [
+            CaptureSearchDocument(id: "coast", created: .now, title: "Connecticut shoreline"),
+            CaptureSearchDocument(id: "split", created: .now, name: "Shortlist", paragraphs: "connected"),
+            CaptureSearchDocument(id: "inside", created: .now, title: "Disconnected offshore")
+        ]
+        try database.upsert(rows)
+        let cases: [(String, Set<String>)] = [
+            ("con sho", ["coast", "split"]), ("sho con", ["coast", "split"]),
+            ("connecticut sho", ["coast"]), ("con shoreline", ["coast"]),
+            ("con-sho", ["coast"]), (#""con sho""#, []), (#""con" sho"#, []),
+            (#""Connecticut shoreline""#, ["coast"]), (#""shoreline" con"#, ["coast"])
+        ]
+        for (raw, expected) in cases {
+            let query = CaptureLibraryQuery(raw)
+            let memory = rows.filter { query.matches(fields: $0.columns) }
+            #expect(Set(memory.map(\.id)) == expected, "\(raw)")
+            #expect(try Set(database.search(query).map(\.id)) == expected, "\(raw)")
+        }
+        let result = try #require(database.search(.init("con sho")).first { $0.id == "coast" })
+        #expect(result.runs.filter(\.marked).map(\.text) == ["Connecticut", "shoreline"])
+        #expect(CaptureLibraryQuery("con sho").ordered(["Offshore", "Shoreline notes"]) == ["Shoreline notes", "Offshore"])
     }
 
     @Test func punctuationDoesNotHideHitsAndCompactSnippetsStartWithAMarkedWord() throws {

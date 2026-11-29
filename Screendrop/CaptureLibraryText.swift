@@ -442,33 +442,41 @@ nonisolated final class CaptureTextIndexWriteFence: @unchecked Sendable {
 /// have, ignoring case and accents, so "cafe" finds "Café"; operators such as
 /// `app:chrome` narrow by a field. Every part has to match.
 nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
-    let phrases: [String]
-    private let foldedPhrases: [String]
+    struct Term: Equatable, Sendable {
+        let words: [String]
+        let quoted: Bool
+
+        func matches(_ field: [String]) -> Bool {
+            field.indices.contains { start in
+                field[start...].starts(with: words) { candidate, word in
+                    quoted ? candidate.utf8.elementsEqual(word.utf8) : candidate.utf8.starts(with: word.utf8)
+                }
+            }
+        }
+    }
+
+    let terms: [Term]
     let apps: [String]
     let tags: [String]
     let dates: [Range<Date>]
 
     init(_ raw: String, now: Date = .now, calendar: Calendar = .current) {
         let parsed = Self.parse(raw, now: now, calendar: calendar)
-        let words = parsed.phrases.filter { phrase in phrase.contains { $0.isLetter || $0.isNumber } }
-        let tokens = words.map { ($0, Self.wordSequence($0)) }.filter { !$0.1.isEmpty }
-        phrases = tokens.map(\.0)
-        foldedPhrases = tokens.map(\.1)
+        terms = parsed.terms.compactMap { term in
+            guard term.text.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
+            let words = CaptureSearchTokenizer.shared.words(in: term.text)
+            return words.isEmpty ? nil : Term(words: words, quoted: term.quoted)
+        }
         apps = (parsed.operators["app"] ?? []).map(Self.fold)
         tags = (parsed.operators["tag"] ?? []).map(Self.fold)
         dates = parsed.dates
     }
 
-    var isEmpty: Bool { phrases.isEmpty && apps.isEmpty && tags.isEmpty && dates.isEmpty }
+    var isEmpty: Bool { terms.isEmpty && apps.isEmpty && tags.isEmpty && dates.isEmpty }
 
     static func fold(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
                      locale: Locale(identifier: "en_US_POSIX"))
-    }
-
-    // Match consecutive words inside a quoted phrase, including across punctuation as unicode61 does.
-    private static func wordSequence(_ text: String) -> String {
-        CaptureSearchTokenizer.shared.words(in: text)
     }
 
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)
@@ -570,8 +578,8 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
     }
 
     static func parse(_ raw: String, now: Date = .now, calendar: Calendar = .current)
-        -> (phrases: [String], operators: [String: [String]], dates: [Range<Date>]) {
-        var phrases: [String] = [], operators: [String: [String]] = [:], dates: [Range<Date>] = []
+        -> (terms: [(text: String, quoted: Bool)], operators: [String: [String]], dates: [Range<Date>]) {
+        var terms: [(text: String, quoted: Bool)] = [], operators: [String: [String]] = [:], dates: [Range<Date>] = []
         var plain: [Substring] = []
         func flush() {
             let text = plain.joined(separator: " ")
@@ -579,7 +587,7 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
             plain.removeAll(keepingCapacity: true)
             let parsed = extractDates(from: text, now: now, calendar: calendar)
             dates.append(contentsOf: parsed.dates)
-            phrases.append(contentsOf: parsed.words)
+            terms.append(contentsOf: parsed.words.map { ($0, false) })
         }
         var rest = raw[...]
         while !rest.isEmpty {
@@ -597,11 +605,11 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
             if quoted && !rest.isEmpty { rest = rest.dropFirst() }
             guard !value.isEmpty else { continue }
             if let op { operators[String(op.dropLast()), default: []].append(String(value)) }
-            else if quoted { phrases.append(String(value)) }
+            else if quoted { terms.append((String(value), true)) }
             else { plain.append(value) }
         }
         flush()
-        return (phrases, operators, dates)
+        return (terms, operators, dates)
     }
 
     func matchesMetadata(source: CaptureSource?, tags values: [String], createdAt: Date?) -> Bool {
@@ -613,16 +621,16 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
     func matches(fields: @autoclosure () -> [String], foldedText: String? = nil, source: CaptureSource? = nil,
                  tags: [String] = [], createdAt: Date? = nil) -> Bool {
         guard matchesMetadata(source: source, tags: tags, createdAt: createdAt) else { return false }
-        guard !phrases.isEmpty else { return true }
-        let words = (fields() + [foldedText].compactMap { $0 }).map { " " + Self.wordSequence($0) + " " }
-        return foldedPhrases.allSatisfy { phrase in words.contains { $0.contains(" " + phrase + " ") } }
+        guard !terms.isEmpty else { return true }
+        let words = (fields() + [foldedText].compactMap { $0 }).map(CaptureSearchTokenizer.shared.words(in:))
+        return terms.allSatisfy { term in words.contains(where: term.matches) }
     }
     /// Paragraphs that contain a phrase first, each group in its own order.
     func ordered(_ paragraphs: [String]) -> [String] {
-        guard !foldedPhrases.isEmpty else { return paragraphs }
+        guard !terms.isEmpty else { return paragraphs }
         let hits = paragraphs.map { paragraph in
-            let words = " " + Self.wordSequence(paragraph) + " "
-            return foldedPhrases.contains { !$0.isEmpty && words.contains(" " + $0 + " ") }
+            let words = CaptureSearchTokenizer.shared.words(in: paragraph)
+            return terms.contains { $0.matches(words) }
         }
         return zip(paragraphs, hits).filter(\.1).map(\.0) + zip(paragraphs, hits).filter { !$0.1 }.map(\.0)
     }

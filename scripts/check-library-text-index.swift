@@ -215,7 +215,8 @@ struct LibraryTextIndexChecks {
         try check(recording.paragraphs.contains { $0.contains("Masai") }, "Later frames not read")
         try check(recording.paragraphs.count == 2, "Repeated frame text not merged")
         try await search("walkthrough serengeti", expect: [recordingID])
-        try await search("serengeti walk", expect: [])
+        try await search("ser walk", expect: [recordingID])
+        try await search(#""serengeti walk""#, expect: [])
         try await search("masai mara", expect: [recordingID])
         // A tag, a rename or opening Studio rewrites project.json; the text stands.
         try session.updateProjectMetadata { $0.tags = ["demo"] }

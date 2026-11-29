@@ -37,8 +37,8 @@ nonisolated final class CaptureSearchTokenizer: @unchecked Sendable {
         sqlite3_close(db)
     }
 
-    func words(in text: String) -> String {
-        guard let tokenizer else { return "" }
+    func words(in text: String) -> [String] {
+        guard let tokenizer else { return [] }
         let normalized = text.folding(options: .widthInsensitive, locale: nil)
         return lock.withLock {
             var words: [String] = []
@@ -53,7 +53,7 @@ nonisolated final class CaptureSearchTokenizer: @unchecked Sendable {
                     }
                 }
             }
-            return status == SQLITE_OK ? words.joined(separator: " ") : ""
+            return status == SQLITE_OK ? words : []
         }
     }
 }
@@ -266,16 +266,20 @@ nonisolated struct CaptureSearchDatabase: Sendable {
         }
     }
 
-    static func expression(_ phrases: [String]) -> String {
-        phrases.map { "\"" + $0.folding(options: .widthInsensitive, locale: nil)
-            .replacingOccurrences(of: "\0", with: " ").replacingOccurrences(of: "\"", with: "\"\"") + "\"" }.joined(separator: " AND ")
+    static func expression(_ terms: [CaptureLibraryQuery.Term]) -> String {
+        terms.map { term in
+            term.words.map { word in
+                let literal = "\"" + word.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+                return term.quoted ? literal : literal + "*"
+            }.joined(separator: " + ")
+        }.joined(separator: " AND ")
     }
 
     func search(_ query: CaptureLibraryQuery) throws -> [CaptureSearchHit] {
         try connected { db in
-            let lexical = !query.phrases.isEmpty
+            let lexical = !query.terms.isEmpty
             var predicates: [String] = [], values: [String] = []
-            if lexical { predicates.append("docs MATCH ?"); values.append(Self.expression(query.phrases)) }
+            if lexical { predicates.append("docs MATCH ?"); values.append(Self.expression(query.terms)) }
             for date in query.dates {
                 predicates.append("created >= ? AND created < ?")
                 values += [String(date.lowerBound.timeIntervalSince1970), String(date.upperBound.timeIntervalSince1970)]
