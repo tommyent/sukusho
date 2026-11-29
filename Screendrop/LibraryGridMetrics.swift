@@ -299,14 +299,34 @@ nonisolated enum LibraryListMetrics {
         contentHeight + position.topSheetPadding + position.bottomSheetPadding
     }
 
-    /// Compact date text used at Tier 4 (< 460 pt): "10:03 AM" -> "10:03", "Nov 28, 5:31 PM" -> "Nov 28".
-    static func compactDate(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+    /// Compact date text used at Tier 4 (< 460 pt): "2:05 PM" -> "2:05", "Nov 28, 5:31 PM" -> "Nov 28".
+    static func compactDate(
+        _ date: Date,
+        now: Date = .now,
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> String {
         if calendar.isDate(date, inSameDayAs: now) {
-            return date.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute(.twoDigits))
+            var style = Date.FormatStyle.dateTime.hour(.defaultDigits(amPM: .omitted)).minute(.twoDigits).locale(locale)
+            style.calendar = calendar
+            style.timeZone = calendar.timeZone
+            return stripLeadingHourZero(date.formatted(style))
         }
         let sameYear = calendar.isDate(date, equalTo: now, toGranularity: .year)
-        let style: Date.FormatStyle = sameYear ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year()
+        var style: Date.FormatStyle = sameYear ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year()
+        style.locale = locale
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
         return date.formatted(style)
+    }
+
+    /// Drops a leading zero before a single-digit hour ("02:05" -> "2:05", "00:05" -> "0:05")
+    /// that ICU can emit when AM/PM is omitted, while leaving "0:05" and "10:03" intact.
+    static func stripLeadingHourZero(_ text: String) -> String {
+        guard text.hasPrefix("0"), let second = text.dropFirst().first, second.isASCII, second.isNumber else {
+            return text
+        }
+        return String(text.dropFirst())
     }
 
     /// Short relative time for Comments & Likes at Tier 4 (< 460 pt): "8m", "2h", "3d".

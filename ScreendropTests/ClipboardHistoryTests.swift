@@ -1808,6 +1808,28 @@ struct LibraryGridMetricsTests {
         #expect(clipMarks.showsHoverSave && clipMarks.showsHoverShare)
     }
 
+    @Test func compactDateOmitsLeadingZeroOnTodayTime() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let now = try #require(cal.date(from: DateComponents(year: 2026, month: 11, day: 29, hour: 18, minute: 0)))
+        let twoOhFive = try #require(cal.date(from: DateComponents(year: 2026, month: 11, day: 29, hour: 14, minute: 5)))
+        let tenOhThree = try #require(cal.date(from: DateComponents(year: 2026, month: 11, day: 29, hour: 10, minute: 3)))
+        let yesterday = try #require(cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 17, minute: 31)))
+
+        let us = Locale(identifier: "en_US")
+        let gb = Locale(identifier: "en_GB")
+        #expect(LibraryListMetrics.compactDate(twoOhFive, now: now, calendar: cal, locale: us) == "2:05")
+        #expect(LibraryListMetrics.compactDate(tenOhThree, now: now, calendar: cal, locale: us) == "10:03")
+        #expect(LibraryListMetrics.compactDate(twoOhFive, now: now, calendar: cal, locale: gb) == "14:05")
+        #expect(LibraryListMetrics.compactDate(yesterday, now: now, calendar: cal, locale: us) == "Nov 28")
+
+        // Guard against macOS 26 ICU emitting a leading zero when AM/PM is omitted.
+        #expect(LibraryListMetrics.stripLeadingHourZero("02:05") == "2:05")
+        #expect(LibraryListMetrics.stripLeadingHourZero("00:05") == "0:05")
+        #expect(LibraryListMetrics.stripLeadingHourZero("0:05") == "0:05")
+        #expect(LibraryListMetrics.stripLeadingHourZero("10:03") == "10:03")
+    }
+
     @Test func compactRelativeTimeFormatsShortUnits() {
         let now = Date(timeIntervalSince1970: 1_760_000_000)
         #expect(LibraryListMetrics.compactRelative(now.addingTimeInterval(-15), now: now) == "now")
