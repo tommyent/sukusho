@@ -102,7 +102,9 @@ struct LibraryTextIndexChecks {
     static func search(_ text: String, expect ids: [String]) async throws {
         let model = CaptureLibraryModel.shared
         model.searchText = text
-        try await waitUntil("search \(text) shows \(ids)", timeout: .seconds(5)) { Set(model.visibleItems.map(\.id)) == Set(ids) }
+        try await waitUntil("search \(text) shows \(ids)", timeout: .seconds(5)) {
+            Set(model.visibleItems.map(\.id)) == Set(ids) && Set(model.searchHits.keys) == Set(ids)
+        }
         print("CHECK: search \"\(text)\" finds \(ids.count)")
         model.searchText = ""
     }
@@ -210,7 +212,8 @@ struct LibraryTextIndexChecks {
         try check(recording.paragraphs.contains { $0.contains("Okavango") }, "First frame not read")
         try check(recording.paragraphs.contains { $0.contains("Masai") }, "Later frames not read")
         try check(recording.paragraphs.count == 2, "Repeated frame text not merged")
-        try await search("serengeti walk", expect: [recordingID])
+        try await search("walkthrough serengeti", expect: [recordingID])
+        try await search("serengeti walk", expect: [])
         try await search("masai mara", expect: [recordingID])
         // A tag, a rename or opening Studio rewrites project.json; the text stands.
         try session.updateProjectMetadata { $0.tags = ["demo"] }
