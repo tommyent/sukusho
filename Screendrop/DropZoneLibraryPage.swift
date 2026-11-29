@@ -406,6 +406,7 @@ struct DropZoneLibraryPage: View {
 /// Right-hand Library Inspector for editing and saving the selected `DropPipeline`.
 struct DropZoneLibraryInspector: View {
     @State private var store = DropPipelineStore.shared
+    @State private var confirmingReset = false
 
     private var webPQuality: Int {
         Int((UserDefaults.standard.object(forKey: OptimizePreferences.webPQualityKey) as? NSNumber)?.doubleValue
@@ -540,12 +541,18 @@ struct DropZoneLibraryInspector: View {
                             .controlSize(.small)
                             .disabled(store.pipelines.count <= 1)
                         Spacer()
-                        Button("Reset") { store.resetToDefaults() }
+                        Button("Reset") { confirmingReset = true }
                             .controlSize(.small)
                             .help("Restore the 4 built-in presets")
                     }
                 }
                 .padding(DS.Space.l)
+            }
+            .confirmationDialog("Reset Drop Zone chains?", isPresented: $confirmingReset, titleVisibility: .visible) {
+                Button("Reset to Defaults", role: .destructive) { store.resetToDefaults() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes any custom chains you created and restores the 4 built-in presets.")
             }
         } else {
             Text("Select a pipeline to edit.")
