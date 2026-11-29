@@ -503,3 +503,31 @@ final class LibraryFadingScrollView: NSScrollView {
         CATransaction.commit()
     }
 }
+
+nonisolated enum CaptureLibraryFilter: String, CaseIterable, Identifiable {
+    case all, screenshots, recordings
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .all: "All Captures"
+        case .screenshots: "Screenshots"
+        case .recordings: "Recordings"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .all: "square.stack.3d.up"
+        case .screenshots: "photo.on.rectangle"
+        case .recordings: "video"
+        }
+    }
+    var searchPrompt: String {
+        self == .recordings ? "Search recordings" : "Search captures"
+    }
+    func countLabel(for count: Int) -> String {
+        if self == .recordings {
+            return "\(count) \(count == 1 ? "recording" : "recordings")"
+        }
+        return "\(count) \(count == 1 ? "capture" : "captures")"
+    }
+}

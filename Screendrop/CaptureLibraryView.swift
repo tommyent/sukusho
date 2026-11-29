@@ -70,6 +70,7 @@ struct CaptureLibraryView: View {
     private var layout: CaptureLibraryLayout { showsList ? .list : .grid }
 
     private var activeFilter: CaptureLibraryFilter { model.filter ?? .all }
+    private var captureWordingFilter: CaptureLibraryFilter { model.tagFilter == nil ? activeFilter : .all }
     private var title: String {
         saved.isShown ? "Saved" : clipboard.isShown ? (clipboard.showsSnippets ? "Snippets" : "Clipboard") : comments.isShown ? "Comments" : likes.isShown ? "Likes" : cloud.isShown ? (!CloudUploader.shared.isConfigured ? "Cloud" : cloud.showsReceived ? "Received" : cloud.showsFiles ? "Files" : "Uploads") : model.tagFilter ?? activeFilter.title
     }
@@ -760,7 +761,7 @@ struct CaptureLibraryView: View {
                 Text("\(count) \(clipboard.showsSnippets ? (count == 1 ? "snippet" : "snippets") : count == 1 ? "copy" : "copies")")
             }
         } else {
-            Text("\(model.visibleItems.count) \(model.visibleItems.count == 1 ? "capture" : "captures")")
+            Text(captureWordingFilter.countLabel(for: model.visibleItems.count))
             if !model.selection.isEmpty { Text("· \(model.selection.count) selected") }
         }
     }
@@ -890,7 +891,7 @@ struct CaptureLibraryView: View {
             }
             LibrarySearchField(
                 text: $model.searchText,
-                prompt: saved.isShown ? "Search saved" : clipboard.isShown ? (clipboard.showsSnippets ? "Search snippets" : "Search clipboard") : comments.isShown ? "Search comments" : likes.isShown ? "Search likes" : cloud.isShown ? (cloud.showsReceived ? "Search received files" : cloud.showsFiles ? "Search files" : "Search uploads") : "Search captures",
+                prompt: saved.isShown ? "Search saved" : clipboard.isShown ? (clipboard.showsSnippets ? "Search snippets" : "Search clipboard") : comments.isShown ? "Search comments" : likes.isShown ? "Search likes" : cloud.isShown ? (cloud.showsReceived ? "Search received files" : cloud.showsFiles ? "Search files" : "Search uploads") : captureWordingFilter.searchPrompt,
                 bezel: !onGlass,
                 focusRequest: searchFocusRequest
             )

@@ -1,25 +1,6 @@
 import AppKit
 import Observation
 
-nonisolated enum CaptureLibraryFilter: String, CaseIterable, Identifiable {
-    case all, screenshots, recordings
-    var id: Self { self }
-    var title: String {
-        switch self {
-        case .all: "All Captures"
-        case .screenshots: "Screenshots"
-        case .recordings: "Recordings"
-        }
-    }
-    var symbol: String {
-        switch self {
-        case .all: "square.stack.3d.up"
-        case .screenshots: "photo.on.rectangle"
-        case .recordings: "video"
-        }
-    }
-}
-
 nonisolated enum CaptureLibrarySort: String, CaseIterable, Identifiable {
     case newest, oldest, name, modified
     var id: Self { self }

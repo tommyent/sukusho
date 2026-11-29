@@ -348,4 +348,18 @@ struct LibraryLogicTests {
         try FileManager.default.createSymbolicLink(at: broken, withDestinationURL: folder.appendingPathComponent("gone.png"))
         #expect(ScreendropStorage.fileMetadata(at: broken, requireTarget: true) == nil)
     }
+
+    @Test func recordingsPageWordingUsesRecordings() {
+        #expect(CaptureLibraryFilter.recordings.searchPrompt == "Search recordings")
+        #expect(CaptureLibraryFilter.recordings.countLabel(for: 0) == "0 recordings")
+        #expect(CaptureLibraryFilter.recordings.countLabel(for: 1) == "1 recording")
+        #expect(CaptureLibraryFilter.recordings.countLabel(for: 11) == "11 recordings")
+
+        for filter in [CaptureLibraryFilter.all, .screenshots] {
+            #expect(filter.searchPrompt == "Search captures")
+            #expect(filter.countLabel(for: 0) == "0 captures")
+            #expect(filter.countLabel(for: 1) == "1 capture")
+            #expect(filter.countLabel(for: 11) == "11 captures")
+        }
+    }
 }
