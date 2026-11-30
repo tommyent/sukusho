@@ -145,15 +145,25 @@ private struct FreeToUseMusicRow: View {
     let isDownloading: Bool
     let downloadError: String?
     let use: () -> Void
+    private var isLoadingPreview: Bool { preview.trackID == track.id && preview.isLoading }
+    private var isPlayingPreview: Bool { preview.trackID == track.id && preview.isPlaying }
+
+    private var previewLabel: String {
+        if isLoadingPreview { return "Cancel preview of \(track.title)" }
+        if isPlayingPreview { return "Pause \(track.title)" }
+        return "Preview \(track.title)"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Button(preview.trackID == track.id && preview.isPlaying ? "Pause \(track.title)" : "Preview \(track.title)",
-                       systemImage: preview.trackID == track.id && preview.isPlaying ? "pause.fill" : "play.fill") {
+                Button {
                     preview.toggle(track)
+                } label: {
+                    if isLoadingPreview { ProgressView().controlSize(.small) }
+                    else { Image(systemName: isPlayingPreview ? "pause.fill" : "play.fill") }
                 }
-                .labelStyle(.iconOnly)
+                .accessibilityLabel(previewLabel)
                 .buttonStyle(.bordered)
                 .disabled(isDownloading)
                 VStack(alignment: .leading, spacing: 3) {

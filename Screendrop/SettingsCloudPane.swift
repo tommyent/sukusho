@@ -375,7 +375,7 @@ struct CloudSettingsPane: View {
             request.timeoutInterval = 15
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await CloudTransport.data(for: request)
             if let http = response as? HTTPURLResponse {
                 switch http.statusCode {
                 case 200, 404:
@@ -400,7 +400,7 @@ struct CloudSettingsPane: View {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await CloudTransport.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 workerStatus = .failed("No response")
                 return
@@ -432,7 +432,7 @@ struct CloudSettingsPane: View {
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await CloudTransport.data(for: request, limit: 64 << 10)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
             let manifest = try JSONDecoder().decode(WorkerVersionManifest.self, from: data)
             latestWorkerVersion = manifest.version

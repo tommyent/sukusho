@@ -8,6 +8,7 @@ final class FreeToUseMusicPreview {
     private(set) var position: TimeInterval = 0
     private(set) var selectionPosition: TimeInterval = 0
     private(set) var isPlaying = false
+    private(set) var isLoading = false
     private(set) var error: String?
     var isScrubbing = false
 
@@ -36,7 +37,8 @@ final class FreeToUseMusicPreview {
 
     func toggle(_ track: FreeToUseMusicAPI.Track) {
         guard track.isUsable else { return }
-        if trackID == track.id {
+        if trackID == track.id, error == nil {
+            if isLoading { stop(); return }
             if isPlaying { player.pause(); isPlaying = false }
             else {
                 if position >= track.duration - 0.1 { seek(to: 0) }
@@ -47,9 +49,15 @@ final class FreeToUseMusicPreview {
         }
         stop()
         trackID = track.id
-        isPlaying = true
+        isLoading = true
         // Play a bounded local file so AVPlayer cannot independently follow a media redirect.
         loadTask = Task { [weak self, api] in
+            defer {
+                if !Task.isCancelled {
+                    self?.isLoading = false
+                    self?.loadTask = nil
+                }
+            }
             do {
                 let url = try await api.download(track)
                 guard !Task.isCancelled, let self else {
@@ -57,13 +65,12 @@ final class FreeToUseMusicPreview {
                     return
                 }
                 self.previewFile = url
+                self.isPlaying = true
                 self.playFile(url, track: track)
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.error = "Couldn't preview this track. Check your connection and retry."
-                self.isPlaying = false
             }
-            self?.loadTask = nil
         }
     }
 
@@ -139,6 +146,7 @@ final class FreeToUseMusicPreview {
         position = 0
         selectionPosition = 0
         isPlaying = false
+        isLoading = false
         isScrubbing = false
         seekID = nil
         error = nil

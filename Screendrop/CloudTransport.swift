@@ -7,6 +7,9 @@ nonisolated enum CloudTransport {
     static let previewBytes = 8 << 30
     private static let memory = Budget(bytes: 128 << 20, transfers: 64)
     private static let disk = Budget(bytes: 16 << 30, transfers: 8)
+    static let thumbnails = Budget(bytes: 256 << 20, transfers: 4)
+    private static let metadataSession = makeSession(resourceTimeout: 120)
+    private static let fileSession = makeSession()
 
     enum Failure: LocalizedError, Equatable {
         case invalidResponse, destination, tooLarge, busy, pagination
@@ -16,7 +19,7 @@ nonisolated enum CloudTransport {
             case .invalidResponse: "The server didn’t send an HTTP response."
             case .destination: "The server tried to send the request to an unexpected address."
             case .tooLarge: "The server’s response exceeds the download limit."
-            case .busy: "Too many downloads are in progress. Try again when one finishes."
+            case .busy: "Too many transfers are in progress. Try again when one finishes."
             case .pagination: "The server’s list exceeds Sukusho’s limit."
             }
         }
@@ -47,7 +50,7 @@ nonisolated enum CloudTransport {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                     lock.withLock {
                         if Task.isCancelled { continuation.resume(throwing: CancellationError()) }
-                        else if take(amount) { continuation.resume() }
+                        else if waiting.isEmpty && take(amount) { continuation.resume() }
                         else if amount > bytes || waiting.count >= 128 { continuation.resume(throwing: Failure.busy) }
                         else { waiting.append((id, amount, continuation)) }
                     }
@@ -56,6 +59,7 @@ nonisolated enum CloudTransport {
                 lock.withLock {
                     guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
                     waiting.remove(at: index).continuation.resume(throwing: CancellationError())
+                    grantWaiting()
                 }
             }
         }
@@ -64,9 +68,13 @@ nonisolated enum CloudTransport {
             lock.withLock {
                 reserved -= amount
                 active -= 1
-                while let next = waiting.first, take(next.amount) {
-                    waiting.removeFirst().continuation.resume()
-                }
+                grantWaiting()
+            }
+        }
+
+        private func grantWaiting() {
+            while let next = waiting.first, take(next.amount) {
+                waiting.removeFirst().continuation.resume()
             }
         }
 
@@ -128,27 +136,25 @@ nonisolated enum CloudTransport {
         try memory.reserve(reservation)
         defer { memory.release(reservation) }
         let transfer = CloudResponseTransfer(limit: limit, destinations: destinations, followRedirects: followRedirects, onUpload: onUpload)
-        let response = try await run(request, session: session, transfer: transfer, upload: upload)
+        let connection = session === URLSession.shared ? (upload == nil ? metadataSession : fileSession) : session
+        let response = try await run(request, session: connection, transfer: transfer, upload: upload)
         return (transfer.data, response)
     }
 
     /// The temporary file and its budget stay owned here through the caller’s save or decode.
     static func download<Result: Sendable>(
         for request: URLRequest, session: URLSession = .shared, limit: Int,
-        destinations: Destinations? = nil, budget: Budget? = nil,
+        destinations: Destinations? = nil, budget: Budget = disk,
         directory: URL = FileManager.default.temporaryDirectory, workingMemory: Int = 0,
-        waitForBudget: Bool = false,
         expectedSize: Int? = nil, progress: (@Sendable (Double) -> Void)? = nil,
         use: (URL, HTTPURLResponse) throws -> Result
     ) async throws -> Result {
         try validate(request.url, destinations: destinations)
-        let budget = budget ?? disk
-        if waitForBudget { try await budget.waitForReservation(limit) }
-        else { try budget.reserve(limit) }
+        try await budget.waitForReservation(limit)
         defer { budget.release(limit) }
-        try Task.checkCancellation()
-        if workingMemory > 0 { try memory.reserve(workingMemory) }
+        if workingMemory > 0 { try await memory.waitForReservation(workingMemory) }
         defer { if workingMemory > 0 { memory.release(workingMemory) } }
+        try Task.checkCancellation()
         let temporary = directory.appending(path: "sukusho-download-\(UUID().uuidString)")
         let manager = FileManager.default
         guard manager.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
@@ -157,7 +163,8 @@ nonisolated enum CloudTransport {
         defer { try? manager.removeItem(at: temporary) }
         let file = try FileHandle(forWritingTo: temporary)
         let transfer = CloudResponseTransfer(limit: limit, destinations: destinations, file: file, expectedSize: expectedSize, progress: progress)
-        let response = try await run(request, session: session, transfer: transfer)
+        let connection = session === URLSession.shared ? fileSession : session
+        let response = try await run(request, session: connection, transfer: transfer)
         return try use(temporary, response)
     }
 
@@ -165,16 +172,19 @@ nonisolated enum CloudTransport {
         if let destinations, !destinations.check(url) { throw Failure.destination }
     }
 
+    private static func makeSession(resourceTimeout: TimeInterval? = nil) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        if let resourceTimeout { config.timeoutIntervalForResource = resourceTimeout }
+        return URLSession(configuration: config)
+    }
+
     private static func run(_ request: URLRequest, session: URLSession, transfer: CloudResponseTransfer,
                             upload: Data? = nil) async throws -> HTTPURLResponse {
         try validate(request.url, destinations: transfer.destinations)
         try Task.checkCancellation()
-        let config = session === URLSession.shared ? URLSessionConfiguration.ephemeral : session.configuration
-        config.urlCache = nil
-        config.timeoutIntervalForResource = transfer.file != nil || upload != nil ? 3_600 : 120
-        let connection = URLSession(configuration: config, delegate: transfer, delegateQueue: nil)
-        defer { connection.finishTasksAndInvalidate() }
-        let task = upload.map { connection.uploadTask(with: request, from: $0) } ?? connection.dataTask(with: request)
+        let task = upload.map { session.uploadTask(with: request, from: $0) } ?? session.dataTask(with: request)
+        task.delegate = transfer
         let response = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 transfer.start(task, continuation: continuation)
@@ -187,7 +197,7 @@ nonisolated enum CloudTransport {
 
 nonisolated final class CloudResponseTransfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let destinations: CloudTransport.Destinations?
-    let file: FileHandle?
+    private let file: FileHandle?
     private let followRedirects: Bool
     private let limit: Int
     private let expectedSize: Int?

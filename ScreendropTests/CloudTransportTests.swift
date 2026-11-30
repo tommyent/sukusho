@@ -94,6 +94,50 @@ struct CloudTransportTests {
         #expect(errorBody.starts(with: Data("ABCD".utf8)))
     }
 
+    @Test func quickLookStartsWhileEightThumbnailsArePending() async throws {
+        let session = TransferURLProtocol.session
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let thumbnails = (0..<8).map { index in
+            Task {
+                try await CloudTransport.download(for: Self.request("\(index)/held"), session: session,
+                                                  limit: CloudTransport.thumbnailBytes, budget: CloudTransport.thumbnails,
+                                                  directory: folder) { _, _ in }
+            }
+        }
+        defer { thumbnails.forEach { $0.cancel() } }
+        var active = 0
+        for _ in 0..<300 {
+            let partials = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+            active = try partials.filter { try $0.resourceValues(forKeys: [.fileSizeKey]).fileSize == 64 << 10 }.count
+            if active >= 4 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(active == 4)
+        #expect(throws: CloudTransport.Failure.busy) {
+            try CloudTransport.thumbnails.reserve(CloudTransport.thumbnailBytes)
+            CloudTransport.thumbnails.release(CloudTransport.thumbnailBytes)
+        }
+        let data = try await withThrowingTaskGroup(of: Data.self) { group in
+            group.addTask {
+                try await CloudTransport.download(for: Self.request("exact"), session: session,
+                                                  limit: CloudTransport.previewBytes) { url, _ in try Data(contentsOf: url) }
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(3))
+                Issue.record("Quick Look waited for thumbnail transfers")
+                throw CancellationError()
+            }
+            defer { group.cancelAll() }
+            return try await group.next()
+        }
+        #expect(data == Data("ABCD".utf8))
+        thumbnails.forEach { $0.cancel() }
+        for thumbnail in thumbnails { _ = await thumbnail.result }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
     @Test func cancelsOversizeFilesAndCleansTemporaryFilesAndReservations() async throws {
         let session = TransferURLProtocol.session
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -114,17 +158,13 @@ struct CloudTransportTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         try #require(partialSize == 64 << 10)
-        await #expect(throws: CloudTransport.Failure.busy) {
-            try await CloudTransport.download(for: Self.request("exact"), session: session, limit: 4,
-                                              budget: budget, directory: folder) { _, _ in }
-        }
         let queued = Task {
             try await CloudTransport.download(for: Self.request("exact"), session: session, limit: 4,
-                                              budget: budget, directory: folder, waitForBudget: true) { url, _ in try Data(contentsOf: url) }
+                                              budget: budget, directory: folder) { url, _ in try Data(contentsOf: url) }
         }
         let cancelledBeforeTransfer = Task {
             try await CloudTransport.download(for: Self.request("exact"), session: session, limit: 4,
-                                              budget: budget, directory: folder, waitForBudget: true) { _, _ in }
+                                              budget: budget, directory: folder) { _, _ in }
         }
         cancelledBeforeTransfer.cancel()
         await #expect(throws: CancellationError.self) { try await cancelledBeforeTransfer.value }

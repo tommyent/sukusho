@@ -1253,7 +1253,7 @@ enum CloudThumbnails {
         guard let url = request.url else { return nil }
         if let image = cache.object(forKey: url as NSURL) { return image }
         let load = Task.detached(priority: .utility) { () -> CGImage? in
-            try? await CloudTransport.download(for: request, limit: limit, destinations: destinations, waitForBudget: true) { file, response in
+            try? await CloudTransport.download(for: request, limit: limit, destinations: destinations, budget: CloudTransport.thumbnails) { file, response in
                 guard response.statusCode == 200, let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
                 return CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,

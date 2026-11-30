@@ -94,7 +94,8 @@ final class UnsplashWallpaperSearch {
         }
     }
 
-    nonisolated static func thumbnail(at url: URL) async -> CGImage? {
+    @concurrent
+    static func thumbnail(at url: URL) async -> CGImage? {
         guard let (data, response) = try? await CloudTransport.data(
             for: URLRequest(url: url), limit: 2 << 20, destinations: UnsplashAPI.images
         ), (response as? HTTPURLResponse)?.statusCode == 200, response.mimeType?.hasPrefix("image/") == true,

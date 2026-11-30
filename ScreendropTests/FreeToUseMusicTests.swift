@@ -383,6 +383,23 @@ struct FreeToUseMusicTests {
         #expect(try musicTemporaryFiles() == before)
     }
 
+    @Test(.timeLimit(.minutes(1))) func previewWaitsForTheAudioBeforePlaying() async throws {
+        let track = try firstTrack()
+        let mp3 = try #require(track.mp3URL).absoluteString
+        let preview = FreeToUseMusicPreview(player: SilentMusicPlayer(), api: client([mp3: (200, try audioData())]))
+        defer { preview.stop(); MusicURLProtocol.release(mp3) }
+        MusicURLProtocol.delay(mp3)
+        preview.toggle(track)
+        await MusicURLProtocol.waitForRequest(mp3)
+        #expect(preview.isLoading && !preview.isPlaying)
+        MusicURLProtocol.release(mp3)
+        for _ in 0..<300 {
+            if preview.isPlaying { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!preview.isLoading && preview.isPlaying)
+    }
+
     @Test("Download Retry preserves the explicit seek, and a synchronous receiver copies before cleanup", .timeLimit(.minutes(1)), arguments: [false, true])
     func retryAndSynchronousCopy(_ explicitSeek: Bool) async throws {
         let track = try firstTrack()

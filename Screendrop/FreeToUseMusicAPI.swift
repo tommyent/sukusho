@@ -97,13 +97,7 @@ nonisolated struct FreeToUseMusicAPI: Sendable {
 
     let session: URLSession
 
-    init(session: URLSession? = nil) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForRequest = 30
-        self.session = session ?? URLSession(configuration: configuration)
-    }
+    init(session: URLSession = .shared) { self.session = session }
 
     func categories() async throws -> [Category] {
         var result: [Category] = []
@@ -138,7 +132,7 @@ nonisolated struct FreeToUseMusicAPI: Sendable {
         components.queryItems = [URLQueryItem(name: "limit", value: String(limit)),
                                  URLQueryItem(name: "offset", value: String(offset))]
         if let query { components.queryItems?.append(URLQueryItem(name: "query", value: query)) }
-        var request = URLRequest(url: components.url!)
+        var request = URLRequest(url: components.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         return request
     }
@@ -160,7 +154,8 @@ nonisolated struct FreeToUseMusicAPI: Sendable {
 
     func download(_ track: Track) async throws -> URL {
         guard track.isUsable, let url = track.mp3URL else { throw Failure.unavailableTrack }
-        return try await CloudTransport.download(for: URLRequest(url: url), session: session, limit: 128 << 20,
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        return try await CloudTransport.download(for: request, session: session, limit: 128 << 20,
                                                  destinations: Self.media) { temporaryURL, response in
             try Self.check(response)
             guard ["audio/mpeg", "audio/mp3", "application/octet-stream"].contains(response.mimeType ?? ""),
