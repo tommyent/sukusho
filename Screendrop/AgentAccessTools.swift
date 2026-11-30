@@ -558,7 +558,7 @@ final class AgentToolbox {
         var object = Self.summary(item)
         var untrusted = object["untrusted"] as? [String: Any] ?? [:]
         if let text = backend.text(of: item), !text.isEmpty { untrusted["text"] = String(text.prefix(20_000)) }
-        if !untrusted.isEmpty { object["untrusted"] = AgentUntrusted.wrap(untrusted) }
+        if !untrusted.isEmpty { object["untrusted"] = AgentUntrusted.wrap(untrusted, note: AgentUntrusted.libraryNote) }
         var image: Data?
         if try args.bool("image") == true {
             guard item.isImage else { throw AgentToolError("image is for screenshots; this is a \(item.kind).") }
@@ -590,11 +590,9 @@ final class AgentToolbox {
         }
         if let modelTitle = item.modelTitle { untrusted["title"] = modelTitle }
         if let link = AgentUntrusted.cloudURL(item.cloudURL) {
-            untrusted["cloud_url"] = link
-            object["untrusted"] = AgentUntrusted.wrap(untrusted, note: AgentUntrusted.cloudNote)
-        } else if !untrusted.isEmpty {
-            object["untrusted"] = AgentUntrusted.wrap(untrusted)
+            untrusted["cloud"] = AgentUntrusted.wrap(["url": link], note: AgentUntrusted.cloudNote)
         }
+        if !untrusted.isEmpty { object["untrusted"] = AgentUntrusted.wrap(untrusted, note: AgentUntrusted.libraryNote) }
         return object
     }
 
@@ -778,6 +776,14 @@ final class AgentToolbox {
         return id
     }
 
+    private static func cloudApprovalName(_ upload: CloudUpload) -> String {
+        let scalars = (upload.title ?? upload.filename).unicodeScalars
+        let preview = String(String.UnicodeScalarView(scalars.prefix(200).map { scalar in
+            scalar.properties.isBidiControl || (0x2028...0x2029).contains(scalar.value) ? " " : scalar
+        }))
+        return String(reflecting: scalars.dropFirst(200).isEmpty ? preview : preview + "…")
+    }
+
     private func linkUpdate(_ raw: [String: Any], _ session: AgentSession) async throws -> ToolResult {
         let args = try AgentArguments(raw, allowed: ["id", "expires_in_days", "anonymous_comments"])
         let id = try args.required("id")
@@ -794,7 +800,7 @@ final class AgentToolbox {
         var details: [String] = []
         if let expiry { details.append(expiry == .never ? "The link won’t expire." : "The link expires in \(expiry.title).") }
         if let anonymous { details.append(anonymous ? "Anyone can comment without signing in." : "Commenters must sign in.") }
-        let ask = AgentAsk(agent: session.agent, group: .publish, action: "change “\(upload.title ?? upload.filename)”", details: details)
+        let ask = AgentAsk(agent: session.agent, group: .publish, action: "change \(Self.cloudApprovalName(upload))", details: details)
         guard await approve(.publish, session: session, ask: ask) != nil else { return .denied }
         let updated = try await cloud.update(id: id, expiresAt: expiry.map { $0.date(from: now()) }, anonymousComments: anonymous)
         backend.cloudDidChange(deleted: [], worker: cloud.workerBase)
@@ -809,10 +815,10 @@ final class AgentToolbox {
         var upload = gallery == nil ? try await cloud.uploads().first { $0.id == id } : nil
         if gallery == nil, upload == nil { upload = try await cloud.uploads(received: true).first { $0.id == id } }
         guard let target = gallery?.upload ?? upload else { throw AgentToolError("No link with id \(id). links_list lists them.") }
-        let name = target.title ?? target.filename
+        let name = Self.cloudApprovalName(target)
         let ask = AgentAsk(agent: session.agent, group: .publish,
-                           action: gallery != nil ? "delete the gallery “\(name)” and its \(gallery!.uploadIds.count) images from Cloud"
-                               : target.isReceived ? "delete a received file from Cloud" : "delete “\(name)” from Cloud",
+                           action: gallery != nil ? "delete the gallery \(name) and its \(gallery!.uploadIds.count) images from Cloud"
+                               : target.isReceived ? "delete a received file from Cloud" : "delete \(name) from Cloud",
                            details: ["The link stops working at once. This can’t be undone."])
         guard await approve(.publish, session: session, ask: ask) != nil else { return .denied }
         if let gallery {
