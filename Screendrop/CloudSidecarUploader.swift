@@ -117,18 +117,27 @@ nonisolated enum CloudSidecarUploader {
         // As the transcript: the raw master keeps source times, a flattened cut maps them through its clips.
         let finalCut = uploadedFileURL.standardizedFileURL != session.screenURL.standardizedFileURL
         let document = recordingDocument(for: session, uploadedFileURL: uploadedFileURL)
-        guard document?.omitsNarration != true else { return nil }
+        guard let document, !document.omitsNarration,
+              let cues = document.subtitleCues, !cues.isEmpty else { return nil }
         let metadata = session.loadProjectMetadata()
-        let timeline = finalCut ? document?.clips.flatMap { $0.isEmpty ? nil : RecordingClipTimeline(segments: $0) } : nil
+        let timeline = finalCut ? document.clips.flatMap { $0.isEmpty ? nil : RecordingClipTimeline(segments: $0) } : nil
         // Read from the transcript's own text, since projects don't keep the transcriber's locale.
-        let transcriptLang = (document?.subtitleCues).flatMap(RecordingCaptionTranslation.sourceLanguage(of:))
+        let transcriptLang = RecordingCaptionTranslation.sourceLanguage(of: cues)
             .map(RecordingCaptionTranslation.tag)
         return CloudShareText.payload(summary: metadata?.summary, tracks: metadata?.captionTracks ?? [],
                                       transcriptLang: transcriptLang) { start, end in
             guard finalCut else { return [(start, end)] }
             guard let timeline else { return [] }
-            return timeline.editorRuns(overlapping: start, sourceEnd: end)
-                .map { ($0.editorStart, $0.editorEnd) }
+            return timeline.editorRuns(overlapping: start, sourceEnd: end).compactMap { run in
+                // A translated cue has no word timings. Send it only where the whole source cue plays.
+                var covered = start
+                for slice in run.slices {
+                    guard slice.sourceStart <= covered + 0.000_001 else { return nil }
+                    covered = max(covered, slice.sourceEnd)
+                }
+                guard covered >= end - 0.000_001 else { return nil }
+                return (run.editorStart, run.editorEnd)
+            }
         }
     }
 

@@ -252,6 +252,9 @@ struct RecordingExportRegressionChecks {
         let session = RecordingSession(directoryURL: directory.appendingPathComponent("cloud-replace.sukushorec"))
         try FileManager.default.createDirectory(at: session.directoryURL, withIntermediateDirectories: false)
         try await movie(at: session.screenURL)
+        var document = RecordingEditDocument(style: .init(), zoomEnabled: false, zoomCues: [])
+        document.subtitleCues = [.init(start: 0, end: 2, text: "Fixture narration")]
+        try session.writeEditDocument(document)
         let history = ScreenshotHistoryStore.shared
         await history.importRecordingSession(session)
         guard let item = history.item(for: session.screenURL) else {
@@ -358,14 +361,58 @@ struct RecordingExportRegressionChecks {
                 mismatches.append("draft message: \(state.name)")
             }
         }
+        var document = RecordingEditDocument(style: .init(), zoomEnabled: false, zoomCues: [])
+        document.subtitleCues = [.init(start: 1, end: 2, text: narration)]
+        document.clips = [.init(sourceStart: 0, sourceEnd: 1.4), .init(sourceStart: 1.6, sourceEnd: 8)]
+        try session.writeRenderStamp(document)
+        func shareFields() -> [String] {
+            CloudShareText.fields(
+                CloudSidecarUploader.shareText(sessionDirectory: session.directoryURL, uploadedFileURL: session.finalURL),
+                workerVersion: "2.1.0", sealed: false
+            ).map(\.name)
+        }
+        if shareFields().contains("caption_tracks") { mismatches.append("F1: a partly retained translated cue") }
+
+        document.clips = [.init(sourceStart: 0, sourceEnd: 8, isMuted: true)]
+        document.showsSubtitles = false
+        try session.writeRenderStamp(document)
+        if !shareFields().isEmpty { mismatches.append("F6: narration fields from a muted clip") }
+        document.clips = [.init(sourceStart: 0, sourceEnd: 8)]
+        document.exportSettings = .init(removeAudio: true)
+        try session.writeRenderStamp(document)
+        if !shareFields().isEmpty { mismatches.append("F6: narration fields from a silent export") }
+
+        document.subtitleCues = []
+        document.showsSubtitles = true
+        document.replacementAudioFileName = "replacement.m4a"
+        try session.writeRenderStamp(document)
+        if !shareFields().isEmpty { mismatches.append("F7: narration fields without a transcription") }
+        document.replacementAudioFileName = nil
+        document.exportSettings = nil
+        try session.writeRenderStamp(document)
+        if shareFields().contains("caption_tracks") { mismatches.append("F7: translated caption track without cues") }
         try check(mismatches.isEmpty, "Wrong Cloud narration in \(mismatches.joined(separator: ", "))")
         print("PASS: Cloud share payload retains typed chapters and sends narration assets only for visible captions or original audio")
+    }
+
+    static func replacementAudioSnapshotNames() throws {
+        var document = RecordingEditDocument(style: .init(), zoomEnabled: false, zoomCues: [])
+        document.replacementAudioFileName = "soundtrack.m4a"
+        let valid = try JSONEncoder().encode(document)
+        try check(try RecordingSession.decodeRestorableSnapshot(valid).replacementAudioFileName == "soundtrack.m4a",
+                  "An in-package soundtrack should decode")
+        document.replacementAudioFileName = "audio/soundtrack.m4a"
+        let invalid = try JSONEncoder().encode(document)
+        try check((try? RecordingSession.decodeRestorableSnapshot(invalid)) == nil,
+                  "F12: snapshots must require a single package filename")
+        print("PASS: recording snapshots accept only top-level soundtrack filenames")
     }
 
     static func savedCaptionsFollowAudioAndVisibility(in directory: URL) async throws {
         let session = RecordingSession(directoryURL: directory.appendingPathComponent("saved-captions.sukushorec"))
         try FileManager.default.createDirectory(at: session.directoryURL, withIntermediateDirectories: false)
         try await movie(at: session.screenURL)
+        try session.updateProjectMetadata { $0.summary = "Fixture summary marker" }
         let output = directory.appendingPathComponent("saved-captions-output", isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
         let narration = "Fixture narration"
@@ -395,6 +442,9 @@ struct RecordingExportRegressionChecks {
             let report = try String(contentsOf: reportURL, encoding: .utf8)
             if prompt.contains(narration) != state.keepsNarration { mismatches.append("Agent Prompt: \(state.name)") }
             if report.contains(narration) != state.keepsNarration { mismatches.append("Bug Report: \(state.name)") }
+            if report.contains("Fixture summary marker") != state.keepsNarration { mismatches.append("F10 Bug Report summary: \(state.name)") }
+            let (guide, _) = try await RecordingStepsExport.prepare(session: session, document: document, progress: { _ in })
+            if (guide.summary != nil) != state.keepsNarration { mismatches.append("F10 Guide summary: \(state.name)") }
         }
         try check(mismatches.isEmpty, "Wrong saved narration in \(mismatches.joined(separator: ", "))")
         print("PASS: Agent Prompt and Bug Report retain saved narration from visible captions or original audio, including detached lanes")
@@ -2580,8 +2630,11 @@ struct RecordingExportRegressionChecks {
         }
         try await cloudShareReplacementBanner(in: directory)
         try await cloudShareTitleAndDraft(in: directory)
-        try cloudShareNarrationFollowsAudioAndVisibility(in: directory)
-        try await savedCaptionsFollowAudioAndVisibility(in: directory)
+        var securityFailures: [String] = []
+        do { try cloudShareNarrationFollowsAudioAndVisibility(in: directory) } catch { securityFailures.append(String(describing: error)) }
+        do { try await savedCaptionsFollowAudioAndVisibility(in: directory) } catch { securityFailures.append(String(describing: error)) }
+        do { try replacementAudioSnapshotNames() } catch { securityFailures.append(String(describing: error)) }
+        try check(securityFailures.isEmpty, securityFailures.joined(separator: "\n"))
         try await studioTeardown(in: directory)
         try editRevisionOrdering(in: directory)
         try renderStampInstallFailure(in: directory)

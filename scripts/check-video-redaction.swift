@@ -327,6 +327,7 @@ struct VideoRedactionChecks {
         var settings = VideoCompressionSettings()
         settings.codec = .h264; settings.removeAudio = true; settings.frameRate = .fps30
         var document = RecordingEditDocument(style: style, zoomEnabled: false, zoomCues: [], clipTimeline: timeline, exportSettings: settings)
+        document.subtitleCues = [.init(start: 2.8, end: 2.95, text: "Visible fixture caption")]
         var legacy = try JSONSerialization.jsonObject(with: JSONEncoder().encode(document)) as! [String: Any]
         legacy.removeValue(forKey: "redactions"); legacy["formatVersion"] = 5
         let decoded = try JSONDecoder().decode(RecordingEditDocument.self, from: JSONSerialization.data(withJSONObject: legacy))

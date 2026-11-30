@@ -28,7 +28,8 @@ enum RecordingStepsExport {
                                                      redactions: document?.redactions ?? [],
                                                      crop: RecordingAgentPromptExport.crop(for: document)) { progress(0.3 + $0 * 0.7) }
         let steps = RecordingSteps(plan: plan, systemVersion: session.loadCaptureManifest()?.systemVersion,
-                                   summary: hasCuts ? nil : await summary?(session))
+                                   summary: RecordingAgentPromptExport.hidesNarrationDetails(document: document, hasCuts: hasCuts)
+                                       ? nil : await summary?(session))
         return (steps, stills)
     }
 

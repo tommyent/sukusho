@@ -1224,9 +1224,8 @@ final class RecordingStudioModel {
                 fileName: fileName,
                 displayName: document?.replacementAudioDisplayName
             )
-            let url = session.directoryURL.appendingPathComponent(fileName)
             let loadedAudio: RecordingReplacementAudio?
-            if FileManager.default.fileExists(atPath: url.path) {
+            if let url = try? RecordingPackageMedia.resolveOptionalPackageFile(named: fileName, in: session.directoryURL) {
                 loadedAudio = await RecordingReplacementAudio.load(
                     url: url,
                     displayName: reference.label
@@ -3653,8 +3652,10 @@ final class RecordingStudioModel {
     @ObservationIgnored private lazy var protectedShareDate = CloudUploader.videoShareDate(itemID: nil, fileURL: screenURL)
 
     var omitsShareNarration: Bool {
-        RecordingEditDocument.omitsNarration(showsSubtitles: showsSubtitles, audioVolume: Double(audioVolume),
-                                             replacementAudioFileName: replacementAudioFileName, audioClips: audioClips)
+        RecordingEditDocument.omitsNarration(hasVisibleCaptions: showsSubtitles && !subtitleCues.isEmpty,
+                                             audioVolume: Double(audioVolume), replacementAudioFileName: replacementAudioFileName,
+                                             audioClips: audioClips, clips: clipTimeline.segments,
+                                             removesAudio: exportSettings.removeAudio)
     }
 
     func suggestedShareTitle(libraryTitle: @autoclosure () -> String) -> String {
@@ -3938,10 +3939,10 @@ final class RecordingStudioModel {
                 fileName: fileName,
                 displayName: document.replacementAudioDisplayName
             )
-            let url = session.directoryURL.appendingPathComponent(fileName)
-            if url != replacementAudio?.url {
+            let url = try? RecordingPackageMedia.resolveOptionalPackageFile(named: fileName, in: session.directoryURL)
+            if url == nil || url != replacementAudio?.url {
                 let loadedAudio: RecordingReplacementAudio?
-                if FileManager.default.fileExists(atPath: url.path) {
+                if let url {
                     loadedAudio = await RecordingReplacementAudio.load(
                         url: url,
                         displayName: reference.label
@@ -3998,6 +3999,9 @@ final class RecordingStudioModel {
         do {
             let stored = try CaptureSessionSnapshots(directory: session.sessionSnapshotsURL).read(snapshot)
             let document = try RecordingSession.decodeRestorableSnapshot(stored.document)
+            if let name = document.replacementAudioFileName {
+                _ = try RecordingPackageMedia.resolveOptionalPackageFile(named: name, in: session.directoryURL)
+            }
             revert(to: document, stylePresetID: nil, actionName: "Revert to Session")
         } catch {
             FailureAlert.present(message: "The session could not be restored", error: error)
@@ -4247,6 +4251,21 @@ final class RecordingStudioModel {
     }
 
     func removeTranscription() {
+        guard !isReadOnlyNewerFormat else { return }
+        do {
+            try session?.updateProjectMetadata {
+                $0.summary = nil
+                $0.captionTracks = nil
+            }
+        } catch {
+            FailureAlert.present(message: "The transcription could not be removed", error: error)
+            return
+        }
+        summary = nil
+        summaryNote = nil
+        captionTracks = []
+        cancelTranslation()
+        translationNote = nil
         subtitleCues = []
         subtitleTimeline = .empty
         transcriptWords = []
@@ -4396,6 +4415,7 @@ final class RecordingStudioModel {
         }
         let source = session?.loadProjectMetadata()?.source
         let model = textModel
+        let cues = subtitleCues
         isSummarizing = true
         summaryNote = nil
         Task { [weak self] in
@@ -4403,6 +4423,7 @@ final class RecordingStudioModel {
                 let text = try await RecordingTextIntelligence.summary(lines: lines, source: source, model: model)
                 guard let self, !self.isTornDown else { return }
                 self.isSummarizing = false
+                guard self.subtitleCues == cues else { return }
                 if text.isEmpty { self.summaryNote = "Apple Intelligence wrote nothing for this narration." } else { self.setSummary(text) }
             } catch {
                 self?.isSummarizing = false
@@ -4489,6 +4510,7 @@ final class RecordingStudioModel {
         do {
             let requests = cues.map { TranslationSession.Request(sourceText: $0.text, clientIdentifier: $0.id.uuidString) }
             let responses = try await session.translations(from: requests)
+            guard translationConfiguration?.target == target, subtitleCues.map(\.id) == cues.map(\.id) else { return }
             var translations: [String: String] = [:]
             for response in responses { if let id = response.clientIdentifier { translations[id] = response.targetText } }
             let track = RecordingCaptionTranslation.track(lang: lang, cues: cues, translations: translations)
@@ -6217,10 +6239,9 @@ final class RecordingStudioModel {
         guard includeAudio, RecordingAudioGain.normalized(Double(audioVolume)) > 0 || usesUnpinnedReplacementClip else {
             return nil
         }
-        let url = replacementAudio?.url ?? replacementAudioReference.flatMap {
-            session?.directoryURL.appendingPathComponent($0.fileName)
-        }
-        if let url, !FileManager.default.fileExists(atPath: url.path) {
+        guard let session else { return replacementAudio?.url }
+        guard let name = replacementAudioFileName else { return nil }
+        guard let url = try RecordingPackageMedia.resolveOptionalPackageFile(named: name, in: session.directoryURL) else {
             throw CocoaError(.fileReadNoSuchFile, userInfo: [
                 NSLocalizedDescriptionKey: "The project's replacement soundtrack is missing. Open the recording in Studio, then reset to recorded audio or import the soundtrack again."
             ])

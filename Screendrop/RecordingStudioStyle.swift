@@ -39,24 +39,29 @@ struct RecordingEditDocument: Codable, Equatable {
 
     nonisolated var originalAudioIsEnabled: Bool {
         Self.originalAudioIsEnabled(audioVolume: audioVolume, replacementAudioFileName: replacementAudioFileName,
-                                    audioClips: audioClips)
+                                    audioClips: audioClips, clips: clips, removesAudio: exportSettings?.removeAudio == true)
     }
 
     nonisolated private static func originalAudioIsEnabled(audioVolume: Double?, replacementAudioFileName: String?,
-                                                           audioClips: [RecordingAudioClip]?) -> Bool {
-        (audioVolume != 0 && replacementAudioFileName?.isEmpty != false)
-            || audioClips?.contains { $0.source == .recording && $0.audibleVolume > 0 } == true
+                                                           audioClips: [RecordingAudioClip]?, clips: [RecordingClipSegment]?,
+                                                           removesAudio: Bool) -> Bool {
+        guard !removesAudio else { return false }
+        if audioClips?.contains(where: { $0.source == .recording && $0.audibleVolume > 0 }) == true { return true }
+        return RecordingAudioGain.normalized(audioVolume ?? 1) > 0 && replacementAudioFileName?.isEmpty != false
+            && (clips?.isEmpty != false || clips?.contains { $0.isPrimaryRecording && $0.audibleVolume > 0 } == true)
     }
 
     nonisolated var omitsNarration: Bool {
-        Self.omitsNarration(showsSubtitles: showsSubtitles, audioVolume: audioVolume,
-                            replacementAudioFileName: replacementAudioFileName, audioClips: audioClips)
+        Self.omitsNarration(hasVisibleCaptions: showsSubtitles != false && subtitleCues?.isEmpty == false,
+                            audioVolume: audioVolume, replacementAudioFileName: replacementAudioFileName,
+                            audioClips: audioClips, clips: clips, removesAudio: exportSettings?.removeAudio == true)
     }
 
-    nonisolated static func omitsNarration(showsSubtitles: Bool?, audioVolume: Double?,
-                                          replacementAudioFileName: String?, audioClips: [RecordingAudioClip]?) -> Bool {
-        showsSubtitles == false && !originalAudioIsEnabled(audioVolume: audioVolume,
-            replacementAudioFileName: replacementAudioFileName, audioClips: audioClips)
+    nonisolated static func omitsNarration(hasVisibleCaptions: Bool, audioVolume: Double?,
+                                          replacementAudioFileName: String?, audioClips: [RecordingAudioClip]?,
+                                          clips: [RecordingClipSegment]?, removesAudio: Bool) -> Bool {
+        !hasVisibleCaptions && !originalAudioIsEnabled(audioVolume: audioVolume,
+            replacementAudioFileName: replacementAudioFileName, audioClips: audioClips, clips: clips, removesAudio: removesAudio)
     }
 
     var style: StoredRecordingStudioStyle
@@ -333,6 +338,10 @@ struct RecordingEditDocument: Codable, Equatable {
             String.self,
             forKey: .replacementAudioFileName
         )
+        if replacementAudioFileName == "" { replacementAudioFileName = nil }
+        if let name = replacementAudioFileName, !RecordingOverlayMedia.isSimpleFileName(name) {
+            throw RecordingPackageMedia.ValidationError.unsafeFile(name)
+        }
         replacementAudioDisplayName = try container.decodeIfPresent(
             String.self,
             forKey: .replacementAudioDisplayName

@@ -756,8 +756,20 @@ struct LibraryTextIndexChecks {
         try await waitUntil("live model title stored", timeout: .seconds(8)) {
             index.visibleInsight(for: liveSession)?.title == privateTitle
         }
-        let liveTitle = RecordingAgentPromptExport.title(for: liveSession, document: redactedDoc)
+        let emptyTranscript = RecordingTranscript(words: [], cues: [])
+        let fullTimeline = RecordingClipTimeline.full(sourceDuration: manifest.duration)
+        let liveTitle = RecordingAgentPromptExport.plan(for: liveSession, document: redactedDoc,
+            timeline: fullTimeline, transcript: emptyTranscript, hasCuts: false).title
         try check(!liveTitle.contains(privateTitle), "Live redacted export reused stale pre-redaction title: \(liveTitle)")
+        let visible = RecordingAgentPromptExport.plan(for: liveSession, timeline: fullTimeline,
+            transcript: emptyTranscript, hasCuts: false)
+        try check(visible.title == privateTitle, "The narration title fixture did not reach the unedited prompt")
+        var silentDocument = RecordingEditDocument(style: .init(), zoomEnabled: false, zoomCues: [])
+        silentDocument.audioVolume = 0
+        silentDocument.showsSubtitles = false
+        let silent = RecordingAgentPromptExport.plan(for: liveSession, document: silentDocument,
+            timeline: fullTimeline, transcript: emptyTranscript, hasCuts: false)
+        try check(silent.title != privateTitle, "F10: an exported prompt carried a model title from hidden narration")
 
         // 3. Unavailable preview frame on a newer recording is deferred so an older healthy recording proceeds.
         index.modelAvailability = { false }

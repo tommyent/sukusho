@@ -49,6 +49,10 @@ enum RecordingAgentPromptExport {
         }
     }
 
+    static func hidesNarrationDetails(document: RecordingEditDocument?, hasCuts: Bool) -> Bool {
+        hasCuts || document?.omitsNarration == true || !hiddenAudio(in: document).isEmpty
+    }
+
     /// What Agent Prompt writes for a session, from its input log and capture manifest.
     static func plan(for session: RecordingSession, document: RecordingEditDocument? = nil, timeline: RecordingClipTimeline,
                      transcript: RecordingTranscript, transcriptionFailure: String? = nil, hasCuts: Bool) -> RecordingAgentPromptPlan {
@@ -62,7 +66,8 @@ enum RecordingAgentPromptExport {
         let manifest = session.loadCaptureManifest()
         let source = includesSource ? session.loadProjectMetadata()?.source : nil
         let redactionTag = document.map { CaptureLibraryScanner.redactionTag(for: $0.redactions) }
-        let modelTitle = hasCuts ? nil : CaptureLibraryIndex.shared.visibleInsight(for: session, redactionTag: redactionTag)?.title
+        let modelTitle = hidesNarrationDetails(document: document, hasCuts: hasCuts)
+            ? nil : CaptureLibraryIndex.shared.visibleInsight(for: session, redactionTag: redactionTag)?.title
         let title = CaptureInsightRules.title(customName: session.customName, modelTitle: modelTitle,
             sourceTitle: includesSource ? CaptureInsightRules.sourceTitle(appName: source?.appName,
                 windowTitle: source?.windowTitle ?? manifest?.capturedWindowTitle) : nil,
@@ -148,7 +153,8 @@ enum RecordingAgentPromptExport {
                     try? Data(contentsOf: staging.appendingPathComponent("stills/\(RecordingAgentPromptPlan.stillName($0))"))
                 }
                 let report = RecordingSteps(plan: plan, systemVersion: manifest?.systemVersion,
-                                            summary: hasCuts ? nil : await RecordingStepsExport.summary?(session))
+                                            summary: hidesNarrationDetails(document: document, hasCuts: hasCuts)
+                                                ? nil : await RecordingStepsExport.summary?(session))
                 _ = try report.write(.bugReport, stills: stills,
                                      to: staging.appendingPathComponent(RecordingSteps.reportFolder, isDirectory: true))
             }, shouldPublish: shouldPublish, progress: progress)
