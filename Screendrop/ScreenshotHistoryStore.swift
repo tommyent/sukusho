@@ -326,6 +326,7 @@ final class ScreenshotHistoryStore {
             items[index].pixelWidth = Int(imageSize.width)
             items[index].pixelHeight = Int(imageSize.height)
             items[index].hasEdits = true
+            CaptureLibraryIndex.shared.invalidateText(for: items[index].id.uuidString)
             saveMetadata()
         }
         // A new render is in the file, which keeps its extended attributes: the note about the old one goes.
@@ -385,6 +386,7 @@ final class ScreenshotHistoryStore {
             items[index].pixelWidth = Int(imageSize.width)
             items[index].pixelHeight = Int(imageSize.height)
             items[index].hasEdits = false
+            CaptureLibraryIndex.shared.invalidateText(for: items[index].id.uuidString)
             saveMetadata()
         }
         return displayURL

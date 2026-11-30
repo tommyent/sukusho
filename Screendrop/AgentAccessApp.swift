@@ -93,12 +93,14 @@ final class AgentLiveBackend: AgentBackend {
 
     /// The owner's name, else the date; a model's title (shown only while the owner hasn't named it) apart.
     static func item(_ item: CaptureLibraryItem) -> AgentItem {
-        AgentItem(id: item.id, title: item.customName ?? CaptureLibraryItem.dateTitle(item.createdAt),
-                  modelTitle: item.customName == nil ? item.modelTitle : nil,
+        let index = CaptureLibraryIndex.shared
+        let current = index.currentEntry(for: item)
+        return AgentItem(id: item.id, title: item.customName ?? CaptureLibraryItem.dateTitle(item.createdAt),
+                  modelTitle: item.customName == nil ? index.visibleInsight(for: item)?.title : nil,
                   kind: item.session != nil ? "recording" : item.isVideo ? "video" : "screenshot",
                   createdAt: item.createdAt, width: item.pixelWidth, height: item.pixelHeight, duration: item.duration,
                   tags: item.tags, source: item.source, cloudURL: item.cloudURL, fileURL: item.fileURL,
-                  foldedText: ScreendropPreferences.libraryReadsText ? CaptureLibraryIndex.shared.foldedText[item.id] : nil)
+                  foldedText: ScreendropPreferences.libraryReadsText && current != nil ? index.foldedText[item.id] : nil)
     }
 
     /// The Open With path: a copy in History, then the Library's next scan lists it.
@@ -127,8 +129,10 @@ final class AgentLiveBackend: AgentBackend {
     }
 
     func text(of item: AgentItem) -> String? {
-        guard let entry = CaptureLibraryIndex.shared.entries[item.id] else { return nil }
-        let text = (entry.displayParagraphs + [entry.transcript].compactMap { $0 }).joined(separator: "\n")
+        guard ScreendropPreferences.libraryReadsText,
+              let capture = CaptureLibraryModel.shared.items.first(where: { $0.id == item.id }),
+              let entry = CaptureLibraryIndex.shared.currentEntry(for: capture) else { return nil }
+        let text = entry.displayParagraphs.joined(separator: "\n")
         return text.isEmpty ? nil : text
     }
 

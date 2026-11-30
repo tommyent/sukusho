@@ -181,13 +181,46 @@ struct LibraryTextIndexChecks {
         }
         print("CHECK: a Library that never recorded clears a deleted capture's text")
 
-        // An edited screenshot is read again.
+        // An edited screenshot must hide old words immediately and discard its old model title on reread.
+        let defaults = UserDefaults.standard
+        let indexKeys = [ScreendropPreferences.libraryReadsTextKey, ScreendropPreferences.libraryUsesIntelligenceKey,
+                         ScreendropPreferences.libraryInsightsIncludeExistingKey, "libraryInsightsSince"]
+        let previousDefaults = indexKeys.map { defaults.object(forKey: $0) }
+        let previousDescriber = index.describer
+        defaults.set(true, forKey: ScreendropPreferences.libraryUsesIntelligenceKey)
+        defaults.set(true, forKey: ScreendropPreferences.libraryInsightsIncludeExistingKey)
+        index.modelAvailability = { true }
+        index.describer = { item, _, _ in
+            .insight(.init(title: item.id == firstID ? "Zanzibar model title" : nil, keywords: ["Zanzibar"]))
+        }
+        index.settingsDidChange()
+        try await waitUntil("pre-edit model title") { index.entries[firstID]?.insight?.title == "Zanzibar model title" }
+        index.modelAvailability = { false }
+        index.describer = previousDescriber
+        let backend = AgentLiveBackend()
+        let oldAgentItem = try require(backend.libraryItems().first { $0.id == firstID })
+        try check(backend.text(of: oldAgentItem)?.contains("Zanzibar") == true, "The unchanged screenshot lost its agent OCR")
+        defaults.set(false, forKey: ScreendropPreferences.libraryReadsTextKey)
+        index.settingsDidChange()
+        let respectsOptOut = backend.text(of: oldAgentItem) == nil
         try writePNG(["Kilimanjaro shipping update"], to: firstURL)
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: firstURL.path)
         CaptureLibraryModel.shared.refresh()
+        try await waitUntil("edited screenshot scanned while OCR is disabled") {
+            library.items.first { $0.id == firstID }?.thumbnailKey != first.fingerprint
+        }
+        defaults.set(true, forKey: ScreendropPreferences.libraryReadsTextKey)
+        let edited = try require(backend.libraryItems().first { $0.id == firstID })
+        let hidesStaleOCR = edited.foldedText == nil && backend.text(of: edited) == nil
+        index.settingsDidChange()
         try await waitUntil("edited screenshot read again") {
             index.entries[firstID]?.paragraphs.contains { $0.contains("Kilimanjaro") } == true
         }
+        let keepsOnlyCurrentInsight = index.entries[firstID]?.insight == nil
+        for (key, previous) in zip(indexKeys, previousDefaults) { defaults.set(previous, forKey: key) }
+        index.settingsDidChange()
+        try check(respectsOptOut && hidesStaleOCR && keepsOnlyCurrentInsight,
+                  "F5 respects OCR opt-out: \(respectsOptOut). F5 hides stale agent OCR: \(hidesStaleOCR). F11 discards the old model title and keywords: \(keepsOnlyCurrentInsight).")
         try check(!(index.entries[firstID]?.paragraphs.joined().contains("Zanzibar") ?? true), "Old text kept after an edit")
         try await search("zanzibar", expect: [])
         print("CHECK: edit re-read")

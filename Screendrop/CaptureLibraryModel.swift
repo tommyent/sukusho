@@ -313,7 +313,7 @@ final class CaptureLibraryModel {
         let index = CaptureLibraryIndex.shared
         return items.map { item in
             var item = item
-            item.modelTitle = index.visibleInsight(item.id)?.title
+            item.modelTitle = index.visibleInsight(for: item)?.title
             return item
         }
     }
@@ -477,7 +477,10 @@ nonisolated enum CaptureLibraryScanner {
                 createdAt: row.createdAt, modifiedAt: max(modified, row.modifiedAt), pixelWidth: row.width,
                 pixelHeight: row.height, duration: row.duration, isVideo: row.isVideo,
                 hasEdits: row.hasEdits, hasDraft: false, cloudURL: row.cloudURL, tags: row.tags,
-                thumbnailKey: "\(url.path):\(modified.timeIntervalSince1970)", source: row.source,
+                // Edited images need a fresh read even if an older build reindexed their pixels
+                // while retaining a title it wrote before the edit.
+                thumbnailKey: "\(url.path):\(modified.timeIntervalSince1970)\(row.hasEdits && !row.isVideo ? ":edited-image" : "")",
+                source: row.source,
                 savedAt: row.librarySavedAt
             ))
         }

@@ -92,8 +92,7 @@ final class CaptureLibraryIndex {
         searchIndex.update(complete: complete) {
             items.map { item in
                 // Never reindex raw labels from before an image edit that may have covered them.
-                let stored = entries[item.id]
-                let entry = !item.isVideo && stored?.fingerprint != item.thumbnailKey ? nil : stored
+                let entry = Self.currentEntry(entries[item.id], for: item)
                 let insight = CaptureInsightRules.visible(entry?.insight, enabled: insights)
                 var doc = CaptureSearchDocument(id: item.id, created: item.createdAt)
                 doc.name = item.name
@@ -160,6 +159,18 @@ final class CaptureLibraryIndex {
         CaptureInsightRules.visible(entries[id]?.insight, enabled: usesIntelligence)
     }
 
+    nonisolated private static func currentEntry(_ entry: CaptureTextEntry?, for item: CaptureLibraryItem) -> CaptureTextEntry? {
+        item.isVideo || entry?.isCurrent(fingerprint: item.thumbnailKey) == true ? entry : nil
+    }
+
+    func currentEntry(for item: CaptureLibraryItem) -> CaptureTextEntry? {
+        Self.currentEntry(entries[item.id], for: item)
+    }
+
+    func visibleInsight(for item: CaptureLibraryItem) -> CaptureInsight? {
+        CaptureInsightRules.visible(currentEntry(for: item)?.insight, enabled: usesIntelligence)
+    }
+
     /// What the model wrote about a recording session, only when the stored entry still matches
     /// the expected redaction state (`redactionTag` when resolving against an in-memory export
     /// document, otherwise the session's current on-disk edit).
@@ -173,7 +184,7 @@ final class CaptureLibraryIndex {
     }
 
     func suggestedTags(for item: CaptureLibraryItem, libraryTags: [String]) -> [String] {
-        CaptureInsightRules.suggestions(appName: item.source?.appName, insight: visibleInsight(item.id), tags: item.tags,
+        CaptureInsightRules.suggestions(appName: item.source?.appName, insight: visibleInsight(for: item), tags: item.tags,
                                         libraryTags: libraryTags, dismissed: entries[item.id]?.dismissedSuggestions ?? [])
     }
 
@@ -284,12 +295,14 @@ final class CaptureLibraryIndex {
         if let latestItems { sync(latestItems, isComplete: latestIsComplete) } else { applyEditorHolds() }
     }
 
-    private func purgeStaleRedaction(for item: CaptureLibraryItem) {
-        let hadEntry = entries[item.id] != nil || foldedText[item.id] != nil
-        lastModelFailure[item.id] = nil
-        entries[item.id] = nil
-        foldedText[item.id] = nil
-        writeFence.purgeNow(ids: [item.id], in: store)
+    func invalidateText(for id: String) {
+        let hadEntry = entries[id] != nil || foldedText[id] != nil
+        latestItems?.removeAll { $0.id == id }
+        queue.removeAll { $0.id == id }
+        lastModelFailure[id] = nil
+        entries[id] = nil
+        foldedText[id] = nil
+        writeFence.purgeNow(ids: [id], in: store)
         if hadEntry {
             CaptureLibraryModel.shared.textIndexDidChange()
             CaptureLibraryModel.shared.insightsDidChange()
@@ -429,14 +442,15 @@ final class CaptureLibraryIndex {
                     && CaptureTextIndexPlan.redactionTag(in: item.thumbnailKey) == CaptureTextIndexPlan.unreadableRedactionTag
                 if isStillCurrent && !isUnreadableRedaction && !isHeldByEditor(item) {
                     if !matchesCurrentDiskRedactions(item) {
-                        purgeStaleRedaction(for: item)
+                        invalidateText(for: item.id)
                     } else {
                         let previous = entries[item.id]
                         // Routine edits keep the title the user has seen, unless redactions changed
                         // (a prior insight could reflect redacted text or frames).
-                        let redactionsChanged = item.isVideo
-                            && CaptureTextIndexPlan.redactionTag(in: previous?.fingerprint) != CaptureTextIndexPlan.redactionTag(in: entry.fingerprint)
-                        entry.insight = redactionsChanged ? nil : previous?.insight
+                        let canReuseInsight = item.isVideo
+                            ? CaptureTextIndexPlan.redactionTag(in: previous?.fingerprint) == CaptureTextIndexPlan.redactionTag(in: entry.fingerprint)
+                            : previous?.fingerprint == entry.fingerprint
+                        entry.insight = canReuseInsight ? previous?.insight : nil
                         entry.dismissedSuggestions = previous?.dismissedSuggestions
                         entries[item.id] = entry
                         foldedText[item.id] = Self.fold(entry)
@@ -463,7 +477,7 @@ final class CaptureLibraryIndex {
             let candidate = insightQueue.removeFirst()
             guard let candidateEntry = entries[candidate.id], !isHeldByEditor(candidate) else { continue }
             if !matchesCurrentDiskRedactions(candidate) {
-                purgeStaleRedaction(for: candidate)
+                invalidateText(for: candidate.id)
                 continue
             }
             nextCandidate = (candidate, candidateEntry)
@@ -497,7 +511,7 @@ final class CaptureLibraryIndex {
                 insightDeadline?.cancel()
                 insightDeadline = nil
                 describing = nil
-                purgeStaleRedaction(for: item)
+                invalidateText(for: item.id)
                 return
             }
             guard !item.isVideo || image != nil else {
@@ -523,7 +537,7 @@ final class CaptureLibraryIndex {
                       var current = entries[item.id], current.isCurrent(fingerprint: item.thumbnailKey),
                       !isHeldByEditor(item) else { return }
                 guard matchesCurrentDiskRedactions(item) else {
-                    purgeStaleRedaction(for: item)
+                    invalidateText(for: item.id)
                     return
                 }
                 current.insight = insight
