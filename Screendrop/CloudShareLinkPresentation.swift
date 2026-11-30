@@ -1,0 +1,51 @@
+import Foundation
+
+@MainActor
+enum CloudShareLinks {
+    typealias Item = (url: String, uploadID: String?, encrypted: Bool)
+
+    struct Context {
+        let worker: String?
+        let sealed: CloudSealedUploads
+        let keys: CloudShareKeys
+        let unsavedKey: (CloudShareID) -> String?
+        let isEncrypted: (CloudShareID) -> Bool
+
+        func key(for id: CloudShareID) -> String? {
+            unsavedKey(id) ?? keys.key(for: id, sealed: sealed)
+        }
+    }
+
+    static func links(_ items: [Item], context: Context, warnMissingKeys: (Int) -> Void) -> [String] {
+        var missing = 0
+        let links = items.map { item in
+            let shown = shown(item.url, uploadID: item.uploadID, encrypted: item.encrypted, context: context)
+            if shown.missingKey { missing += 1 }
+            return shown.link
+        }
+        if missing > 0 { warnMissingKeys(missing) }
+        return links
+    }
+
+    static func shown(_ url: String, uploadID: String? = nil, encrypted: Bool = false,
+                      context: Context) -> (link: String, missingKey: Bool) {
+        guard let target = CloudShareTarget(url, worker: context.worker, uploadID: uploadID) else {
+            return (CloudShareSeal.withoutFragment(url), encrypted)
+        }
+        if let key = context.key(for: target.id) { return (target.link(key: key), false) }
+        let needsKey = encrypted || context.sealed.contains(CloudShareKeys.account(for: target.id))
+            || context.isEncrypted(target.id)
+            || (context.sealed.contains(target.id.uploadID) && context.keys.legacyAccount(for: target.id) != nil)
+        return (CloudShareSeal.withoutFragment(url), needsKey)
+    }
+
+    static func prune(keeping uploadIDs: Set<String>, worker: String?, listedSince: Date,
+                      keys: CloudShareKeys, sealed: CloudSealedUploads) {
+        guard let origin = worker.flatMap(CloudShareID.origin(of:)) else { return }
+        let prefix = CloudShareKeys.originPrefix(origin)
+        let gone = keys.prune(origin: origin, keeping: uploadIDs, listedSince: listedSince)
+        sealed.remove(gone.map { account in
+            account.hasPrefix(prefix) ? account : String(account.dropFirst(CloudShareKeys.accountPrefix.count))
+        })
+    }
+}

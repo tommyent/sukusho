@@ -214,6 +214,75 @@ struct CloudShareSealTests {
         #expect(keychain.items()[CloudShareKeys.account(for: id)]?.label == "https://w.example")
     }
 
+    @Test func shownAndLinksUseOnlyKeysAndWarningsForTheMatchingWorker() throws {
+        let suite = "sukusho.seal-tests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sealed = CloudSealedUploads(defaults: defaults)
+        let keychain = keychain()
+        let worker = "https://w.example"
+        let valid = worker + "/a1?t=12"
+        let foreign = "https://other.example/a1"
+        let reused = worker + "/b2"
+        let key = CloudShareSeal.encodedKey(SymmetricKey(data: Data(repeating: 1, count: 32)))
+        let id = try #require(CloudShareID(worker: worker, uploadID: "a1"))
+        #expect(keychain.keys.save(key, for: id))
+        sealed.insert("b2")
+        keychain.set(CloudShareKeys.accountPrefix + "b2", key, "other.example", .distantPast)
+        let context = CloudShareLinks.Context(worker: worker, sealed: sealed, keys: keychain.keys,
+                                              unsavedKey: { _ in nil }, isEncrypted: { _ in false })
+        let shown = CloudShareLinks.shown(valid + "#old", uploadID: "a1", context: context)
+        #expect(shown.link == valid + "#" + key)
+        #expect(!shown.missingKey)
+        #expect(CloudShareLinks.shown(foreign + "#old", context: context).link == foreign)
+        #expect(!CloudShareLinks.shown(reused, context: context).missingKey)
+        var warnings: [Int] = []
+        let links = CloudShareLinks.links([(valid, "a1", false), (foreign, "a1", true),
+                                           (reused, nil, false), (worker + "/c3", "c3", true)],
+                                          context: context, warnMissingKeys: { warnings.append($0) })
+        #expect(links == [valid + "#" + key, foreign, reused, worker + "/c3"])
+        #expect(warnings == [2])
+
+        let legacyID = try #require(CloudShareID(worker: worker, uploadID: "legacy"))
+        sealed.insert(legacyID.uploadID)
+        keychain.set(CloudShareKeys.accountPrefix + legacyID.uploadID, key, "w.example", .distantPast)
+        #expect(CloudShareLinks.shown(worker + "/legacy", context: context).link == worker + "/legacy#" + key)
+        #expect(!sealed.contains(legacyID.uploadID))
+        #expect(sealed.contains(CloudShareKeys.account(for: legacyID)))
+    }
+
+    @Test func completeListPrunesOnlyTheMatchingLegacyKeysAndMarkers() throws {
+        let suite = "sukusho.seal-tests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sealed = CloudSealedUploads(defaults: defaults)
+        let keychain = keychain()
+        let key = CloudShareSeal.encodedKey(SymmetricKey(data: Data(repeating: 1, count: 32)))
+        let worker = "https://w.example"
+        let listedSince = Date(timeIntervalSince1970: 1_793_000_000)
+        let latest = listedSince.addingTimeInterval(-59)
+        let prefix = CloudShareKeys.accountPrefix
+        keychain.set(prefix + "gone", key, "w.example", .distantPast)
+        keychain.set(prefix + "otherPort", key, "w.example:8443", .distantPast)
+        keychain.set(prefix + "unlabelled", key, "", .distantPast)
+        keychain.set(prefix + "kept", key, "w.example", .distantPast)
+        keychain.set(prefix + "recent", key, "w.example", latest)
+        let overlapping = CloudShareKeys.originPrefix(worker) + "otherPort"
+        keychain.set(overlapping, key, worker, .distantPast)
+        [overlapping, "gone", "otherPort", "unlabelled", "kept", "recent"].forEach(sealed.insert)
+
+        CloudShareLinks.prune(keeping: ["kept"], worker: worker, listedSince: listedSince,
+                              keys: keychain.keys, sealed: sealed)
+        #expect(keychain.items()[prefix + "gone"] == nil)
+        #expect(!sealed.contains("gone"))
+        #expect(keychain.items()[overlapping] == nil)
+        #expect(!sealed.contains(overlapping))
+        for id in ["otherPort", "unlabelled", "kept", "recent"] {
+            #expect(sealed.contains(id))
+            #expect(keychain.items()[prefix + id]?.value == key)
+        }
+    }
+
     @Test func staleKeysGoOnlyAfterAFullListOfTheirOwnWorker() throws {
         let keychain = keychain()
         let key = try CloudShareSeal.seal(Data(), filename: "a", contentType: "").key
@@ -232,14 +301,15 @@ struct CloudShareSealTests {
         keychain.set(alternate, key, origin + ":8443", earlier)
         keychain.set("cloud_share_key_legacy", key, "w.example", earlier)
         keychain.set("cloud_upload_token", "token", "", earlier)
-        #expect(keychain.keys.prune(origin: origin, keeping: ["kept"], listedSince: listedSince) == ["gone"])
+        #expect(keychain.keys.prune(origin: origin, keeping: ["kept", "legacy"], listedSince: listedSince) == [prefix + "gone"])
         #expect(Set(keychain.items().keys) == [prefix + "kept", prefix + "new", prefix + "sameSecond",
                                                prefix + "withinMargin", alternate, "cloud_share_key_legacy", "cloud_upload_token"])
         #expect(CloudShareKeys.host(of: "https://Share.Example:8443/0123456789abcdef#k") == "share.example:8443")
         #expect(CloudShareKeys.host(of: "https://share.example/0123456789abcdef") == "share.example")
     }
 
-    @Test func legacyKeysMigrateOnlyForAMatchingConfiguredOrigin() throws {
+    @Test(arguments: ["w.example", "w.example:443"])
+    func legacyKeysMigrateOnlyForAMatchingConfiguredOrigin(label: String) throws {
         var refusing = true
         let keychain = keychain(refusing: { refusing })
         let key = CloudShareSeal.encodedKey(SymmetricKey(data: Data(repeating: 1, count: 32)))
@@ -250,7 +320,7 @@ struct CloudShareSealTests {
         keychain.set(legacy, key, "", .distantPast)
         #expect(keychain.keys.key(for: id) == nil)
         #expect(keychain.items()[legacy]?.value == key)
-        keychain.set(legacy, key, "w.example:443", .distantPast)
+        keychain.set(legacy, key, label, .distantPast)
         #expect(keychain.keys.key(for: otherPort) == nil)
         #expect(keychain.keys.key(for: id) == key)
         #expect(keychain.items()[legacy]?.value == key)

@@ -206,28 +206,46 @@ struct CloudShareKeys {
         write(Self.account(for: id), key, id.origin)
     }
 
-    func key(for id: CloudShareID) -> String? {
+    func key(for id: CloudShareID, sealed: CloudSealedUploads? = nil) -> String? {
         if let value = read(Self.account(for: id)), CloudShareSeal.decodedKey(value) != nil { return value }
         let account = Self.accountPrefix + id.uploadID
         guard let value = read(account), CloudShareSeal.decodedKey(value) != nil,
               legacyAccount(for: id) == account else { return nil }
-        if save(value, for: id) { delete(account) }
+        if save(value, for: id) {
+            if let sealed, sealed.contains(id.uploadID) {
+                sealed.insert(Self.account(for: id))
+                sealed.remove([id.uploadID])
+            }
+            delete(account)
+        }
         return value
     }
 
-    func remove(_ id: CloudShareID) {
-        delete(Self.account(for: id))
-        if let account = legacyAccount(for: id) { delete(account) }
+    func remove(_ id: CloudShareID, sealed: CloudSealedUploads? = nil) {
+        let scoped = Self.account(for: id)
+        delete(scoped)
+        if let account = legacyAccount(for: id) {
+            delete(account)
+            sealed?.remove([scoped, id.uploadID])
+        } else {
+            sealed?.remove([scoped])
+        }
     }
 
     /// The configured origin establishes the namespace. The old label can only rule out a match.
-    private func legacyAccount(for id: CloudShareID) -> String? {
+    func legacyAccount(for id: CloudShareID) -> String? {
         let account = Self.accountPrefix + id.uploadID
         guard let label = list().first(where: { $0.account == account })?.label,
-              let components = URLComponents(string: "https://" + label),
-              components.percentEncodedPath.isEmpty, components.query == nil, components.fragment == nil,
-              CloudShareID.origin(of: "https://" + label) == id.origin else { return nil }
+              Self.legacyLabel(label, matches: id.origin) else { return nil }
         return account
+    }
+
+    private static func legacyLabel(_ label: String, matches origin: String) -> Bool {
+        let url = "https://" + label
+        guard let components = URLComponents(string: url),
+              components.percentEncodedPath.isEmpty, components.query == nil, components.fragment == nil,
+              CloudShareID.origin(of: url) == origin else { return false }
+        return true
     }
 
     /// How much older than the list a key must be to go. The file keychain stores creation times
@@ -237,22 +255,30 @@ struct CloudShareKeys {
 
     /// After a complete list of one Worker's uploads, drops the keys of its uploads that are gone
     /// (expired, or deleted elsewhere). Keys made within `pruneMargin` of the list's request,
-    /// other Workers' keys and unmigrated items stay. Returns the IDs whose keys went.
+    /// other Workers' keys and keys without a matching origin label stay. Returns removed accounts.
     func prune(origin: String, keeping uploadIDs: Set<String>, listedSince: Date) -> [String] {
         let prefix = Self.originPrefix(origin)
         let cutoff = listedSince.addingTimeInterval(-Self.pruneMargin)
         let gone = list().compactMap { item -> String? in
-            guard item.account.hasPrefix(prefix), item.created < cutoff else { return nil }
-            let id = String(item.account.dropFirst(prefix.count))
-            return uploadIDs.contains(id) ? nil : id
+            guard item.created < cutoff else { return nil }
+            let id: String
+            if item.account.hasPrefix(prefix) {
+                id = String(item.account.dropFirst(prefix.count))
+            } else if item.account.hasPrefix(Self.accountPrefix), Self.legacyLabel(item.label, matches: origin) {
+                id = String(item.account.dropFirst(Self.accountPrefix.count))
+            } else {
+                return nil
+            }
+            guard CloudShareID.isSafeID(id), !uploadIDs.contains(id) else { return nil }
+            return item.account
         }
-        gone.forEach { delete(prefix + $0) }
+        gone.forEach(delete)
         return gone.sorted()
     }
 }
 
-/// The uploads this Mac sealed, by ID, kept apart from their keys: a link copied later
-/// still knows it needs one when the key is gone (refused by the Keychain, or removed).
+/// Sealed-upload markers kept apart from their keys so a missing key can still be reported.
+/// Older versions stored the bare upload ID instead of the scoped account.
 struct CloudSealedUploads {
     var defaults = UserDefaults.standard
     static let defaultsKey = "cloudSealedUploadIDs"

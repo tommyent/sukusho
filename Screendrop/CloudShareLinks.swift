@@ -17,9 +17,7 @@ extension CloudShareKeys {
     )
 }
 
-enum CloudShareLinks {
-    typealias Item = (url: String, uploadID: String?, encrypted: Bool)
-
+extension CloudShareLinks {
     /// Keys the Keychain refused, for this run only, so the links handed out now still carry them.
     private static var unsavedKeys: [CloudShareID: String] = [:]
 
@@ -28,14 +26,7 @@ enum CloudShareLinks {
     /// is the upload's own record, from its list or feed item; this Mac's record of what it
     /// sealed and the Cloud list also count.
     static func links(_ items: [Item]) -> [String] {
-        var missing = 0
-        let links = items.map { item in
-            let shown = shown(item.url, uploadID: item.uploadID, encrypted: item.encrypted)
-            if shown.missingKey { missing += 1 }
-            return shown.link
-        }
-        if missing > 0 { warnMissingKeys(missing) }
-        return links
+        links(items, context: liveContext, warnMissingKeys: warnMissingKeys)
     }
 
     /// Links from this Mac's own captures: its record of what it sealed and the Cloud list decide.
@@ -45,18 +36,16 @@ enum CloudShareLinks {
 
     /// The link to show or hand out, and whether it lacks a key it needs; no alert.
     static func shown(_ url: String, uploadID: String? = nil, encrypted: Bool = false) -> (link: String, missingKey: Bool) {
-        guard let target = CloudShareTarget(url, worker: CloudUploader.shared.workerBase, uploadID: uploadID) else {
-            return (CloudShareSeal.withoutFragment(url), encrypted)
-        }
-        let key = key(for: target)
-        let needsKey = encrypted || CloudSealedUploads().contains(CloudShareKeys.account(for: target.id))
-            || CloudSealedUploads().contains(target.id.uploadID)
-            || CloudLibraryModel.shared.isEncrypted(target.id)
-        return (key.map { target.link(key: $0) } ?? CloudShareSeal.withoutFragment(url), key == nil && needsKey)
+        shown(url, uploadID: uploadID, encrypted: encrypted, context: liveContext)
+    }
+
+    private static var liveContext: Context {
+        Context(worker: CloudUploader.shared.workerBase, sealed: CloudSealedUploads(), keys: .live,
+                unsavedKey: { unsavedKeys[$0] }, isEncrypted: CloudLibraryModel.shared.isEncrypted)
     }
 
     static func key(for target: CloudShareTarget) -> String? {
-        unsavedKeys[target.id] ?? CloudShareKeys.live.key(for: target.id)
+        liveContext.key(for: target.id)
     }
 
     static func open(_ url: String, uploadID: String? = nil, encrypted: Bool = false) {
@@ -112,18 +101,15 @@ enum CloudShareLinks {
     static func forget(uploadID: String, worker: String? = nil) {
         // When the deletion's Worker is unknown, let a complete list reconcile keys.
         guard let id = CloudShareID(worker: worker, uploadID: uploadID) else { return }
-        CloudShareKeys.live.remove(id)
-        CloudSealedUploads().remove([CloudShareKeys.account(for: id)])
+        CloudShareKeys.live.remove(id, sealed: CloudSealedUploads())
         unsavedKeys[id] = nil
     }
 
     /// After a complete Cloud list of `worker`, asked for at `listedSince`: drops the keys of
     /// its uploads that are gone, such as expired ones.
     static func prune(keeping uploadIDs: Set<String>, worker: String?, listedSince: Date) {
-        guard let origin = worker.flatMap(CloudShareID.origin(of:)) else { return }
-        let prefix = CloudShareKeys.originPrefix(origin)
-        let gone = CloudShareKeys.live.prune(origin: origin, keeping: uploadIDs, listedSince: listedSince)
-        CloudSealedUploads().remove(gone.map { prefix + $0 })
+        prune(keeping: uploadIDs, worker: worker, listedSince: listedSince,
+              keys: .live, sealed: CloudSealedUploads())
     }
 
     /// Shown after the link is copied or opened, not in its way.
