@@ -364,6 +364,61 @@ struct DropPipelineRunnerTests {
     }
 
     @MainActor
+    @Test func stoppedSummaryCarriesTheStatusInItsTitle() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineStopped-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let first = try makeTempFile(named: "first.png", byteCount: 4_000, in: dir)
+        let second = try makeTempFile(named: "second.png", byteCount: 4_000, in: dir)
+        let output = try makeTempFile(named: "first.webp", byteCount: 1_200, in: dir)
+        let executor = DropPipelineExecutor(
+            defaultWebPLossless: { false },
+            webPQuality: { 75 },
+            jpegQuality: { 75 },
+            effort: { .balanced },
+            defaultExportFolder: { dir },
+            resizeImage: { _, _ in nil },
+            optimizeFile: { url, _, _ in
+                if url == second { try await Task.sleep(for: .seconds(5)) }
+                return .synthetic(url: output, outcome: .converted, originalByteCount: 4_000, resultByteCount: 1_200,
+                                  source: FileIdentity(url), output: FileIdentity(output))
+            },
+            optimizeImage: { _, _, _, _ in nil },
+            recognizeText: { _ in nil },
+            saveFile: { result, _, _, _, _, _ in .saved(result) },
+            copyFiles: { _ in },
+            copyText: { _ in },
+            uploadFiles: { _, _, _ in (0, false) },
+            canShareGallery: { _ in false }
+        )
+
+        let early = DropPipelineRun(files: [first], pipeline: DropPipeline(name: "WebP", format: .webP, finish: .saveBeside),
+                                    executor: executor)
+        early.start()
+        early.stop()
+        let earlySummary = try #require(early.summary)
+        #expect(earlySummary.title == "Stopped")
+        #expect(earlySummary.detail == "No files finished.")
+
+        for (finish, detail) in [(DropPipelineFinish.saveBeside, "1 of 2 finished · 1 saved."),
+                                 (.copyFiles, "1 of 2 finished.")] {
+            let pipeline = DropPipeline(name: "WebP", format: .webP, finish: finish)
+            let run = DropPipelineRun(files: [first, second], pipeline: pipeline, executor: executor)
+            run.start()
+            let deadline = Date.now.addingTimeInterval(3)
+            while run.rows[0].status != .done && Date.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            run.stop()
+            try #require(run.rows[0].status == .done)
+            let summary = try #require(run.summary)
+            #expect(summary.title == "Stopped")
+            #expect(summary.detail == detail)
+        }
+    }
+
+    @MainActor
     @Test(arguments: [DropPipelineFinish.uploadNow, .copyFiles, .shareOptions, .gallery])
     func handoffSkipsSourcesChangedAfterConversion(_ finish: DropPipelineFinish) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineHandoff-\(UUID().uuidString)")

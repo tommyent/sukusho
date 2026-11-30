@@ -406,12 +406,12 @@ final class DropPipelineRun: Identifiable {
         ).recoveryURLs
         let detail: String
         if finishedCount == 0 && savedURLs.isEmpty {
-            detail = "Stopped before any file finished."
+            detail = "No files finished."
         } else if !savedURLs.isEmpty {
             let savedLabel = savedURLs.count == 1 ? "1 saved" : "\(savedURLs.count) saved"
-            detail = "Stopped · \(finishedCount) of \(rows.count) finished · \(savedLabel)."
+            detail = "\(finishedCount) of \(rows.count) finished · \(savedLabel)."
         } else {
-            detail = "Stopped · \(finishedCount) of \(rows.count) finished."
+            detail = "\(finishedCount) of \(rows.count) finished."
         }
         return Summary(
             title: "Stopped",

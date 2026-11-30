@@ -141,13 +141,12 @@ final class DropZoneCoordinator {
                 try? await Task.sleep(for: .milliseconds(80))
             }
             guard let self, let run, self.activeRun === run else { return }
-            if let summary = run.summary, !summary.recoveryURLs.isEmpty {
-                Self.presentRecoveryAlert(summary: summary)
-            }
+            Self.presentRecoveryAlert(for: run)
         }
     }
 
-    private static func presentRecoveryAlert(summary: DropPipelineRun.Summary) {
+    private static func presentRecoveryAlert(for run: DropPipelineRun) {
+        guard let summary = run.summary, !summary.recoveryURLs.isEmpty else { return }
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -155,7 +154,11 @@ final class DropZoneCoordinator {
             ? summary.title
             : (summary.recoveryURLs.count == 1 ? "Original Couldn’t Be Moved to the Trash"
                 : "Originals Couldn’t Be Moved to the Trash")
-        alert.informativeText = summary.detail
+        if case .stopped = run.phase {
+            alert.informativeText = "\(summary.title) · \(summary.detail)"
+        } else {
+            alert.informativeText = summary.detail
+        }
         alert.addButton(withTitle: "Reveal in Finder")
         alert.addButton(withTitle: "OK")
         if alert.runModal() == .alertFirstButtonReturn {
