@@ -163,10 +163,23 @@ struct LibraryLogicTests {
         let cached = try #require(try cache.cachedFile(for: upload, touching: false))
         #expect(cached.pathExtension == "pdf")
         #expect(try Data(contentsOf: cached) == Data("synthetic received file".utf8))
+        #expect(try cached.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties != nil)
         // A second download doesn't replace the copy Quick Look may be showing.
         try Data("second download".utf8).write(to: downloaded)
         try cache.adopt(downloaded, for: upload)
         #expect(try Data(contentsOf: cached) == Data("synthetic received file".utf8))
+    }
+
+    @Test func aPreviouslyCachedReceivedFileIsQuarantinedBeforePreview() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let directory = folder.appendingPathComponent("recv1234")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("plain text".utf8).write(to: directory.appendingPathComponent("Note.txt"))
+        let upload = CloudUpload(id: "recv1234", url: "https://example.invalid/recv1234", title: nil, filename: "Note.txt",
+            mediaType: "file", size: nil, duration: nil, createdAt: .distantPast, views: nil, thumbnailUrl: nil, requestId: "req1")
+        let file = try await CloudPreviewCache(folder: folder, limit: 1024).file(for: upload)
+        #expect(try file.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties != nil)
     }
 
     @Test func replacementOnlyTargetsTheConfiguredWorker() {

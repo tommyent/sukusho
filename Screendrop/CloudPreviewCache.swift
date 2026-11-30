@@ -55,6 +55,16 @@ nonisolated struct CloudPreviewCache: Sendable {
         if let cached = try? manager.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
         ).first {
+            if upload.isReceived {
+                do {
+                    if try cached.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties == nil {
+                        try ReceivedFiles.quarantine(cached)
+                    }
+                } catch {
+                    try? manager.removeItem(at: directory)
+                    throw error
+                }
+            }
             // Recently viewed, so trimming takes it last.
             if touching { try? manager.setAttributes([.modificationDate: Date.now], ofItemAtPath: cached.path) }
             return cached
@@ -95,7 +105,13 @@ nonisolated struct CloudPreviewCache: Sendable {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
             let file = directory.appending(path: Self.fileName(for: upload) + "." + ext)
             do {
-                if let opened { try opened.bytes.write(to: file) } else { try manager.moveItem(at: download, to: file) }
+                if let opened {
+                    try opened.bytes.write(to: file)
+                    if upload.isReceived { try ReceivedFiles.quarantine(file) }
+                } else {
+                    if upload.isReceived { try ReceivedFiles.quarantine(download) }
+                    try manager.moveItem(at: download, to: file)
+                }
                 if let mediaKey = upload.mediaKey {
                     try mediaKey.write(to: directory.appending(path: ".media-key"), atomically: true, encoding: .utf8)
                 }
@@ -119,7 +135,9 @@ nonisolated struct CloudPreviewCache: Sendable {
         let ext = file.pathExtension
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
         do {
-            try manager.copyItem(at: file, to: directory.appending(path: Self.fileName(for: upload) + (ext.isEmpty ? "" : "." + ext)))
+            let cached = directory.appending(path: Self.fileName(for: upload) + (ext.isEmpty ? "" : "." + ext))
+            try manager.copyItem(at: file, to: cached)
+            if upload.isReceived { try ReceivedFiles.quarantine(cached) }
             if let mediaKey = upload.mediaKey {
                 try mediaKey.write(to: directory.appending(path: ".media-key"), atomically: true, encoding: .utf8)
             }
