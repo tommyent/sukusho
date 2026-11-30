@@ -7,12 +7,16 @@ enum RecordingAgentPromptExport {
     /// A transcription that fails (an unsupported language, no speech model, an
     /// unreadable track) leaves the prompt without narration and says why, rather
     /// than losing the whole prompt.
-    static func transcript(cues: [RecordingSubtitleCue], words: [RecordingTranscriptWord],
-                           screenURL: URL, canTranscribe: Bool) async throws -> (transcript: RecordingTranscript, failure: String?) {
+    static func transcript(cues: [RecordingSubtitleCue], words: [RecordingTranscriptWord], screenURL: URL,
+                           includesMicrophone: Bool, document: RecordingEditDocument?,
+                           transcribe: (URL) async throws -> RecordingTranscript = {
+                               try await RecordingTranscriptionService.transcribe(screenMovieURL: $0)
+                           }) async throws -> (transcript: RecordingTranscript, failure: String?) {
         let none = RecordingTranscript(words: [], cues: [])
-        guard cues.isEmpty, words.isEmpty, canTranscribe else { return (RecordingTranscript(words: words, cues: cues), nil) }
+        guard cues.isEmpty, words.isEmpty, canTranscribe(includesMicrophone: includesMicrophone, document: document)
+        else { return (RecordingTranscript(words: words, cues: cues), nil) }
         do {
-            return (try await RecordingTranscriptionService.transcribe(screenMovieURL: screenURL), nil)
+            return (try await transcribe(screenURL), nil)
         } catch RecordingTranscriptionService.TranscriptionError.noSpeechDetected {
             return (none, nil)
         } catch is CancellationError {
@@ -22,46 +26,55 @@ enum RecordingAgentPromptExport {
         }
     }
 
-    /// The name the Library card shows (the user's, a model's, else the date), never the package name.
-    /// When `document` is provided, the cached model title is checked against that live edit's redactions
-    /// rather than only the on-disk edit.
-    static func title(for session: RecordingSession, document: RecordingEditDocument? = nil) -> String {
-        guard let created = session.loadCaptureManifest()?.createdAt else { return session.displayName }
-        let redactionTag = document.map { CaptureLibraryScanner.redactionTag(for: $0.redactions) }
-        let modelTitle = CaptureLibraryIndex.shared.visibleInsight(for: session, redactionTag: redactionTag)?.title
-        let source = session.loadProjectMetadata()?.source
-        return CaptureInsightRules.title(customName: session.customName, modelTitle: modelTitle,
-                                         sourceTitle: CaptureInsightRules.sourceTitle(appName: source?.appName, windowTitle: source?.windowTitle),
-                                         dateTitle: CaptureLibraryItem.dateTitle(created))
+    private static func canTranscribe(includesMicrophone: Bool, document: RecordingEditDocument?) -> Bool {
+        includesMicrophone && document?.audioVolume != 0 && document?.replacementAudioFileName?.isEmpty != false
+    }
+
+    private static func dateTitle(for session: RecordingSession, manifest: CaptureManifest?) -> String {
+        let created = manifest?.createdAt ?? SukushoFileNames.recordingDate(inName: session.packageName)
+            ?? (try? session.directoryURL.resourceValues(forKeys: [.creationDateKey]).creationDate)
+        return created.map(CaptureLibraryItem.dateTitle) ?? "Recording"
+    }
+
+    static func hiddenAudio(in document: RecordingEditDocument?) -> [Range<Double>] {
+        (document?.hiddenLinkedAudio ?? []).compactMap {
+            guard $0.sourceStart.isFinite, $0.sourceEnd.isFinite, $0.sourceStart < $0.sourceEnd else { return nil }
+            return $0.sourceStart..<$0.sourceEnd
+        }
     }
 
     /// What Agent Prompt writes for a session, from its input log and capture manifest.
     static func plan(for session: RecordingSession, document: RecordingEditDocument? = nil, timeline: RecordingClipTimeline,
-                     transcript: RecordingTranscript, transcriptionFailure: String? = nil,
-                     agentFacing: Bool = false) -> RecordingAgentPromptPlan {
-        // A visual edit can remove what a control label or app log describes without leaving a way to locate that text.
-        let spatialEdit = agentFacing && (crop(for: document) != nil || document?.redactions.isEmpty == false)
-        let includesSource = !spatialEdit && (!agentFacing || timeline.editorTime(forSourceEventTime: 0) != nil)
-        var capture = spatialEdit ? nil : session.loadPointerCapture()
+                     transcript: RecordingTranscript, transcriptionFailure: String? = nil, hasCuts: Bool) -> RecordingAgentPromptPlan {
+        let redactions = document?.redactions ?? []
+        let includesSource = timeline.editorTime(forSourceEventTime: 0) != nil
+            && !redactions.contains { $0.covers(sourceStart: 0, sourceEnd: 0) }
+        var capture = session.loadPointerCapture()
         // Pen strokes the edit hides stay out of the prompt, as they do in its stills.
         let hidden = Set(document?.hiddenInkStrokeIDs ?? [])
         capture?.ink.removeAll { document?.showsInk == false || hidden.contains($0.id) }
         let manifest = session.loadCaptureManifest()
-        let title = !agentFacing || document == nil ? title(for: session, document: document)
-            : session.customName ?? manifest.map { CaptureLibraryItem.dateTitle($0.createdAt) } ?? "Recording"
+        let source = includesSource ? session.loadProjectMetadata()?.source : nil
+        let redactionTag = document.map { CaptureLibraryScanner.redactionTag(for: $0.redactions) }
+        let modelTitle = hasCuts ? nil : CaptureLibraryIndex.shared.visibleInsight(for: session, redactionTag: redactionTag)?.title
+        let title = CaptureInsightRules.title(customName: session.customName, modelTitle: modelTitle,
+            sourceTitle: includesSource ? CaptureInsightRules.sourceTitle(appName: source?.appName,
+                windowTitle: source?.windowTitle ?? manifest?.capturedWindowTitle) : nil,
+            dateTitle: dateTitle(for: session, manifest: manifest))
         return RecordingAgentPromptPlan(title: title, timeline: timeline, cues: transcript.cues, words: transcript.words,
                                         capture: capture, cursorNames: PointerArtworkCapture.names(for: capture?.artwork ?? []),
                                         excludesAppWindows: manifest?.includesAppWindows == false,
-                                        source: includesSource ? session.loadProjectMetadata()?.source : nil,
+                                        source: source,
                                         transcriptionFailure: transcriptionFailure,
-                                        screen: spatialEdit ? nil : manifest.flatMap { $0.pixelWidth > 0
+                                        screen: manifest.flatMap { $0.pixelWidth > 0 && $0.pixelHeight > 0
                                             ? .init(width: $0.pixelWidth, height: $0.pixelHeight, scale: $0.pixelScale) : nil },
                                         captureMode: manifest?.captureMode,
                                         capturedWindowTitle: includesSource ? manifest?.capturedWindowTitle : nil,
-                                        logs: spatialEdit ? nil : RecordingAppLogs.load(fromPackage: session.directoryURL))
+                                        logs: RecordingAppLogs.load(fromPackage: session.directoryURL),
+                                        crop: crop(for: document), redactions: redactions, hiddenAudio: hiddenAudio(in: document))
     }
 
-    private static func crop(for document: RecordingEditDocument?) -> CGRect? {
+    static func crop(for document: RecordingEditDocument?) -> CGRect? {
         guard let crop = document?.normalizedVideoCropRect, crop != RecordingVideoCropGeometry.unit else { return nil }
         return crop
     }
@@ -74,12 +87,21 @@ enum RecordingAgentPromptExport {
     }
 
     /// The edit's cuts and speed over the screen recording.
-    static func timeline(session: RecordingSession, document: RecordingEditDocument?) async throws -> RecordingClipTimeline {
+    static func timeline(session: RecordingSession, document: RecordingEditDocument?) async throws
+        -> (timeline: RecordingClipTimeline, hasCuts: Bool) {
         let duration = try await AVURLAsset(url: screenFile(for: session)).load(.duration).seconds
+        let timeline: RecordingClipTimeline
         if let clips = document?.clips, !clips.isEmpty {
-            return RecordingClipTimeline(segments: clips).normalized(to: duration)
+            timeline = RecordingClipTimeline(segments: clips).normalized(to: duration)
+        } else {
+            timeline = .legacyTrim(start: document?.trimStart, end: document?.trimEnd, sourceDuration: duration)
         }
-        return .legacyTrim(start: document?.trimStart, end: document?.trimEnd, sourceDuration: duration)
+        var covered = 0.0
+        for segment in timeline.segments.filter(\.isPrimaryRecording).sorted(by: { $0.sourceStart < $1.sourceStart }) {
+            if segment.sourceStart > covered + 0.000_001 { return (timeline, true) }
+            covered = max(covered, segment.sourceEnd)
+        }
+        return (timeline, covered < duration - 0.000_001)
     }
 
     static func write(session: RecordingSession, document: RecordingEditDocument?, to directory: URL,
@@ -89,34 +111,37 @@ enum RecordingAgentPromptExport {
             throw RecordingPackageMedia.ValidationError.unsupportedFormatVersion(document.formatVersion)
         }
         try session.validateEditVersionsForRendering()
-        guard let recordingID = RecordingAgentPromptWriter.DirectoryIdentity(session.directoryURL) else {
+        guard let recordingID = RecordingAgentPromptWriter.FileIdentity(session.directoryURL) else {
             throw RecordingPackageMedia.ValidationError.invalidPackage(session.packageName)
         }
         let screen = try screenFile(for: session)
-        let timeline = try await Self.timeline(session: session, document: document)
+        let (timeline, hasCuts) = try await Self.timeline(session: session, document: document)
         let cues = document?.subtitleCues ?? [], words = document?.subtitleWords ?? []
-        let canTranscribe = session.loadCaptureManifest()?.includesMicrophone == true
+        let manifest = session.loadCaptureManifest()
+        let includesMicrophone = manifest?.includesMicrophone == true
         // Stills for clicks, rests and pen strokes don't depend on what was said,
         // so they render while speech is transcribed, the export's longest step.
         let early = Self.plan(for: session, document: document, timeline: timeline,
-                              transcript: RecordingTranscript(words: [], cues: []), agentFacing: true)
+                              transcript: RecordingTranscript(words: [], cues: []), hasCuts: hasCuts)
         let redactions = document?.redactions ?? []
         let crop = crop(for: document)
-        async let prerendered = cues.isEmpty && words.isEmpty && canTranscribe
+        let willTranscribe = cues.isEmpty && words.isEmpty && canTranscribe(includesMicrophone: includesMicrophone, document: document)
+        async let prerendered = willTranscribe
             ? RecordingAgentPromptWriter.prerender(plan: early, master: screen, redactions: redactions, crop: crop) : [:]
-        let narration = try await transcript(cues: cues, words: words, screenURL: screen, canTranscribe: canTranscribe)
+        let narration = try await transcript(cues: cues, words: words, screenURL: screen, includesMicrophone: includesMicrophone, document: document)
         try Task.checkCancellation()
         let plan = plan(for: session, document: document, timeline: timeline, transcript: narration.transcript,
-                        transcriptionFailure: narration.failure, agentFacing: true)
+                        transcriptionFailure: narration.failure, hasCuts: hasCuts)
         return try await RecordingAgentPromptWriter.write(
-            movie: nil, plan: plan, to: directory, master: screen, redactions: redactions, crop: crop,
+            movie: nil, plan: plan, to: directory, name: session.customName ?? dateTitle(for: session, manifest: manifest),
+            master: screen, redactions: redactions, crop: crop,
             prerendered: await prerendered, recording: session.packageName, recordingID: recordingID,
             prepareAttachments: { staging in
                 let stills: [Data?] = plan.moments.indices.map {
                     try? Data(contentsOf: staging.appendingPathComponent("stills/\(RecordingAgentPromptPlan.stillName($0))"))
                 }
-                let report = RecordingSteps(plan: plan, systemVersion: session.loadCaptureManifest()?.systemVersion,
-                                            summary: document == nil ? await RecordingStepsExport.summary?(session) : nil)
+                let report = RecordingSteps(plan: plan, systemVersion: manifest?.systemVersion,
+                                            summary: hasCuts ? nil : await RecordingStepsExport.summary?(session))
                 _ = try report.write(.bugReport, stills: stills,
                                      to: staging.appendingPathComponent(RecordingSteps.reportFolder, isDirectory: true))
             }, shouldPublish: shouldPublish, progress: progress)
@@ -166,19 +191,19 @@ final class AgentPromptIndex {
     }
 
     /// Each recording's prompt folder, by recording ID.
-    private(set) var folders: [RecordingAgentPromptWriter.DirectoryIdentity: Folder] = [:]
+    private(set) var folders: [RecordingAgentPromptWriter.FileIdentity: Folder] = [:]
     private(set) var latestPath: String?
-    private var recordingIDs: [URL: RecordingAgentPromptWriter.DirectoryIdentity] = [:]
+    private var recordingIDs: [URL: RecordingAgentPromptWriter.FileIdentity] = [:]
 
     func reload(recordings: [RecordingSession]? = nil) {
         if let recordings {
             let ids = Dictionary(recordings.compactMap { session in
-                RecordingAgentPromptWriter.DirectoryIdentity(session.directoryURL).map { (session.directoryURL, $0) }
+                RecordingAgentPromptWriter.FileIdentity(session.directoryURL).map { (session.directoryURL, $0) }
             }, uniquingKeysWith: { first, _ in first })
             if ids != recordingIDs { recordingIDs = ids }
         }
         let directory = RecordingAgentPromptWriter.directoryURL()
-        var folders: [RecordingAgentPromptWriter.DirectoryIdentity: Folder] = [:]
+        var folders: [RecordingAgentPromptWriter.FileIdentity: Folder] = [:]
         for (folder, ownership) in RecordingAgentPromptWriter.ownedExports(in: directory) {
             guard let id = ownership.recordingID, ownership.time > folders[id]?.written ?? .distantPast else { continue }
             folders[id] = Folder(name: folder.lastPathComponent, written: ownership.time)
@@ -191,7 +216,7 @@ final class AgentPromptIndex {
 
     /// The recording's prompt folder, nil when it has none.
     func folder(for session: RecordingSession) -> URL? {
-        guard let id = RecordingAgentPromptWriter.DirectoryIdentity(session.directoryURL) else { return nil }
+        guard let id = RecordingAgentPromptWriter.FileIdentity(session.directoryURL) else { return nil }
         guard let name = folders[id]?.name else { return nil }
         let folder = RecordingAgentPromptWriter.directoryURL().appendingPathComponent(name, isDirectory: true)
         return RecordingAgentPromptWriter.evidenceOwnership(of: folder, in: folder.deletingLastPathComponent())?.recordingID == id
@@ -210,7 +235,7 @@ final class AgentPromptIndex {
 
     /// Makes this recording's prompt the one ⌃⌥⌘P sends, with no new export.
     func makeCurrent(_ session: RecordingSession) throws {
-        guard let id = RecordingAgentPromptWriter.DirectoryIdentity(session.directoryURL),
+        guard let id = RecordingAgentPromptWriter.FileIdentity(session.directoryURL),
               let folder = folder(for: session), let ownership = RecordingAgentPromptWriter.ownership(of: folder),
               ownership.recordingID == id else { return }
         try RecordingAgentPromptWriter.recordLatest(folder, title: ownership.title, recording: ownership.recording)
@@ -219,7 +244,7 @@ final class AgentPromptIndex {
     }
 
     /// The recording went to the Trash; its prompt follows it there.
-    func trash(for recordingID: RecordingAgentPromptWriter.DirectoryIdentity) {
+    func trash(for recordingID: RecordingAgentPromptWriter.FileIdentity) {
         let directory = RecordingAgentPromptWriter.directoryURL()
         guard let name = folders[recordingID]?.name else { return }
         let folder = directory.appendingPathComponent(name, isDirectory: true)

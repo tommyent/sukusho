@@ -46,7 +46,8 @@ struct RecordingStepsTests {
         #expect(steps.listed(.guide).map(\.still) == [0, 1, 2, 3, 4])
         #expect(steps.steps.last?.narration == "The dialog stays empty")
         #expect(RecordingSteps.sentence(["Right-click", "Scroll up", "Scroll up", "Scroll up"]) == "Right-click, then scroll up ×3")
-        #expect(steps.environment == ["App: Notes 2.1 (210) (com.example.Notes)", "macOS: Version 27.3 (Build 27D60)", "Screen: 96 × 64 px at 2x"])
+        #expect(steps.environment == ["App: Notes 2.1 (210) (com.example.Notes)", "Window: Draft",
+                                      "macOS: Version 27.3 (Build 27D60)", "Screen: 96 × 64 px at 2x"])
         let unknown = RecordingSteps(plan: RecordingAgentPromptPlan(title: "Bare", timeline: .full(sourceDuration: 3), cues: [], words: [], capture: nil),
                                      systemVersion: nil)
         #expect(unknown.environment == ["App: not recorded", "macOS: not recorded"])
@@ -106,7 +107,7 @@ struct RecordingStepsTests {
 
         let report = try steps.write(.bugReport, stills: stills, to: directory.appendingPathComponent("Report"))
         let reportText = try String(contentsOf: report.appendingPathComponent("bug-report.md"), encoding: .utf8)
-        #expect(reportText.contains("## Environment\n\n- App: Notes 2.1 (210) (com.example.Notes)\n- macOS: Version 27.3 (Build 27D60)\n- Screen: 96 × 64 px at 2x"))
+        #expect(reportText.contains("## Environment\n\n- App: Notes 2.1 (210) (com.example.Notes)\n- Window: Draft\n- macOS: Version 27.3 (Build 27D60)\n- Screen: 96 × 64 px at 2x"))
         #expect(reportText.contains("## Steps to reproduce\n\n1. Click, then press ⌘S (00:00.100; image 1)\n2. Double-click (00:01.300; image 2)"))
         #expect(reportText.contains("4. “The dialog stays empty” (00:02.500; image 4)"))
         #expect(!reportText.contains("Hover"))

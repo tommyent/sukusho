@@ -64,17 +64,18 @@ nonisolated enum RecordingAgentPromptWriter {
     /// `master` is the unedited screen recording; with it, each moment also
     /// gets a strip of frames around it. Stills come from the edited `movie`,
     /// or, with none, from the master, marked like the strips, or from
-    /// `prerendered` when it has the moment. Occupied names get a numbered alternative.
+    /// `prerendered` when it has the moment. A managed export keeps its path on replacement.
     @concurrent
     static func write(movie: URL?, plan: RecordingAgentPromptPlan, to directory: URL, name: String? = nil, master: URL? = nil,
                       redactions: [RecordingRedaction] = [], crop: CGRect? = nil,
                       prerendered: [String: Rendered] = [:],
-                      recording: String? = nil, recordingID: DirectoryIdentity? = nil,
+                      recording: String? = nil, recordingID: FileIdentity? = nil,
                       prepareAttachments: @MainActor @Sendable (URL) async throws -> Void = { _ in },
                       shouldPublish: @MainActor @Sendable () -> Bool = { true },
+                      renameDirectory: @Sendable (URL, URL, UInt32) -> POSIXErrorCode? = Self.renameDirectory,
                       progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> URL {
         try Task.checkCancellation()
-        guard let directoryID = DirectoryIdentity(directory) else { throw CocoaError(.fileWriteNoPermission) }
+        guard let directoryID = FileIdentity(directory) else { throw CocoaError(.fileWriteNoPermission) }
         var edited: (generator: AVAssetImageGenerator, duration: Double, frameDuration: Double)?
         if let movie {
             let asset = AVURLAsset(url: movie)
@@ -95,7 +96,8 @@ nonisolated enum RecordingAgentPromptWriter {
 
         let staging = directory.appendingPathComponent(".agent-prompt-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: staging) }
+        guard let stagingID = FileIdentity(staging) else { throw CocoaError(.fileWriteUnknown) }
+        defer { discard(staging, ownedBy: stagingID) }
         let stills = staging.appendingPathComponent("stills", isDirectory: true)
         try FileManager.default.createDirectory(at: stills, withIntermediateDirectories: false)
         let strips = staging.appendingPathComponent("strips", isDirectory: true)
@@ -171,34 +173,101 @@ nonisolated enum RecordingAgentPromptWriter {
         }
         try await prepareAttachments(staging)
         try Task.checkCancellation()
-        guard let folderID = DirectoryIdentity(staging) else { throw CocoaError(.fileWriteUnknown) }
-        let ownership = Ownership(folderID: folderID, recordingID: recordingID, title: plan.title,
-                                  recording: recording ?? plan.title, time: .now)
-        try JSONEncoder().encode(ownership).write(to: staging.appendingPathComponent(ownershipName), options: .atomic)
         return try await MainActor.run {
             try Task.checkCancellation()
             guard shouldPublish() else { throw AgentApprovalEnded() }
-            guard DirectoryIdentity(directory) == directoryID else { throw CocoaError(.fileWriteNoPermission) }
-            let stem = safeName(name ?? plan.title)
+            guard FileIdentity(directory) == directoryID, FileIdentity(staging) == stagingID
+            else { throw CocoaError(.fileWriteNoPermission) }
+            let time = Date.now
+            func mark(_ destination: URL) throws {
+                let ownership = Ownership(folderID: stagingID, recordingID: recordingID, leaf: destination.lastPathComponent,
+                                          title: plan.title, recording: recording ?? plan.title, time: time)
+                try JSONEncoder().encode(ownership).write(to: staging.appendingPathComponent(ownershipName), options: .atomic)
+            }
+            func noteLatest(_ destination: URL) throws {
+                if recordingID != nil {
+                    try recordLatest(destination, title: plan.title, recording: recording ?? plan.title, time: time)
+                }
+            }
+            if let recordingID, let (_, ownership) = ownedExports(in: directory)
+                .filter({ $0.1.recordingID == recordingID }).max(by: { $0.1.time < $1.1.time }) {
+                let prior = directory.appendingPathComponent(ownership.leaf, isDirectory: true)
+                try mark(prior)
+                try replace(staging, id: stagingID, at: prior, prior: ownership.folderID, renameDirectory: renameDirectory) {
+                    try noteLatest(prior)
+                }
+                return prior
+            }
+            let stem = safeName(name ?? "Recording")
             for number in 1...10_000 {
                 let leaf = stem + (number == 1 ? "" : "_\(number)") + folderSuffix
                 let destination = directory.appendingPathComponent(leaf, isDirectory: true)
-                if renamex_np(staging.path, destination.path, UInt32(RENAME_EXCL)) == 0 {
-                    if let recordingID {
-                        do { try recordLatest(destination, title: ownership.title, recording: ownership.recording, time: ownership.time) }
-                        catch { retire(destination, for: recordingID); throw error }
-                        for (prior, value) in ownedExports(in: directory)
-                        where prior.lastPathComponent != leaf && value.recordingID == recordingID {
-                            retire(prior, for: recordingID)
-                        }
-                    }
-                    return destination
+                try mark(destination)
+                do {
+                    try install(staging, at: destination, renameDirectory: renameDirectory)
+                } catch let error as POSIXError where error.code == .EEXIST {
+                    continue
                 }
-                let failure = errno
-                guard failure == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO) }
+                do { try noteLatest(destination) }
+                catch { discard(destination, ownedBy: stagingID); throw error }
+                return destination
             }
             throw CocoaError(.fileWriteFileExists)
         }
+    }
+
+    private static func renameDirectory(_ from: URL, _ to: URL, _ flags: UInt32) -> POSIXErrorCode? {
+        guard renamex_np(from.path, to.path, flags) != 0 else { return nil }
+        return POSIXErrorCode(rawValue: errno) ?? .EIO
+    }
+
+    private static func install(_ staging: URL, at destination: URL,
+                                renameDirectory: (URL, URL, UInt32) -> POSIXErrorCode?) throws {
+        guard let error = renameDirectory(staging, destination, UInt32(RENAME_EXCL)) else { return }
+        guard error == .ENOTSUP else { throw POSIXError(error) }
+        // Some volumes lack RENAME_EXCL. Claim an empty directory before renaming over it.
+        guard mkdir(destination.path, 0o700) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let claim = FileIdentity(destination)
+        guard rename(staging.path, destination.path) == 0 else {
+            let failure = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            if let claim, FileIdentity(destination) == claim { rmdir(destination.path) }
+            throw failure
+        }
+    }
+
+    private static func replace(_ staging: URL, id: FileIdentity, at destination: URL, prior: FileIdentity,
+                                renameDirectory: (URL, URL, UInt32) -> POSIXErrorCode?, finish: () throws -> Void) throws {
+        guard FileIdentity(destination) == prior else { throw CocoaError(.fileWriteFileExists) }
+        if let error = renameDirectory(staging, destination, UInt32(RENAME_SWAP)) {
+            guard error == .ENOTSUP else { throw POSIXError(error) }
+            let backup = staging.deletingLastPathComponent().appendingPathComponent(".agent-prompt-previous-\(UUID().uuidString)")
+            try install(destination, at: backup, renameDirectory: renameDirectory)
+            do {
+                guard FileIdentity(backup) == prior else { throw CocoaError(.fileWriteFileExists) }
+                try install(staging, at: destination, renameDirectory: renameDirectory)
+                do { try finish() }
+                catch { discard(destination, ownedBy: id); throw error }
+            } catch {
+                try? install(backup, at: destination, renameDirectory: renameDirectory)
+                throw error
+            }
+            discard(backup, ownedBy: prior)
+            return
+        }
+        do {
+            guard FileIdentity(staging) == prior, FileIdentity(destination) == id
+            else { throw CocoaError(.fileWriteFileExists) }
+            try finish()
+        } catch {
+            if FileIdentity(destination) == id { _ = renameDirectory(staging, destination, UInt32(RENAME_SWAP)) }
+            throw error
+        }
+        discard(staging, ownedBy: prior)
+    }
+
+    private static func discard(_ folder: URL, ownedBy id: FileIdentity) {
+        guard FileIdentity(folder) == id else { return }
+        try? FileManager.default.removeItem(at: folder)
     }
 
     static let folderSuffix = "_agent-prompt"
@@ -214,16 +283,19 @@ nonisolated enum RecordingAgentPromptWriter {
     }
 
     /// The filesystem assigns this identity, and a title or package copy cannot supply it.
-    struct DirectoryIdentity: Codable, Hashable {
+    struct FileIdentity: Codable, Hashable {
+        enum Kind { case directory, regularFile }
+
         let volume: String
         let inode: UInt64
         let birthSeconds: Int
         let birthNanoseconds: Int
 
-        init?(_ directory: URL) {
+        init?(_ url: URL, as kind: Kind = .directory) {
             var info = stat()
-            guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
-            volume = (try? directory.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString) ?? String(info.st_dev)
+            let mode = kind == .directory ? S_IFDIR : S_IFREG
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == mode else { return nil }
+            volume = (try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString) ?? String(info.st_dev)
             inode = info.st_ino
             birthSeconds = info.st_birthtimespec.tv_sec
             birthNanoseconds = info.st_birthtimespec.tv_nsec
@@ -231,8 +303,9 @@ nonisolated enum RecordingAgentPromptWriter {
     }
 
     struct Ownership: Codable, Equatable {
-        let folderID: DirectoryIdentity
-        let recordingID: DirectoryIdentity?
+        let folderID: FileIdentity
+        let recordingID: FileIdentity?
+        let leaf: String
         let title: String
         let recording: String
         let time: Date
@@ -241,22 +314,23 @@ nonisolated enum RecordingAgentPromptWriter {
     private static let ownershipName = ".sukusho-agent-prompt-v1.json"
 
     static func ownership(of folder: URL) -> Ownership? {
-        guard let folderID = DirectoryIdentity(folder),
+        guard let folderID = FileIdentity(folder),
               let data = try? RecordingSidecarQuarantine.readBounded(at: folder.appendingPathComponent(ownershipName), limit: 64 * 1024),
               let ownership = try? JSONDecoder().decode(Ownership.self, from: data),
-              ownership.folderID == folderID else { return nil }
+              ownership.folderID == folderID, ownership.leaf == folder.lastPathComponent else { return nil }
         return ownership
     }
 
     static func ownedExports(in directory: URL) -> [(URL, Ownership)] {
-        guard DirectoryIdentity(directory) != nil else { return [] }
+        guard FileIdentity(directory) != nil else { return [] }
         let folders = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
         return folders.compactMap { folder in ownership(of: folder).map { (folder, $0) } }
     }
 
-    static func retire(_ folder: URL, for recordingID: DirectoryIdentity) {
+    static func retire(_ folder: URL, for recordingID: FileIdentity,
+                       trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) {
         guard ownership(of: folder)?.recordingID == recordingID else { return }
-        try? FileManager.default.trashItem(at: folder, resultingItemURL: nil)
+        try? trash(folder)
     }
 
     /// `~/Agent Prompts`, without creating it.
@@ -269,7 +343,7 @@ nonisolated enum RecordingAgentPromptWriter {
         let directory = directoryURL(home: home)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        guard DirectoryIdentity(directory) != nil else { throw CocoaError(.fileWriteNoPermission) }
+        guard FileIdentity(directory) != nil else { throw CocoaError(.fileWriteNoPermission) }
         // An existing folder may have been made with other permissions.
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         return directory
@@ -281,6 +355,12 @@ nonisolated enum RecordingAgentPromptWriter {
         var title: String
         var recording: String
         var time: Date
+        var readLine: String?
+
+        enum CodingKeys: String, CodingKey {
+            case path, title, recording, time
+            case readLine = "read_line"
+        }
     }
 
     static func latest(in directory: URL) -> Latest? {
@@ -297,10 +377,15 @@ nonisolated enum RecordingAgentPromptWriter {
         return markdown
     }
 
+    static func managedOwnership(of folder: URL, in directory: URL) -> Ownership? {
+        guard FileIdentity(directory) != nil,
+              folder.deletingLastPathComponent().resolvingSymlinksInPath().path == directory.resolvingSymlinksInPath().path
+        else { return nil }
+        return ownership(of: folder)
+    }
+
     static func evidenceOwnership(of folder: URL, in directory: URL) -> Ownership? {
-        guard DirectoryIdentity(directory) != nil,
-              folder.deletingLastPathComponent().resolvingSymlinksInPath().path == directory.resolvingSymlinksInPath().path,
-              let ownership = ownership(of: folder), markdown(in: folder) != nil else { return nil }
+        guard let ownership = managedOwnership(of: folder, in: directory), markdown(in: folder) != nil else { return nil }
         return ownership
     }
 
@@ -309,7 +394,8 @@ nonisolated enum RecordingAgentPromptWriter {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try encoder.encode(Latest(path: folder.path, title: title, recording: recording, time: time))
+        try encoder.encode(Latest(path: folder.path, title: title, recording: recording, time: time,
+                                  readLine: RecordingAgentPromptPlan.readLine(folder)))
             .write(to: folder.deletingLastPathComponent().appendingPathComponent("latest.json"), options: .atomic)
     }
 
@@ -364,10 +450,9 @@ nonisolated enum RecordingAgentPromptWriter {
         /// Round inwards so a crop edge never retains a source pixel from outside the selection.
         private func permittedPixels(in size: CGSize) throws -> CGRect {
             guard let crop else { return CGRect(origin: .zero, size: size) }
-            let left = ceil(crop.minX * size.width), top = ceil(crop.minY * size.height)
-            let width = floor(crop.maxX * size.width) - left, height = floor(crop.maxY * size.height) - top
-            guard width >= 1, height >= 1 else { throw ExportError.invalidCrop }
-            return CGRect(x: left, y: top, width: width, height: height)
+            let pixels = RecordingAgentPromptPlan.cropPixels(crop, in: size)
+            guard !pixels.isEmpty else { throw ExportError.invalidCrop }
+            return pixels
         }
 
         private func redact(_ frame: CGImage, editorTime: Double, actualSourceTime: Double, timeline: RecordingClipTimeline) throws -> CGImage {
@@ -485,7 +570,7 @@ nonisolated enum RecordingAgentPromptWriter {
                                       width: frame.stroke.width * min(size.width, size.height), bounds: CGRect(origin: .zero, size: size), in: context)
                 context.restoreGState()
             }
-            guard let pointer = RecordingAgentPromptPlan.pointerPosition(in: plan.pointer, at: source) else { return }
+            guard let pointer = plan.pointerPosition(at: source, frameDuration: frameDuration) else { return }
             let x = pointer.x * size.width - crop.minX, y = pointer.y * size.height - crop.minY
             guard (0..<crop.width).contains(x), (0..<crop.height).contains(y) else { return }
             let ring = CGRect(x: cell.minX + x * scale - 9, y: cell.maxY - y * scale - 9, width: 18, height: 18)

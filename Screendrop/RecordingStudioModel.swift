@@ -6449,6 +6449,7 @@ final class RecordingStudioModel {
         let document = currentDocument()
         let title = projectDisplayName
         let timeline = clipTimeline
+        let sourceURL = screenURL
         let configuration: RecordingStudioExporter.Configuration?
         do { configuration = try makeAgentPromptConfiguration() }
         catch { exportState = .failed(error.localizedDescription); return }
@@ -6466,14 +6467,18 @@ final class RecordingStudioModel {
                 if let session {
                     folder = try await RecordingAgentPromptExport.write(session: session, document: deliverableDocument, to: directory, progress: report)
                 } else if let configuration {
+                    let source = sourceURL.resolvingSymlinksInPath()
+                    guard let recordingID = RecordingAgentPromptWriter.FileIdentity(source, as: .regularFile) else {
+                        throw RecordingAgentPromptWriter.ExportError.invalidMovie
+                    }
+                    let created = try? source.resourceValues(forKeys: [.creationDateKey]).creationDate
                     let plan = RecordingAgentPromptPlan(title: title, timeline: timeline,
-                                                       cues: document.subtitleCues ?? [], words: document.subtitleWords ?? [], capture: nil)
+                                                       cues: document.subtitleCues ?? [], words: document.subtitleWords ?? [], capture: nil,
+                                                       hiddenAudio: RecordingAgentPromptExport.hiddenAudio(in: document))
                     let movie = try await RecordingStudioExporter().export(configuration) { report($0 * 0.8) }
                     defer { try? FileManager.default.removeItem(at: movie) }
-                    folder = try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory) { report(0.8 + $0 * 0.2) }
-                    try Task.checkCancellation()
-                    // A bare movie's title is its file name.
-                    try RecordingAgentPromptWriter.recordLatest(folder, title: title, recording: title)
+                    folder = try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory,
+                        name: (created ?? .now).formatted(.iso8601.year().month().day()), recordingID: recordingID) { report(0.8 + $0 * 0.2) }
                 } else { return }
                 RecordingAgentPromptExport.finished(folder)
                 self?.exportState = .finished(folder)

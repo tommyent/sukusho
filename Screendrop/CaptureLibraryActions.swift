@@ -132,7 +132,7 @@ extension CaptureLibraryModel {
                     continue
                 }
                 do {
-                    let promptRecordingID = item.session.flatMap { RecordingAgentPromptWriter.DirectoryIdentity($0.directoryURL) }
+                    let promptRecordingID = item.session.flatMap { RecordingAgentPromptWriter.FileIdentity($0.directoryURL) }
                     try await CaptureLibraryFiles.trash(item)
                     removedIDs.formUnion(item.historyIDs)
                     removedEntries.insert(item.id)

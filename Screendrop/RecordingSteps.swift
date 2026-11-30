@@ -60,6 +60,7 @@ nonisolated struct RecordingSteps: Sendable {
         if let source = plan.source {
             environment.append("App: \(source.appName)" + (source.appVersion.map { " \($0)" } ?? "")
                 + (source.bundleIdentifier.map { " (\($0))" } ?? ""))
+            if let window = source.windowTitle, !window.isEmpty { environment.append("Window: \(window)") }
         } else {
             environment.append("App: not recorded")
         }
@@ -267,9 +268,11 @@ nonisolated struct RecordingSteps: Sendable {
     /// as Agent Prompt makes them, without its strips. Active redactions are applied fail-closed:
     /// a frame whose redaction fails is omitted (`nil`) rather than returned unredacted.
     @concurrent
-    static func stills(plan: RecordingAgentPromptPlan, master: URL, redactions: [RecordingRedaction] = [],
+    static func stills(plan: RecordingAgentPromptPlan, master: URL, redactions: [RecordingRedaction] = [], crop: CGRect? = nil,
                        progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> [Data?] {
-        guard let frames = await RecordingAgentPromptWriter.MasterFrames(url: master, redactions: redactions) else { throw ExportError.invalidMovie }
+        guard let frames = await RecordingAgentPromptWriter.MasterFrames(url: master, redactions: redactions, crop: crop) else {
+            throw ExportError.invalidMovie
+        }
         defer { frames.stillGenerator.cancelAllCGImageGeneration() }
         var stills: [Data?] = []
         for (index, moment) in plan.moments.enumerated() {

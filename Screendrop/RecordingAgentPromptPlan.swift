@@ -37,7 +37,9 @@ nonisolated struct RecordingAgentPromptPlan: Sendable {
     /// Maps the edited times above to the screen master's.
     let timeline: RecordingClipTimeline
     /// The input log's travel, by time, on the screen master's timeline.
-    let pointer: [PointerTravelSample]
+    private let pointer: [PointerTravelSample]
+    private let crop: CGRect?
+    private let redactions: [RecordingRedaction]
     /// Pen strokes drawn during the take, on the screen master's timeline;
     /// the screen recording leaves the pen out, so strips draw them in.
     let ink: [RecordingInkStroke]
@@ -64,13 +66,21 @@ nonisolated struct RecordingAgentPromptPlan: Sendable {
          words: [RecordingTranscriptWord], capture: PointerCaptureFile?,
          cursorNames: [String: String] = [:], excludesAppWindows: Bool = false,
          source: CaptureSource? = nil, transcriptionFailure: String? = nil, screen: Screen? = nil,
-         captureMode: RecordingCaptureMode? = nil, capturedWindowTitle: String? = nil, logs: RecordingAppLogs? = nil) {
+         captureMode: RecordingCaptureMode? = nil, capturedWindowTitle: String? = nil, logs: RecordingAppLogs? = nil,
+         crop: CGRect? = nil, redactions: [RecordingRedaction] = [], hiddenAudio: [Range<Double>] = []) {
         self.title = title
         duration = timeline.duration
         hasInput = capture != nil
         self.excludesAppWindows = excludesAppWindows
         self.source = source
-        self.screen = screen
+        self.crop = crop
+        self.redactions = redactions
+        if let screen, let crop {
+            let pixels = Self.cropPixels(crop, in: CGSize(width: screen.width, height: screen.height))
+            self.screen = pixels.isEmpty ? nil : Screen(width: Int(pixels.width), height: Int(pixels.height), scale: screen.scale)
+        } else {
+            self.screen = screen
+        }
         switch captureMode {
         case .display: recordedScope = "the recorded display"
         case .area: recordedScope = "the recorded area"
@@ -93,8 +103,9 @@ nonisolated struct RecordingAgentPromptPlan: Sendable {
         }
 
         func mapped(_ start: Double, _ end: Double, text: String) -> Text? {
+            guard !hiddenAudio.contains(where: { start < $0.upperBound && end > $0.lowerBound }) else { return nil }
             // A repeat must not make up for missing source time in a cue or word.
-            retainedSpan(start, end).map { Text(start: $0.editorStart, end: $0.editorEnd, text: text) }
+            return retainedSpan(start, end).map { Text(start: $0.editorStart, end: $0.editorEnd, text: text) }
         }
 
         self.words = words.compactMap { mapped($0.start, $0.end, text: $0.displayText) }
@@ -131,6 +142,9 @@ nonisolated struct RecordingAgentPromptPlan: Sendable {
              position: CGPoint?.none, part: Part.said($0.text))
         }
         func actionTime(_ source: Double) -> Double? { timeline.editorTime(forSourceEventTime: source) }
+        func visible(_ x: Double, _ y: Double, _ start: Double, _ end: Double? = nil) -> Bool {
+            Self.visible(CGPoint(x: x, y: y), from: start, to: end ?? start, crop: crop, redactions: redactions)
+        }
         let artwork = Dictionary((capture?.artwork ?? []).map { ($0.artworkID, $0) }, uniquingKeysWith: { first, _ in first })
         // The cursor shows what the app under it offered: a grab, a draw, a text caret.
         func cursor(_ id: String?) -> String {
@@ -154,8 +168,7 @@ nonisolated struct RecordingAgentPromptPlan: Sendable {
             return release.map { $0.time >= sourceEnd - 0.25 } ?? false
         }.map { presses[$0] }
         for click in presses where click.phase == .down && !controls.contains(click) {
-            guard click.x.isFinite, click.y.isFinite,
-                  (0...1).contains(click.x), (0...1).contains(click.y),
+            guard visible(click.x, click.y, click.time),
                   let time = actionTime(click.time) else { continue }
             let button = click.button == 0 ? "left" : click.button == 1 ? "right" : "button \(click.button)"
             evidence.append((time, "Click \(Self.timestamp(time)): \(button); source position \(Self.position(click.x, click.y))\(Self.escape(cursor(click.artworkID))).",
@@ -172,7 +185,13 @@ nonisolated struct RecordingAgentPromptPlan: Sendable {
             retainedSpan(start, end).map { ($0.editorStart, $0.editorEnd) }
         }
         let ink = RecordingInkStroke.sanitized(capture?.ink ?? [])
-            .filter { !Self.isRetractedMarker($0) && $0.points.allSatisfy { actionTime($0.t) != nil } }
+            .filter { !Self.isRetractedMarker($0) && $0.points.allSatisfy { actionTime($0.t) != nil && visible($0.x, $0.y, $0.t) } }
+            .map { stroke in
+                guard crop != nil || !redactions.isEmpty else { return stroke }
+                var stroke = stroke
+                stroke.target = nil
+                return stroke
+            }
         var markerMoments: [Moment] = []
         for stroke in ink {
             let changes = Self.visibilityNotes(for: stroke, actionTime: actionTime)
@@ -214,13 +233,15 @@ nonisolated struct RecordingAgentPromptPlan: Sendable {
             let onControl = controls.contains {
                 $0.time >= rest.start && $0.time <= rest.end + 0.5 && hypot($0.x - rest.x, $0.y - rest.y) < 0.02
             }
-            guard !onControl, let span = editorSpan(rest.start, rest.end) else { continue }
+            guard !onControl, visible(rest.x, rest.y, rest.start, rest.end),
+                  let span = editorSpan(rest.start, rest.end) else { continue }
             motion.append((span.start, "Pointer rested \(Self.timestamp(span.start))–\(Self.timestamp(span.end)) at source position \(Self.position(rest.x, rest.y)).",
                            CGPoint(x: rest.x, y: rest.y),
                            .rested(String(format: "Hover for %.1f s", locale: Locale(identifier: "en_US_POSIX"), span.end - span.start)),
                            span.end - span.start))
         }
-        for run in Self.scrollRuns(capture?.scrolls ?? []) {
+        let visibleScrolls = (capture?.scrolls ?? []).filter { visible($0.x, $0.y, $0.time) }
+        for run in Self.scrollRuns(visibleScrolls) {
             guard let span = editorSpan(run.start, max(run.end, run.start + 0.001)) else { continue }
             let vertical = abs(run.dy) >= abs(run.dx)
             let direction = vertical ? (run.dy > 0 ? "up" : "down") : (run.dx > 0 ? "left" : "right")
@@ -268,9 +289,34 @@ nonisolated struct RecordingAgentPromptPlan: Sendable {
         }
         moments = grouped.map {
             var moment = $0
-            moment.focus = moment.focus ?? Self.pointerPosition(in: pointer, at: timeline.sourceTime(at: moment.time))
+            let source = timeline.sourceTime(at: moment.time)
+            if moment.focus == nil, let point = Self.pointerPosition(in: pointer, at: source), visible(point.x, point.y, source) {
+                moment.focus = point
+            }
             return moment
         }
+    }
+
+    static func cropPixels(_ crop: CGRect, in size: CGSize) -> CGRect {
+        let left = ceil(crop.minX * size.width), top = ceil(crop.minY * size.height)
+        return CGRect(x: left, y: top, width: max(0, floor(crop.maxX * size.width) - left),
+                      height: max(0, floor(crop.maxY * size.height) - top))
+    }
+
+    private static func visible(_ point: CGPoint, from start: Double, to end: Double,
+                                crop: CGRect?, redactions: [RecordingRedaction]) -> Bool {
+        func contains(_ rect: CGRect) -> Bool {
+            point.x >= rect.minX && point.x <= rect.maxX && point.y >= rect.minY && point.y <= rect.maxY
+        }
+        return contains(crop ?? CGRect(x: 0, y: 0, width: 1, height: 1))
+            && !redactions.contains { $0.covers(sourceStart: start, sourceEnd: end) && contains($0.rect) }
+    }
+
+    func pointerPosition(at source: Double, frameDuration: Double) -> CGPoint? {
+        guard let point = Self.pointerPosition(in: pointer, at: source),
+              Self.visible(point, from: source, to: source + frameDuration, crop: crop, redactions: redactions)
+        else { return nil }
+        return point
     }
 
     /// Measured on the source clock so editing the playback speed cannot turn a deliberate marker into a mistake.
@@ -325,7 +371,7 @@ nonisolated struct RecordingAgentPromptPlan: Sendable {
         if hasInput {
             text += " Click coordinates are normalized to the captured source, with a top-left origin; "
                 + (sourceStills && !sourceCropped ? "they match the stills." : "crop and zoom can move them in the stills.")
-                + (ink.contains { $0.markerNumber != nil }
+                + (ink.contains { $0.target != nil }
                 ? " Numbered markers are annotations. Marker control names come from accessibility at placement. Plain typing was not recorded.\n\n"
                 : " Plain typing and control names were not recorded.\n\n")
             text += "Pointer rests of 0.7 s or more and scrolls come from the input log; a long recording lists only the longest ones.\n\n"

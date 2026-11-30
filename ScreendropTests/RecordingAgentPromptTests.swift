@@ -365,7 +365,8 @@ struct RecordingAgentPromptTests {
         #expect(markdown.contains("Scroll 00:00.000–00:00.100: up 1000000000 pt over 20000 events"))
     }
 
-    @Test func aRenamedRecordingRetiresItsOwnExportAndPreservesUnmarkedAndUnrelatedFolders() async throws {
+    @Test(arguments: [false, true])
+    func reexportKeepsItsPathAndLeavesRenamedOrUnmarkedFoldersAlone(fallback: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -377,28 +378,65 @@ struct RecordingAgentPromptTests {
         }
         let original = unmarked.appendingPathComponent("prompt.md")
         try "Manually saved evidence".write(to: original, atomically: true, encoding: .utf8)
-        let firstID = try #require(RecordingAgentPromptWriter.DirectoryIdentity(firstRecording))
-        let secondID = try #require(RecordingAgentPromptWriter.DirectoryIdentity(secondRecording))
         let movie = directory.appendingPathComponent("fixture.mov")
         try await makeMovie(at: movie)
-        func export(_ title: String, for id: RecordingAgentPromptWriter.DirectoryIdentity) async throws -> URL {
+        let firstID = try #require(RecordingAgentPromptWriter.FileIdentity(firstRecording))
+        let secondID = try #require(RecordingAgentPromptWriter.FileIdentity(movie, as: .regularFile))
+        func export(_ title: String, for id: RecordingAgentPromptWriter.FileIdentity) async throws -> URL {
             let plan = RecordingAgentPromptPlan(title: title, timeline: .full(sourceDuration: 3), cues: [], words: [], capture: nil)
-            return try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory, recordingID: id)
+            return try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory, name: title, recordingID: id,
+                renameDirectory: { from, to, flags in
+                    if fallback { return .ENOTSUP }
+                    return renamex_np(from.path, to.path, flags) == 0 ? nil : POSIXErrorCode(rawValue: errno) ?? .EIO
+                })
         }
         let first = try await export("Initial title", for: firstID)
         let unrelated = try await export("Initial title", for: secondID)
         let renamed = try await export("Renamed title", for: firstID)
         #expect(first != unmarked && first != unrelated)
-        #expect(!FileManager.default.fileExists(atPath: first.path))
+        #expect(renamed.path == first.path)
+        #expect(RecordingAgentPromptWriter.markdown(in: first)?.contains("# Renamed title") == true)
+        #expect(try await export("Initial title", for: secondID).path == unrelated.path)
+        #expect(try await export("Renamed title", for: firstID).path == first.path)
         #expect(try String(contentsOf: original, encoding: .utf8) == "Manually saved evidence")
         #expect(RecordingAgentPromptWriter.ownership(of: unrelated)?.recordingID == secondID)
         #expect(RecordingAgentPromptWriter.ownership(of: renamed)?.recordingID == firstID)
         #expect(RecordingAgentPromptWriter.latest(in: directory)?.path == renamed.path)
         #expect(RecordingAgentPromptWriter.evidenceOwnership(of: renamed, in: directory)?.recordingID == firstID)
         #expect(RecordingAgentPromptWriter.evidenceOwnership(of: unmarked, in: directory) == nil)
-        let copied = directory.appendingPathComponent("Copied export", isDirectory: true)
+        let copied = secondRecording.appendingPathComponent(renamed.lastPathComponent, isDirectory: true)
         try FileManager.default.copyItem(at: renamed, to: copied)
-        #expect(RecordingAgentPromptWriter.evidenceOwnership(of: copied, in: directory) == nil)
+        #expect(RecordingAgentPromptWriter.evidenceOwnership(of: copied, in: secondRecording) == nil)
+
+        let kept = directory.appendingPathComponent("Owner kept this copy", isDirectory: true)
+        try FileManager.default.moveItem(at: renamed, to: kept)
+        let replacement = try await export("Renamed title", for: firstID)
+        #expect(replacement.path != renamed.path)
+        #expect(RecordingAgentPromptWriter.markdown(in: kept)?.contains("# Renamed title") == true)
+        var retired: [URL] = []
+        RecordingAgentPromptWriter.retire(kept, for: firstID) { retired.append($0) }
+        RecordingAgentPromptWriter.retire(replacement, for: secondID) { retired.append($0) }
+        RecordingAgentPromptWriter.retire(replacement, for: firstID) { retired.append($0) }
+        #expect(retired == [replacement])
+
+        let latest = directory.appendingPathComponent("latest.json")
+        try FileManager.default.removeItem(at: latest)
+        try FileManager.default.createDirectory(at: latest, withIntermediateDirectories: false)
+        await #expect(throws: (any Error).self) { _ = try await export("Could not publish", for: firstID) }
+        #expect(RecordingAgentPromptWriter.markdown(in: replacement)?.contains("# Renamed title") == true)
+    }
+
+    @Test func latestJSONCarriesTheSameTaskFreeLineAsTheClipboard() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let folder = directory.appendingPathComponent("Recording_agent-prompt")
+        try RecordingAgentPromptWriter.recordLatest(folder, title: "Recorded title", recording: "Recording")
+        let data = try Data(contentsOf: directory.appendingPathComponent("latest.json"))
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: String])
+        #expect(Set(json.keys) == ["path", "title", "recording", "time", "read_line"])
+        #expect(json["read_line"] == RecordingAgentPromptPlan.readLine(folder))
+        #expect(json["read_line"]?.contains("Find the problem") == false)
     }
 
     @Test func promptsGoToAnOwnerOnlyAgentPromptsFolderThatNotesTheNewest() throws {
@@ -419,7 +457,8 @@ struct RecordingAgentPromptTests {
         let data = try Data(contentsOf: central.appendingPathComponent("latest.json"))
         // The Rex action reads these keys by name.
         let fields = try #require(try JSONSerialization.jsonObject(with: data) as? [String: String])
-        #expect(fields == ["path": second.path, "title": "Demo / 2", "recording": "Sukusho_1", "time": "1970-01-01T00:01:00Z"])
+        #expect(fields == ["path": second.path, "title": "Demo / 2", "recording": "Sukusho_1", "time": "1970-01-01T00:01:00Z",
+                           "read_line": RecordingAgentPromptPlan.readLine(second)])
         #expect(try FileManager.default.contentsOfDirectory(atPath: central.path) == ["latest.json"]) // no temporary file left
     }
 
@@ -616,7 +655,7 @@ struct RecordingAgentPromptTests {
         try await makeMovie(at: movie)
         let plan = RecordingAgentPromptPlan(title: "Fixture/path", timeline: .full(sourceDuration: 3),
             cues: [.init(start: 0, end: 0.5, text: "Red"), .init(start: 2, end: 2.5, text: "Blue")], words: [], capture: nil)
-        let first = try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory)
+        let first = try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory, name: "Fixture/path")
         let markdown = try String(contentsOf: first.appendingPathComponent("prompt.md"), encoding: .utf8)
         #expect(markdown.contains("stills/0001.jpg") && markdown.contains("stills/0002.jpg"))
         #expect(!markdown.contains("strips/") && !FileManager.default.fileExists(atPath: first.appendingPathComponent("strips").path))
@@ -629,7 +668,7 @@ struct RecordingAgentPromptTests {
         #expect(blue[2] > 200 && blue[0] < 50)
         let stale = first.appendingPathComponent("stale.txt")
         try "old".write(to: stale, atomically: true, encoding: .utf8)
-        let again = try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory)
+        let again = try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory, name: "Fixture/path")
         #expect(again.path != first.path)
         #expect(try String(contentsOf: stale, encoding: .utf8) == "old")
         #expect(try String(contentsOf: again.appendingPathComponent("prompt.md"), encoding: .utf8) == markdown)

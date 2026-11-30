@@ -16,18 +16,19 @@ enum RecordingStepsExport {
             throw RecordingPackageMedia.ValidationError.unsupportedFormatVersion(document.formatVersion)
         }
         try session.validateEditVersionsForRendering()
-        let timeline = try await RecordingAgentPromptExport.timeline(session: session, document: document)
+        let (timeline, hasCuts) = try await RecordingAgentPromptExport.timeline(session: session, document: document)
         let narration = try await RecordingAgentPromptExport.transcript(
             cues: document?.subtitleCues ?? [], words: document?.subtitleWords ?? [], screenURL: session.screenURL,
-            canTranscribe: session.loadCaptureManifest()?.includesMicrophone == true)
+            includesMicrophone: session.loadCaptureManifest()?.includesMicrophone == true, document: document)
         try Task.checkCancellation()
         progress(0.3)
         let plan = RecordingAgentPromptExport.plan(for: session, document: document, timeline: timeline,
-                                                   transcript: narration.transcript, transcriptionFailure: narration.failure)
+                                                   transcript: narration.transcript, transcriptionFailure: narration.failure, hasCuts: hasCuts)
         let stills = try await RecordingSteps.stills(plan: plan, master: session.screenURL,
-                                                     redactions: document?.redactions ?? []) { progress(0.3 + $0 * 0.7) }
+                                                     redactions: document?.redactions ?? [],
+                                                     crop: RecordingAgentPromptExport.crop(for: document)) { progress(0.3 + $0 * 0.7) }
         let steps = RecordingSteps(plan: plan, systemVersion: session.loadCaptureManifest()?.systemVersion,
-                                   summary: await summary?(session))
+                                   summary: hasCuts ? nil : await summary?(session))
         return (steps, stills)
     }
 
