@@ -16,6 +16,7 @@ struct ClipboardSettingsPane: View {
     @State private var confirmingDeleteHistory = false
     @State private var ignoredApps = ScreendropPreferences.clipboardIgnoredApps
     @State private var settingUpClipboard = false
+    @State private var zoxideApprovalResetFailed = false
 
     var body: some View {
         Form {
@@ -46,12 +47,22 @@ struct ClipboardSettingsPane: View {
                     "Apps and folders in the clipboard panel",
                     detail: "Press Tab in the clipboard popup to switch between Clipboard and Apps, or type z to jump to a folder."
                 ).control { label in
-                    Toggle(isOn: $clipboardLauncherEnabled) { label }
+                    Toggle(isOn: Binding(get: { clipboardLauncherEnabled }, set: { enabled in
+                        let launcher = ClipboardLauncherModel.shared
+                        // Retry a failed reset before re-enabling, even after a relaunch.
+                        let cleared = enabled ? launcher.clearZoxideApproval() : launcher.stopAndClear()
+                        zoxideApprovalResetFailed = !cleared
+                        if !enabled || cleared { clipboardLauncherEnabled = enabled }
+                    })) { label }
                 }
                 .toggleStyle(.switch)
-                .onChange(of: clipboardLauncherEnabled) { _, on in
+                .onChange(of: clipboardLauncherEnabled) {
                     HotkeyManager.shared.reloadHotkeys()
-                    if !on { ClipboardLauncherModel.shared.stopAndClear() }
+                }
+                if zoxideApprovalResetFailed {
+                    Text("Sukusho couldn’t reset the saved zoxide approval.")
+                        .font(.caption)
+                        .foregroundStyle(.red)
                 }
                 HStack {
                     SettingsControlLabel("Delete history", detail: "Removes every copy from this Mac but the saved ones. Saved copies and snippets stay.")

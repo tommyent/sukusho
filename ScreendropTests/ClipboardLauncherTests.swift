@@ -407,57 +407,6 @@ struct ClipboardLauncherSearchTests {
         ]).map(\.path) == ["/Users/me/Projects"])
     }
 
-    @Test func importsUnleashFavoritesOnFirstUseLeavingOriginalInPlace() throws {
-        let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("sukusho-launcher-import-\(UUID().uuidString)")
-        defer { try? fm.removeItem(at: root) }
-
-        // Case 1: imports current Unleash file, filters non-absolute entries, preserves order & unavailable targets, keeps original.
-        let current1 = root.appendingPathComponent("c1/Sukusho/Launcher/favorites.json")
-        let unleash1 = root.appendingPathComponent("c1/Unleash/favorites.json")
-        let legacy1 = root.appendingPathComponent("c1/Unleash-swift/favorites.json")
-        try LauncherFavorites(["/Applications/Safari.app", "relative/skip", "/Volumes/Offline/Missing.app", "/Users/me/Projects"]).save(unleash1)
-        try LauncherFavorites(["/Applications/LegacyOnly.app"]).save(legacy1)
-        let imported1 = LauncherFavorites.loadOrImport(from: current1, fallbacks: [unleash1, legacy1])
-        #expect(imported1.paths == ["/Applications/Safari.app", "/Volumes/Offline/Missing.app", "/Users/me/Projects"])
-        #expect(LauncherFavorites.load(current1).paths == imported1.paths)
-        #expect(fm.fileExists(atPath: unleash1.path))
-
-        // Case 2: falls back to Unleash-swift when current Unleash file is absent.
-        let current2 = root.appendingPathComponent("c2/Sukusho/Launcher/favorites.json")
-        let unleash2 = root.appendingPathComponent("c2/Unleash/favorites.json")
-        let legacy2 = root.appendingPathComponent("c2/Unleash-swift/favorites.json")
-        try LauncherFavorites(["/System/Applications/Calculator.app"]).save(legacy2)
-        let imported2 = LauncherFavorites.loadOrImport(from: current2, fallbacks: [unleash2, legacy2])
-        #expect(imported2.paths == ["/System/Applications/Calculator.app"])
-        #expect(fm.fileExists(atPath: legacy2.path))
-
-        // Case 3: existing Sukusho file (even empty) is never overwritten by Unleash fallbacks.
-        let current3 = root.appendingPathComponent("c3/Sukusho/Launcher/favorites.json")
-        let unleash3 = root.appendingPathComponent("c3/Unleash/favorites.json")
-        try LauncherFavorites([]).save(current3)
-        try LauncherFavorites(["/Applications/Safari.app"]).save(unleash3)
-        #expect(LauncherFavorites.loadOrImport(from: current3, fallbacks: [unleash3]).paths == [])
-
-        // Case 4: a valid empty current Unleash file (`[]`) is authoritative and does not fall through to legacy.
-        let current4 = root.appendingPathComponent("c4/Sukusho/Launcher/favorites.json")
-        let unleash4 = root.appendingPathComponent("c4/Unleash/favorites.json")
-        let legacy4 = root.appendingPathComponent("c4/Unleash-swift/favorites.json")
-        try LauncherFavorites([]).save(unleash4)
-        try LauncherFavorites(["/Applications/OldPin.app"]).save(legacy4)
-        #expect(LauncherFavorites.loadOrImport(from: current4, fallbacks: [unleash4, legacy4]).paths == [])
-        #expect(fm.fileExists(atPath: current4.path))
-        #expect(LauncherFavorites.load(current4).paths == [])
-
-        // Case 5: an unreadable/corrupt current Unleash file still falls through to legacy.
-        let current5 = root.appendingPathComponent("c5/Sukusho/Launcher/favorites.json")
-        let unleash5 = root.appendingPathComponent("c5/Unleash/favorites.json")
-        let legacy5 = root.appendingPathComponent("c5/Unleash-swift/favorites.json")
-        try fm.createDirectory(at: unleash5.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("not json".utf8).write(to: unleash5)
-        try LauncherFavorites(["/Applications/LegacyRecovered.app"]).save(legacy5)
-        #expect(LauncherFavorites.loadOrImport(from: current5, fallbacks: [unleash5, legacy5]).paths == ["/Applications/LegacyRecovered.app"])
-    }
 
     @Test func realMacScanFindsStandardApps() {
         let real = LauncherAppScanner.scan()
@@ -484,7 +433,7 @@ struct ClipboardLauncherZoxideTests {
         #expect(Zoxide.binary(in: [directory.path]) == nil)
     }
 
-    @Test func zoxideRefusesUnapprovedBytesAndNewSymlinkTargetsBeforeLaunch() throws {
+    @Test @MainActor func zoxideRefusesUnapprovedBytesAndNewSymlinkTargetsBeforeLaunch() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try files.createDirectory(at: root, withIntermediateDirectories: false)
@@ -492,6 +441,8 @@ struct ClipboardLauncherZoxideTests {
         let source = root.appendingPathComponent("first")
         let next = root.appendingPathComponent("second")
         let link = root.appendingPathComponent("zoxide")
+        let approvalFile = root.appendingPathComponent("Zoxide Approval.json")
+        let approval = Zoxide.Approval(storage: .protectedFile(in: root, named: approvalFile.lastPathComponent))
         let original = Data("original fixture".utf8)
         #expect(Zoxide.binary(in: [link.path]) == nil)
         #expect(files.createFile(atPath: source.path, contents: original, attributes: [.posixPermissions: 0o700]))
@@ -505,26 +456,39 @@ struct ClipboardLauncherZoxideTests {
             starts += 1
             throw CocoaError(.executableLoad)
         }
-        #expect(Zoxide.fetch(binary: approvedBinary, approved: nil, launch: rejectLaunch) == .needsApproval(approvedBinary.identity))
+        #expect(Zoxide.fetch(binary: approvedBinary, approved: approval.load(), launch: rejectLaunch)
+                == .needsApproval(approvedBinary.identity))
+        try approval.save(approvedBinary.identity)
+        let reopened = Zoxide.Approval(storage: .protectedFile(in: root, named: approvalFile.lastPathComponent))
+        let saved = try #require(reopened.load())
+        #expect(saved == approvedBinary.identity)
 
         try Data("changed fixture".utf8).write(to: source)
         let changed = try #require(Zoxide.binary(in: [link.path]))
-        #expect(Zoxide.fetch(binary: changed, approved: approvedBinary.identity, launch: rejectLaunch) == .needsApproval(changed.identity))
+        #expect(Zoxide.fetch(binary: changed, approved: saved, launch: rejectLaunch) == .needsApproval(changed.identity))
 
         try files.removeItem(at: link)
         try files.createSymbolicLink(at: link, withDestinationURL: next)
         let retargeted = try #require(Zoxide.binary(in: [link.path]))
-        #expect(Zoxide.fetch(binary: retargeted, approved: approvedBinary.identity, launch: rejectLaunch) == .needsApproval(retargeted.identity))
+        #expect(Zoxide.fetch(binary: retargeted, approved: saved, launch: rejectLaunch) == .needsApproval(retargeted.identity))
         #expect(starts == 0)
 
         // The caller receives the approved snapshot even if the original path has since been replaced.
-        let result = Zoxide.fetch(binary: approvedBinary, approved: approvedBinary.identity) { process in
+        let result = Zoxide.fetch(binary: approvedBinary, approved: saved, launch: { process in
             starts += 1
             let executable = try #require(process.executableURL)
             #expect(try Data(contentsOf: executable) == original)
             throw CocoaError(.executableLoad)
-        }
+        })
         #expect(result == .failed)
+        #expect(starts == 1)
+
+        try reopened.save(nil)
+        #expect(Zoxide.fetch(binary: approvedBinary, approved: approval.load(), launch: rejectLaunch)
+                == .needsApproval(approvedBinary.identity))
+        try Data("unreadable record".utf8).write(to: approvalFile)
+        #expect(Zoxide.fetch(binary: approvedBinary, approved: approval.load(), launch: rejectLaunch)
+                == .needsApproval(approvedBinary.identity))
         #expect(starts == 1)
     }
 

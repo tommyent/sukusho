@@ -34,7 +34,9 @@ final class ClipboardLauncherModel {
     @ObservationIgnored private var watcher: AppDirectoryWatcher?
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var zoxideTask: Task<Void, Never>?
-    @ObservationIgnored private var approvedZoxide: Zoxide.Identity?
+    @ObservationIgnored private let zoxideApproval = AgentAuthorizationStorage.appContainer.map {
+        Zoxide.Approval(storage: .protectedFile(in: $0, named: "Zoxide Approval.json"))
+    }
     @ObservationIgnored private let iconCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 128
@@ -48,16 +50,6 @@ final class ClipboardLauncherModel {
 
     static var favoritesURL: URL {
         ScreendropStorage.applicationSupportDirectory.appendingPathComponent("Launcher/favorites.json")
-    }
-
-    static var unleashFavoritesFallbacks: [URL] {
-        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return []
-        }
-        return [
-            support.appendingPathComponent("Unleash/favorites.json"),
-            support.appendingPathComponent("Unleash-swift/favorites.json"),
-        ]
     }
 
     static var appCacheURL: URL? {
@@ -96,14 +88,24 @@ final class ClipboardLauncherModel {
     }
 
     /// Stops watching app folders, cancels in-flight work, and releases cached data when the setting is turned off.
-    func stopAndClear() {
+    func stopAndClear() -> Bool {
         popupClosed()
         catalog = .empty
         folderCatalog = .empty
         hasLoadedApps = false
         zoxideStatus = .idle
-        approvedZoxide = nil
         favoritesLoaded = false
+        return clearZoxideApproval()
+    }
+
+    func clearZoxideApproval() -> Bool {
+        do {
+            try zoxideApproval?.save(nil)
+            return true
+        } catch {
+            logger.error("Couldn't clear zoxide approval: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 
     private func endAppsSession() {
@@ -138,7 +140,7 @@ final class ClipboardLauncherModel {
 
     private func activateApps(token: UInt64) {
         if !favoritesLoaded {
-            favorites = LauncherFavorites.loadOrImport(from: Self.favoritesURL, fallbacks: Self.unleashFavoritesFallbacks)
+            favorites = LauncherFavorites.load(Self.favoritesURL)
             favoritesLoaded = true
         }
         if !hasLoadedApps, let cacheURL = Self.appCacheURL, let cached = LauncherStore.loadApps(cacheURL), !cached.isEmpty {
@@ -211,16 +213,22 @@ final class ClipboardLauncherModel {
     func approveZoxide(_ identity: Zoxide.Identity) {
         guard ScreendropPreferences.clipboardLauncherEnabled, zoxideStatus == .needsApproval(identity),
               let token = session.currentToken else { return }
-        approvedZoxide = identity
+        do {
+            guard let zoxideApproval else { throw CocoaError(.fileWriteNoPermission) }
+            try zoxideApproval.save(identity)
+        } catch {
+            feedback.show("Couldn’t save zoxide approval")
+            return
+        }
         refreshZoxide(token: token)
     }
 
     private func refreshZoxide(token: UInt64) {
-        guard !loadingZoxide, session.isCurrent(token) else { return }
+        guard !loadingZoxide, session.isCurrent(token), ScreendropPreferences.clipboardLauncherEnabled else { return }
         if zoxideStatus != .ready { zoxideStatus = .loading }
         loadingZoxide = true
         let session = self.session
-        let approval = approvedZoxide
+        let approval = zoxideApproval?.load()
         zoxideTask?.cancel()
         zoxideTask = Task.detached(priority: .userInitiated) {
             let result = Zoxide.binary(in: Zoxide.defaultCandidates()).map { binary in
@@ -297,7 +305,7 @@ final class ClipboardLauncherModel {
     @discardableResult
     func toggleFavorite(_ path: String) -> Bool {
         if !favoritesLoaded {
-            favorites = LauncherFavorites.loadOrImport(from: Self.favoritesURL, fallbacks: Self.unleashFavoritesFallbacks)
+            favorites = LauncherFavorites.load(Self.favoritesURL)
             favoritesLoaded = true
         }
         let pinned = favorites.toggle(path)
