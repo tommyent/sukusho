@@ -215,7 +215,7 @@ struct AgentClipboardTests {
         let next = AgentSession(agent: AgentHarness.agent)
         #expect(clips(await harness.toolbox.call("clipboard_list", [:], session: next)).count == 1)
         #expect(harness.asker.asks.count == 1)
-        #expect(AgentGrantStore(defaults: harness.defaults).hasAlways(.clipboard, for: AgentHarness.agent))
+        #expect(AgentGrantStore(storage: harness.persistent.storage).hasAlways(.clipboard, for: AgentHarness.agent))
         // It isn't Library sharing or capturing.
         #expect(!harness.grants.hasAlways(.publish, for: AgentHarness.agent))
         #expect(!harness.grants.hasAlways(.capture, for: AgentHarness.agent))
@@ -236,7 +236,7 @@ struct AgentClipboardTests {
         #expect(agentStatus(await harness.toolbox.call("clipboard_list", [:], session: AgentSession(agent: impostor))) == "denied")
     }
 
-    /// Unleash's helper ends each time its panel hides, so "For this session" lasts until Sukusho quits, for this agent.
+    /// A verified client can reopen its clipboard helper until Sukusho quits.
     @Test func forThisSessionOutlivesTheHelperUntilSukushoQuits() async throws {
         let harness = try clipHarness()
         try await record(harness, text("x"), at: start)
@@ -249,7 +249,7 @@ struct AgentClipboardTests {
         #expect(harness.asker.asks.count == 1)
         // Never saved, and never an Always: a restarted Sukusho asks again.
         #expect(harness.grants.hasSession(.clipboard, for: AgentHarness.agent))
-        #expect(!AgentGrantStore(defaults: harness.defaults).hasSession(.clipboard, for: AgentHarness.agent))
+        #expect(!AgentGrantStore(storage: harness.persistent.storage).hasSession(.clipboard, for: AgentHarness.agent))
         #expect(harness.grants.grants.isEmpty)
         // Another agent still asks.
         let other = AgentIdentity(signer: "path:/tmp/other", signerName: "other", clientName: "other")
@@ -446,9 +446,9 @@ struct AgentClipboardTests {
                 #expect(agentStatus(await harness.toolbox.call("clipboard_list", [:], session: AgentSession(agent: unknown))) == "denied")
                 #expect(harness.grants.grants.isEmpty && harness.grants.sessions.isEmpty)
             }
-            #expect(!unknown.isResolved)
+            #expect(unknown.principal == nil)
         }
-        #expect(AgentHarness.agent.isResolved)
+        #expect(AgentHarness.agent.principal != nil)
     }
 
     /// #6: a failed call logs its status, never what the caller sent.
@@ -773,8 +773,7 @@ struct AgentClipboardTests {
 
     /// Settings' "Connected now" counts Always grants, not only this session's (Astra #3, round 2).
     @Test func connectedNowCountsAlwaysGrants() {
-        let defaults = UserDefaults(suiteName: "AgentClipboardTests-\(UUID().uuidString)")!
-        let grants = AgentGrantStore(defaults: defaults)
+        let grants = AgentHarness().grants
         let agent = AgentHarness.agent
         #expect(grants.connectedDetail(agent: agent, helperGrants: []) == "Asks for everything")
         grants.grantAlways(.clipboard, to: agent)

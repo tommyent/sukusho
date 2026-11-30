@@ -20,6 +20,7 @@ final class AgentAccessServer {
     private(set) var sessions: [AgentSession] = []
     @ObservationIgnored let toolbox: AgentToolbox
     @ObservationIgnored private var socket: AgentSocketServer?
+    @ObservationIgnored private var listenerID: UUID?
     /// Every open connection, so turning agent access off ends them too.
     @ObservationIgnored private var connections: [ObjectIdentifier: AgentSocketConnection] = [:]
     /// How the program behind a helper is named; tests swap it.
@@ -32,16 +33,22 @@ final class AgentAccessServer {
 
     func start(path: String, policy: AgentPeerPolicy) throws {
         stop()
+        let id = UUID()
         let server = AgentSocketServer(path: path, policy: policy, onRefusal: { [weak self] refusal in
             Task { @MainActor [weak self] in self?.onRefusal(AgentSocketServer.message(for: refusal)) }
-        }, onConnection: { [weak self] connection, pid in
-            Task { @MainActor [weak self] in self?.accept(connection, pid: pid) }
+        }, onConnection: { [weak self] connection, pid, principal in
+            Task { @MainActor [weak self] in
+                guard let self, self.listenerID == id else { return connection.close() }
+                self.accept(connection, pid: pid, principal: principal)
+            }
         })
         try server.start()
         socket = server
+        listenerID = id
     }
 
     func stop() {
+        listenerID = nil
         socket?.stop()
         socket = nil
         for connection in connections.values { connection.close() }
@@ -55,9 +62,7 @@ final class AgentAccessServer {
         var session: AgentSession?
     }
 
-    private func accept(_ connection: AgentSocketConnection, pid: pid_t) {
-        // A connection accepted just before the switch went off doesn't stay.
-        guard socket != nil else { return connection.close() }
+    private func accept(_ connection: AgentSocketConnection, pid: pid_t, principal: AgentPrincipal?) {
         let key = ObjectIdentifier(connection)
         connections[key] = connection
         let state = Connection()
@@ -65,14 +70,16 @@ final class AgentAccessServer {
         connection.start(onLine: { [weak self] line in
             let line = AgentLine(line)
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.connections[key] === connection else { return }
                 if let session = state.session {
                     self.respond(to: line, session: session, connection: connection)
                 } else if let hello = line.hello {
                     let name = (hello["name"] as? String).map { String($0.prefix(100)) } ?? ""
-                    let agent = AgentIdentity(signer: signer.signer, signerName: signer.name, clientName: name,
-                                              clientVersion: (hello["version"] as? String).map { String($0.prefix(40)) })
-                    self.toolbox.grants.refresh(agent)
+                    let agent = AgentIdentity(signer: principal?.key ?? signer.signer,
+                                              signerName: principal.map { "\($0.identifier) (\($0.team))" } ?? signer.name,
+                                              clientName: name,
+                                              clientVersion: (hello["version"] as? String).map { String($0.prefix(40)) },
+                                              principal: principal)
                     let session = AgentSession(agent: agent)
                     state.session = session
                     self.sessions.append(session)

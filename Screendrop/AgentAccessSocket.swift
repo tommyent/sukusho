@@ -19,15 +19,37 @@ nonisolated struct AgentPeerPolicy: Sendable {
     var requirement: String?
     /// The helper's path inside this app.
     var helperPath: String
+    var trustedHelpers: [String: TrustedHelper] = [:]
 
     static let helperName = "sukusho-mcp"
 
+    struct TrustedHelper: Sendable {
+        let client: AgentPrincipal
+        let identifier: String
+    }
+
+    static let dedicatedClients: [(name: String, principal: AgentPrincipal)] = [
+        ("claude", AgentPrincipal(team: "Q6L2SF6YDW", identifier: "com.anthropic.claude-code")),
+        ("codex", AgentPrincipal(team: "2DC432GLL2", identifier: "codex")),
+    ]
+
+    static func trustedHelperURL(_ name: String, bundle: Bundle = .main) -> URL {
+        bundle.bundleURL.appending(path: "Contents/MacOS/\(helperName)-\(name)").resolvingSymlinksInPath()
+    }
+
     /// This app's team and its own helper.
     static func current() -> AgentPeerPolicy {
-        let team = AgentPeerCheck.signingInfo(of: selfStaticCode())?.team
+        let team = signingTeam
         let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/" + helperName).resolvingSymlinksInPath().path
-        return AgentPeerPolicy(requirement: team.map(teamRequirement), helperPath: helper)
+        let trusted = Dictionary(uniqueKeysWithValues: dedicatedClients.map { entry in
+            (trustedHelperURL(entry.name).path,
+             TrustedHelper(client: entry.principal,
+                           identifier: "com.tommyent.Sukusho.mcp.\(entry.principal.team).\(entry.principal.identifier)"))
+        })
+        return AgentPeerPolicy(requirement: team.map(teamRequirement), helperPath: helper, trustedHelpers: trusted)
     }
+
+    static var signingTeam: String? { AgentPeerCheck.signingInfo(of: selfStaticCode())?.team }
 
     static func teamRequirement(_ team: String) -> String {
         "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
@@ -61,18 +83,40 @@ nonisolated enum AgentPeerCheck {
         var isAdHoc = false
     }
 
+    enum Helper {
+        case ordinary
+        case dedicated(AgentPrincipal)
+
+        var principal: AgentPrincipal? {
+            if case let .dedicated(principal) = self { return principal }
+            return nil
+        }
+    }
+
     /// The checks on a connection, given its peer's uid and code.
     static func check(uid: uid_t, code: SecCode?, policy: AgentPeerPolicy) -> Refusal? {
-        guard uid == policy.uid else { return .wrongUser }
-        guard let requirementText = policy.requirement else { return .appNotTeamSigned }
+        if case let .failure(refusal) = checkHelper(uid: uid, code: code, policy: policy) { return refusal }
+        return nil
+    }
+
+    static func checkHelper(uid: uid_t, code: SecCode?, policy: AgentPeerPolicy) -> Result<Helper, Refusal> {
+        guard uid == policy.uid else { return .failure(.wrongUser) }
+        guard let requirementText = policy.requirement else { return .failure(.appNotTeamSigned) }
         var requirement: SecRequirement?
         guard let code, SecRequirementCreateWithString(requirementText as CFString, [], &requirement) == errSecSuccess,
-              let requirement, SecCodeCheckValidity(code, [], requirement) == errSecSuccess else { return .notTeamSigned }
+              let requirement, SecCodeCheckValidity(code, [], requirement) == errSecSuccess else { return .failure(.notTeamSigned) }
         var staticCode: SecStaticCode?
         guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
-              signingInfo(of: staticCode)?.path.map({ URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }) == policy.helperPath
-        else { return .notHelper }
-        return nil
+              let info = signingInfo(of: staticCode), let path = info.path
+        else { return .failure(.notHelper) }
+        let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        if resolvedPath == policy.helperPath { return .success(.ordinary) }
+        // The helper's signed identity binds it to a launch constraint that macOS
+        // checked when the client spawned it. Process ancestry is only a label.
+        guard let trusted = policy.trustedHelpers[resolvedPath], info.identifier == trusted.identifier else {
+            return .failure(.notHelper)
+        }
+        return .success(.dedicated(trusted.client))
     }
 
     /// The connected process: its uid, pid and code, from the socket.
@@ -129,7 +173,7 @@ nonisolated enum AgentPeerCheck {
     }
 
     /// The program that started the helper, skipping macOS's own shells and
-    /// `env` in between, as the signer half of an `AgentIdentity`.
+    /// `env` in between, for the owner's display.
     static func agentSigner(helperPID: pid_t) -> (signer: String, name: String) {
         var pid = parent(of: helperPID)
         for _ in 0..<4 {
@@ -165,14 +209,14 @@ nonisolated final class AgentSocketServer: @unchecked Sendable {
     let path: String
     private let policy: AgentPeerPolicy
     private let queue = DispatchQueue(label: "Sukusho agent socket")
-    private let onConnection: @Sendable (AgentSocketConnection, pid_t) -> Void
+    private let onConnection: @Sendable (AgentSocketConnection, pid_t, AgentPrincipal?) -> Void
     private let onRefusal: @Sendable (AgentPeerCheck.Refusal) -> Void
     private var listener: Int32 = -1
     private var source: DispatchSourceRead?
 
     init(path: String, policy: AgentPeerPolicy,
          onRefusal: @escaping @Sendable (AgentPeerCheck.Refusal) -> Void = { _ in },
-         onConnection: @escaping @Sendable (AgentSocketConnection, pid_t) -> Void) {
+         onConnection: @escaping @Sendable (AgentSocketConnection, pid_t, AgentPrincipal?) -> Void) {
         self.path = path
         self.policy = policy
         self.onRefusal = onRefusal
@@ -249,14 +293,15 @@ nonisolated final class AgentSocketServer: @unchecked Sendable {
             close(fd)
             return
         }
-        if let refusal = AgentPeerCheck.check(uid: peer.uid, code: peer.code, policy: policy) {
+        switch AgentPeerCheck.checkHelper(uid: peer.uid, code: peer.code, policy: policy) {
+        case .failure(let refusal):
             let connection = AgentSocketConnection(fd: fd)
             connection.send(["refused": AgentSocketServer.message(for: refusal)])
             connection.close()
             onRefusal(refusal)
-            return
+        case .success(let helper):
+            onConnection(AgentSocketConnection(fd: fd), peer.pid, helper.principal)
         }
-        onConnection(AgentSocketConnection(fd: fd), peer.pid)
     }
 
     static func message(for refusal: AgentPeerCheck.Refusal) -> String {

@@ -21,6 +21,11 @@ struct AgentsSettingsPane: View {
                 if let error = access.errorMessage {
                     Text(error).font(.caption).foregroundStyle(.red)
                 }
+                if access.needsReapproval {
+                    Text("Turn access back on and approve each app again. Previous approvals have expired.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             } footer: {
                 Text("Apps such as Claude Code or Codex can add screenshots, share them, request files, read feedback and use your clipboard history. Sukusho asks you first, in its own window, before anything is shared, deleted or captured, and before an app reads your clipboard history. Apps never get your Cloud token or Library files.")
             }
@@ -46,7 +51,7 @@ struct AgentsSettingsPane: View {
                         .buttonStyle(.borderless)
                         .actionFeedback(commandCopied, label: "Copy Command")
                     }
-                    Text("Other apps take the helper’s path as a local (stdio) MCP server.")
+                    Text("Codex can use sukusho-mcp-codex in Contents/MacOS. Other apps can use sukusho-mcp in Contents/Helpers for access that ends when they disconnect.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -56,7 +61,8 @@ struct AgentsSettingsPane: View {
                         Text("No app is connected.").foregroundStyle(.secondary)
                     }
                     ForEach(access.server.sessions) { session in
-                        AgentRow(agent: session.agent, detail: access.grants.connectedDetail(agent: session.agent, helperGrants: session.grants))
+                        AgentRow(agent: session.agent, detail: access.grants.connectedDetail(
+                            agent: session.agent, helperGrants: access.server.toolbox.helperGrants(for: session)))
                     }
                 }
 

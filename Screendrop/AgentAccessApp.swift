@@ -14,11 +14,10 @@ import SwiftUI
 @Observable
 final class AgentAccess {
     static let shared = AgentAccess()
-    static let enabledKey = "agentAccessEnabled"
     /// Passed by the helper when it starts the app, which then stays in the menu bar.
     static let launchArgument = "--agent-launch"
 
-    let grants = AgentGrantStore()
+    let grants: AgentGrantStore
     let log = AgentActivityLog(fileURL: ScreendropStorage.applicationSupportDirectory.appendingPathComponent("Agent Activity.json"))
     @ObservationIgnored let server: AgentAccessServer
     private(set) var errorMessage: String?
@@ -26,28 +25,36 @@ final class AgentAccess {
     private(set) var lastRefusal: String?
 
     var isEnabled: Bool {
-        didSet {
-            UserDefaults.standard.set(isEnabled, forKey: Self.enabledKey)
+        get { grants.isEnabled }
+        set {
+            grants.setEnabled(newValue)
             apply()
         }
+    }
+
+    var needsReapproval: Bool {
+        !isEnabled && (UserDefaults.standard.bool(forKey: "agentAccessEnabled")
+                       || UserDefaults.standard.object(forKey: "agentAccessGrants") != nil)
     }
 
     static var socketPath: String {
         ScreendropStorage.applicationSupportDirectory.appendingPathComponent("mcp.sock").path
     }
 
-    var helperPath: String {
-        Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/" + AgentPeerPolicy.helperName).path
-    }
-
     /// What Claude Code needs to add Sukusho.
-    var addCommand: String { "claude mcp add sukusho -- '\(helperPath)'" }
+    var addCommand: String { "claude mcp add sukusho -- '\(AgentPeerPolicy.trustedHelperURL("claude").path)'" }
 
     private init() {
-        isEnabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
+        let container = AgentPeerPolicy.signingTeam.flatMap { team in
+            Bundle.main.bundleIdentifier.flatMap { id in
+                FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "\(team).\(id).agent-access")
+            }
+        }
+        grants = AgentGrantStore(storage: .protectedFile(in: container))
         let toolbox = AgentToolbox(backend: AgentLiveBackend(), asker: AgentApprovalPresenter(), grants: grants, log: log)
         server = AgentAccessServer(toolbox: toolbox)
         server.onRefusal = { [weak self] reason in self?.lastRefusal = reason }
+        grants.onStorageFailure = { [weak self] in self?.apply() }
     }
 
     func start() { apply() }
@@ -55,8 +62,7 @@ final class AgentAccess {
     private func apply() {
         guard isEnabled else {
             server.stop()
-            grants.endSessions()
-            errorMessage = nil
+            errorMessage = grants.storageFailed ? "Sukusho couldn’t access protected agent permissions. Agent access is off." : nil
             return
         }
         guard !server.isRunning else { return }
@@ -139,7 +145,7 @@ final class AgentLiveBackend: AgentBackend {
     }
 
     /// The Library's Share to Cloud path, without copying the link: the agent gets it.
-    func shareOne(_ item: AgentItem, settings: AgentShareSettings) async throws -> AgentShareResult {
+    func shareOne(_ item: AgentItem, settings: AgentShareSettings, shouldUpload: () -> Bool) async throws -> AgentShareResult {
         guard let library = CaptureLibraryModel.shared.items.first(where: { $0.id == item.id }) else {
             throw AgentToolError("The capture is gone from the Library.")
         }
@@ -149,6 +155,7 @@ final class AgentLiveBackend: AgentBackend {
         let id = library.historyIDs.first ?? ScreenshotHistoryStore.shared.items.first {
             $0.recordingSessionPath == library.session?.directoryURL.standardizedFileURL.path
         }?.id ?? UUID()
+        guard shouldUpload() else { throw AgentApprovalEnded() }
         let result = try await CloudUploader.shared.upload(
             itemID: id, fileURL: library.fileURL, title: settings.title, socialEnabled: settings.comments,
             expiresAt: settings.expiry.date(), allowAnonymousComments: settings.anonymousComments,
@@ -486,8 +493,8 @@ struct AgentApprovalView<Content: View>: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    if !ask.agent.isResolved {
-                        Text("Sukusho can’t tell which program this is, so nothing is kept after this helper ends.")
+                    if ask.agent.principal == nil {
+                        Text("Access ends when this helper disconnects.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

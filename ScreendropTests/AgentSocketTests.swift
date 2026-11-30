@@ -217,6 +217,7 @@ struct AgentSocketTests {
         #expect(replies[4]["error"] as? String == "Unknown method nope.")
         #expect(server.sessions.first?.agent.clientName == "example-agent")
         #expect(server.sessions.first?.agent.signer == "team:TEAMID1234:com.example.agent")
+        #expect(server.sessions.first?.agent.principal == nil)
     }
 
     @Test func turningAccessOffEndsOpenSessions() async throws {

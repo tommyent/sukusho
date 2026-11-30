@@ -9,6 +9,7 @@
 //
 
 import AppKit
+import CryptoKit
 
 // MARK: - What the backend works with
 
@@ -90,7 +91,7 @@ protocol AgentBackend: AnyObject {
     func text(of item: AgentItem) -> String?
     /// A capture's or a clip's image file, downscaled.
     func jpeg(of file: URL, maxPixels: Int) async -> Data?
-    func shareOne(_ item: AgentItem, settings: AgentShareSettings) async throws -> AgentShareResult
+    func shareOne(_ item: AgentItem, settings: AgentShareSettings, shouldUpload: () -> Bool) async throws -> AgentShareResult
     func shareGallery(_ items: [AgentItem], settings: AgentShareSettings) async throws -> AgentShareResult
     func createFileRequest(_ draft: CloudFileRequestDraft) async throws -> CloudFileRequest
     /// After links changed or went (`deleted`: upload and gallery IDs): the Library's cards and Cloud pages catch up.
@@ -149,6 +150,8 @@ final class AgentSession: Identifiable {
     let agent: AgentIdentity
     let started = Date()
     var grants: Set<AgentGroup> = []
+    var grantRevisions: [AgentGroup: Int] = [:]
+    var authorizationKey: String { agent.principal?.key ?? id.uuidString }
     /// Its helper went away, or agent access was turned off (`AgentToolbox.end`).
     var isClosed = false
     init(agent: AgentIdentity) { self.agent = agent }
@@ -161,6 +164,8 @@ nonisolated struct AgentToolError: LocalizedError {
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
 }
+
+nonisolated struct AgentApprovalEnded: Error {}
 
 /// A tool's arguments, checked. Unknown names are refused, so a misspelled
 /// `password` can't quietly share without one.
@@ -254,10 +259,14 @@ final class AgentToolbox {
         self.asker = asker
         self.grants = grants
         self.log = log
+        grants.onRevocation = { [weak self] key, group in self?.cancelApprovals(key: key, group: group) }
     }
 
     /// One request from the helper: the MCP result object, or an error message.
     func handle(method: String, params: [String: Any], session: AgentSession) async -> Result<[String: Any], AgentToolError> {
+        guard !session.isClosed, method == "tools/call" || grants.checkAccess() else {
+            return .failure(AgentToolError("Agent access has ended."))
+        }
         switch method {
         case "tools/list": return .success(["tools": AgentToolCatalog.tools])
         case "resources/list": return .success(["resources": AgentToolCatalog.resources])
@@ -304,6 +313,7 @@ final class AgentToolbox {
     }
 
     func call(_ name: String, _ raw: [String: Any], session: AgentSession) async -> ToolResult {
+        guard !session.isClosed, grants.checkAccess() else { return .denied }
         do {
             switch name {
             case "library_add": return try await libraryAdd(raw, session)
@@ -328,6 +338,8 @@ final class AgentToolbox {
             case "clipboard_restore": return try await clipboardRestore(raw, session)
             default: return .error("Unknown tool \(name).")
             }
+        } catch is AgentApprovalEnded {
+            return .denied
         } catch let error as AgentToolError {
             return .error(error.message)
         } catch {
@@ -340,57 +352,102 @@ final class AgentToolbox {
     /// Nil when the owner said no or didn't answer in time, or the helper went away first. One ask per agent and
     /// group at a time: a second call waits for the first, whose answer may cover it. Each call has 60 seconds from
     /// when it came in, waiting included, and a no to the ask it waited on, or no answer, is its no too (Astra, round 2).
-    private func approve(_ group: AgentGroup, items: [String], session: AgentSession, ask: AgentAsk) async -> AgentDecision? {
-        // A helper that went away asks nothing, and no grant carries it (Astra, round 3).
-        guard !session.isClosed else { return nil }
+    private func approve(_ group: AgentGroup, items: [AgentOwnedItem], session: AgentSession, ask: AgentAsk) async -> AgentDecision? {
+        let approval = authorization(for: group, session: session)
+        guard isCurrent(approval), grants.checkAccess() else { return nil }
         if isAllowed(group, items: items, session: session) { return .once }
         let deadline = now().addingTimeInterval(Double(askTimeout.components.seconds))
-        // A program Sukusho can't name shares its signer with every other such one: its helper waits only on its own asks.
-        let key = (session.agent.isResolved ? session.agent.key : session.id.uuidString) + "|" + group.rawValue
+        let key = session.authorizationKey + "|" + group.rawValue
         while let turn = asking[key] {
-            while asking[key] === turn, !session.isClosed, now() <= deadline { await sleep(poll) }
-            guard asking[key] !== turn, !session.isClosed, !turn.denied else { return nil }
+            while asking[key] === turn, isCurrent(approval), now() <= deadline { await sleep(poll) }
+            guard asking[key] !== turn, isCurrent(approval), !turn.denied else { return nil }
         }
-        guard !session.isClosed else { return nil }
+        guard isCurrent(approval), grants.checkAccess() else { return nil }
         if isAllowed(group, items: items, session: session) { return .once }
-        let left = deadline.timeIntervalSince(now())
-        guard left > 0 else { return nil }
         let turn = AskTurn()
         asking[key] = turn
         defer { asking[key] = nil }
-        var ask = ask
-        ask.deadline = deadline
-        let pending = AgentPendingAnswer<AgentDecision>(sleep: sleep)
-        var answeredAt: Date?
-        var revocationsAtAnswer = 0
-        let id = UUID()
-        openAsks[id] = (session, { pending.give(nil) })
-        let close = asker.ask(ask) { [self] decision in
-            if pending.answer == nil {
-                answeredAt = now()
-                revocationsAtAnswer = grants.revocations
-                // Recorded here, so it holds for the waiting calls even if this helper goes before it's read.
-                if decision == nil { turn.denied = true }
-            }
-            pending.give(decision)
-        }
-        let answer = await pending.wait(upTo: .seconds(left), poll: poll)
-        openAsks[id] = nil
-        close()
-        guard !session.isClosed else { return nil }
-        // When the owner answered, not when this wait noticed: a click inside the window counts, one past it doesn't.
-        // A Revoke in Settings after the click wins over it, so nothing is kept (Astra, round 4).
-        guard let decision = answer ?? nil, let answeredAt, answeredAt <= deadline,
-              grants.revocations == revocationsAtAnswer else {
+        guard let decision = await waitForApproval(ask, approval: approval, deadline: deadline,
+                                                   present: asker.ask, onDeny: { turn.denied = true }) else {
             turn.denied = true
             return nil
         }
         remember(decision, group, session)
-        return decision
+        return isCurrent(approval) ? decision : nil
     }
 
-    /// Plain asks open now, so `end` can deny them.
-    private var openAsks: [UUID: (session: AgentSession, cancel: () -> Void)] = [:]
+    private struct Approval {
+        let session: AgentSession
+        let group: AgentGroup
+        let revision: Int
+    }
+
+    private func authorization(for group: AgentGroup, session: AgentSession) -> Approval {
+        Approval(session: session, group: group, revision: grants.revision(for: session.authorizationKey, group: group))
+    }
+
+    private func isCurrent(_ approval: Approval) -> Bool {
+        grants.isEnabled && !approval.session.isClosed
+            && grants.revision(for: approval.session.authorizationKey, group: approval.group) == approval.revision
+    }
+
+    private func waitForApproval<Value>(_ ask: AgentAsk, approval: Approval, deadline: Date,
+                                        present: (AgentAsk, @escaping (Value?) -> Void) -> () -> Void,
+                                        onDeny: @escaping () -> Void = {}) async -> Value? {
+        let left = deadline.timeIntervalSince(now())
+        guard left > 0 else { return nil }
+        var ask = ask
+        ask.deadline = deadline
+        let pending = AgentPendingAnswer<Value>(sleep: sleep)
+        let cancel = presentApproval(ask, approval: approval, present: present) { answer in
+            if answer == nil { onDeny() }
+            pending.give(answer)
+        }
+        defer { cancel() }
+        let answer = await pending.wait(upTo: .seconds(left), poll: poll)
+        guard let answer = answer ?? nil, isCurrent(approval), grants.checkAccess() else { return nil }
+        return answer
+    }
+
+    private struct OpenAsk {
+        let approval: Approval
+        let cancel: () -> Void
+        var close: (() -> Void)?
+    }
+
+    /// Registers before opening a panel so synchronous answers and later
+    /// cancellations go through the same one-answer check.
+    @discardableResult
+    private func presentApproval<Value>(_ ask: AgentAsk, approval: Approval,
+                                         present: (AgentAsk, @escaping (Value?) -> Void) -> () -> Void,
+                                         receive: @escaping (Value?) -> Void) -> () -> Void {
+        guard isCurrent(approval), grants.checkAccess() else { receive(nil); return {} }
+        let id = UUID()
+        let finish: (Value?) -> Void = { [weak self] value in
+            guard let self, let open = openAsks.removeValue(forKey: id) else { return }
+            let timely = ask.deadline.map { self.now() <= $0 } ?? true
+            receive(isCurrent(approval) && timely ? value : nil)
+            open.close?()
+        }
+        let cancel = { finish(nil) }
+        openAsks[id] = OpenAsk(approval: approval, cancel: cancel)
+        let close = present(ask, finish)
+        if openAsks[id] != nil {
+            openAsks[id]?.close = close
+        } else {
+            close()
+        }
+        return cancel
+    }
+
+    private var openAsks: [UUID: OpenAsk] = [:]
+
+    private func cancelApprovals(key: String?, group: AgentGroup?) {
+        for open in Array(openAsks.values)
+        where (key == nil || key == open.approval.session.authorizationKey) && (group == nil || group == open.approval.group) {
+            open.cancel()
+        }
+    }
     /// The ask on screen for each agent and group key, which other calls with that key wait on.
     private var asking: [String: AskTurn] = [:]
     private final class AskTurn {
@@ -402,29 +459,31 @@ final class AgentToolbox {
     /// no answer after this counts or keeps a grant.
     func end(_ session: AgentSession) {
         session.isClosed = true
-        for (id, open) in openAsks where open.session === session {
-            openAsks[id] = nil
+        for open in Array(openAsks.values) where open.approval.session === session {
             open.cancel()
         }
     }
 
-    private func isAllowed(_ group: AgentGroup, items: [String], session: AgentSession) -> Bool {
-        let kept = session.agent.isResolved
-        let sessionGrants = kept && grants.hasSession(group, for: session.agent) ? session.grants.union([group]) : session.grants
-        return AgentPolicy.allowed(group, session: sessionGrants, always: kept && grants.hasAlways(group, for: session.agent),
+    func helperGrants(for session: AgentSession) -> Set<AgentGroup> {
+        session.grants.filter { (session.grantRevisions[$0] ?? 0) == grants.revision(for: session.authorizationKey, group: $0) }
+    }
+
+    private func isAllowed(_ group: AgentGroup, items: [AgentOwnedItem], session: AgentSession) -> Bool {
+        guard grants.isEnabled, !session.isClosed else { return false }
+        let helper = helperGrants(for: session)
+        let sessionGrants = grants.hasSession(group, for: session.agent) ? helper.union([group]) : helper
+        return AgentPolicy.allowed(group, session: sessionGrants, always: grants.hasAlways(group, for: session.agent),
                                    items: items, owned: grants.owned(by: session.agent))
     }
 
     private func remember(_ decision: AgentDecision, _ group: AgentGroup, _ session: AgentSession) {
         switch decision {
         case .once: break
-        // A program Sukusho couldn't name shares its signer with every other such program: its grant stays with this
-        // helper, and Always, which it isn't offered, is this once. A helper grant would skip Always's rule that what
-        // the agent didn't add still asks (Astra, round 2).
-        case .always where !session.agent.isResolved: break
-        case .session where !session.agent.isResolved: session.grants.insert(group)
-        case .session where group.sessionOutlivesHelper: grants.grantSession(group, to: session.agent, now: now())
-        case .session: session.grants.insert(group)
+        case .session where session.agent.principal != nil && group.sessionOutlivesHelper:
+            grants.grantSession(group, to: session.agent, now: now())
+        case .session:
+            session.grants.insert(group)
+            session.grantRevisions[group] = grants.revision(for: session.authorizationKey, group: group)
         case .always: grants.grantAlways(group, to: session.agent, now: now())
         }
     }
@@ -444,7 +503,7 @@ final class AgentToolbox {
         let files = try paths.map(Self.checkedImage)
         let added = await backend.addImages(files, title: title?.isEmpty == true ? nil : title, tags: tags)
         guard added.count == files.count else { throw AgentToolError("Sukusho couldn’t add every image; \(added.count) of \(files.count) went in.") }
-        grants.recordOwned(added.map(\.id), by: session.agent)
+        grants.recordOwned(added.map { .library($0.id) }, by: session.agent)
         return ToolResult(object: ["status": "added", "items": added.map(Self.summary)], summary: "added \(added.count)")
     }
 
@@ -552,33 +611,40 @@ final class AgentToolbox {
         ask.encryptionUnavailable = items.count > 1 ? "Galleries can’t be end-to-end encrypted yet."
             : CloudShareSeal.unavailableReason(fileURLs: [items[0].fileURL], isRecording: !items[0].isImage)
         if items.count == 1 { ask.messageSource = backend.messageSource(of: items[0]) }
+        let approval = authorization(for: .publish, session: session)
+        let proposed = settings
+        let present = { (ask: AgentAsk, answer: @escaping ((decision: AgentDecision, settings: AgentShareSettings)?) -> Void) in
+            self.asker.askShare(ask, settings: proposed, answer: answer)
+        }
         if wantsPassword {
             ask.grantable = false
-            return try await handOff(ask: ask, settings: settings, items: items, session: session)
+            return await handOff(ask: ask, approval: approval, present: present) { answer in
+                try await self.performShare(items, answer.settings, approval: approval, cloud: cloud).object
+            }
         }
-        if !isAllowed(.publish, items: ids, session: session) {
-            ask.deadline = now().addingTimeInterval(Double(askTimeout.components.seconds))
-            let pending = AgentPendingAnswer<(decision: AgentDecision, settings: AgentShareSettings)>(sleep: sleep)
-            let close = asker.askShare(ask, settings: settings) { pending.give($0) }
-            let answer = await pending.wait(upTo: askTimeout, poll: poll)
-            close()
-            guard let answered = answer ?? nil else { return .denied }
+        if !isAllowed(.publish, items: ids.map(AgentOwnedItem.library), session: session) {
+            let deadline = now().addingTimeInterval(Double(askTimeout.components.seconds))
+            guard let answered = await waitForApproval(ask, approval: approval, deadline: deadline, present: present),
+                  isCurrent(approval) else { return .denied }
+            guard backend.cloud?.ownershipScope == cloud.ownershipScope else { throw Self.cloudChanged }
             remember(answered.decision, .publish, session)
             settings = answered.settings
         }
-        return try await performShare(items, settings, session)
+        guard isCurrent(approval), grants.checkAccess() else { return .denied }
+        return try await performShare(items, settings, approval: approval, cloud: cloud)
     }
 
     /// The owner types the password in Share Options and clicks Upload. The link
     /// comes back when that's done; after 10 minutes, `pending` and an id for share_status.
-    private func handOff(ask: AgentAsk, settings: AgentShareSettings, items: [AgentItem], session: AgentSession) async throws -> ToolResult {
+    private func handOff<Value>(ask: AgentAsk, approval: Approval,
+                                present: (AgentAsk, @escaping (Value?) -> Void) -> () -> Void,
+                                work: @escaping (Value) async throws -> [String: Any]) async -> ToolResult {
         let handoff = AgentHandoff()
         let id = UUID().uuidString.lowercased()
         handoffs[id] = handoff
-        // The sheet stays open past the wait; it closes itself when the owner finishes.
-        _ = asker.askShare(ask, settings: settings) { [weak self] answer in
+        presentApproval(ask, approval: approval, present: present) { [weak self] answer in
             guard let self, let answer else { return handoff.cancel() }
-            handoff.start { try await self.performShare(items, answer.settings, session).object }
+            handoff.start(allowed: { self.isCurrent(approval) && self.grants.checkAccess() }) { try await work(answer) }
         }
         return await result(of: handoff, id: id)
     }
@@ -595,10 +661,18 @@ final class AgentToolbox {
         }
     }
 
-    private func performShare(_ items: [AgentItem], _ settings: AgentShareSettings, _ session: AgentSession) async throws -> ToolResult {
-        let shared = items.count == 1 ? try await backend.shareOne(items[0], settings: settings)
+    private func performShare(_ items: [AgentItem], _ settings: AgentShareSettings, approval: Approval,
+                              cloud: AgentCloud) async throws -> ToolResult {
+        guard backend.cloud?.ownershipScope == cloud.ownershipScope else { throw Self.cloudChanged }
+        let shared = items.count == 1 ? try await backend.shareOne(items[0], settings: settings, shouldUpload: {
+            self.isCurrent(approval) && self.grants.checkAccess() && self.backend.cloud?.ownershipScope == cloud.ownershipScope
+        })
             : try await backend.shareGallery(items, settings: settings)
-        grants.recordOwned([shared.id] + shared.uploadIDs, by: session.agent)
+        if backend.cloud?.ownershipScope == cloud.ownershipScope {
+            let worker = cloud.ownershipScope
+            let primary: AgentOwnedItem = shared.isGallery ? .gallery(worker: worker, id: shared.id) : .upload(worker: worker, id: shared.id)
+            grants.recordOwned([primary] + shared.uploadIDs.map { .upload(worker: worker, id: $0) }, by: approval.session.agent)
+        }
         backend.cloudDidChange(deleted: [])
         var email: [String: Any] = AgentEmail.share(title: shared.title, url: shared.url, expiresAt: shared.expiresAt,
                                                     hasPassword: shared.hasPassword, thumbnailURL: shared.thumbnailURL, count: items.count)
@@ -696,7 +770,7 @@ final class AgentToolbox {
         if let expiry { details.append(expiry == .never ? "The link won’t expire." : "The link expires in \(expiry.title).") }
         if let anonymous { details.append(anonymous ? "Anyone can comment without signing in." : "Commenters must sign in.") }
         let ask = AgentAsk(agent: session.agent, group: .publish, action: "change “\(upload.title ?? upload.filename)”", details: details)
-        guard await approve(.publish, items: [id], session: session, ask: ask) != nil else { return .denied }
+        guard await approve(.publish, items: [.upload(worker: cloud.ownershipScope, id: id)], session: session, ask: ask) != nil else { return .denied }
         let updated = try await cloud.update(id: id, expiresAt: expiry.map { $0.date(from: now()) }, anonymousComments: anonymous)
         backend.cloudDidChange(deleted: [])
         return ToolResult(object: ["status": "updated", "link": Self.link(updated ?? upload)], summary: "updated")
@@ -715,7 +789,9 @@ final class AgentToolbox {
                            action: gallery != nil ? "delete the gallery “\(name)” and its \(gallery!.uploadIds.count) images from Cloud"
                                : target.isReceived ? "delete a received file from Cloud" : "delete “\(name)” from Cloud",
                            details: ["The link stops working at once. This can’t be undone."])
-        guard await approve(.publish, items: [id], session: session, ask: ask) != nil else { return .denied }
+        let worker = cloud.ownershipScope
+        let targetItem: AgentOwnedItem = gallery == nil ? .upload(worker: worker, id: id) : .gallery(worker: worker, id: id)
+        guard await approve(.publish, items: [targetItem], session: session, ask: ask) != nil else { return .denied }
         if let gallery {
             try await cloud.deleteGallery(gallery.id)
         } else {
@@ -723,7 +799,7 @@ final class AgentToolbox {
         }
         // A gallery goes with its images, as the Library's own delete takes them.
         let removed = Set([id] + (gallery?.uploadIds ?? []))
-        grants.forget(removed)
+        grants.forget(Set([targetItem] + (gallery?.uploadIds ?? []).map { .upload(worker: worker, id: $0) }))
         backend.cloudDidChange(deleted: removed)
         return ToolResult(object: ["status": "deleted", "id": id], summary: "deleted")
     }
@@ -739,38 +815,42 @@ final class AgentToolbox {
         if let megabytes = try args.int("max_file_mb", in: 1...2048) { draft.maxFileBytes = Int64(megabytes) * 1024 * 1024 }
         if let gigabytes = try args.int("max_total_gb", in: 1...50) { draft.maxTotalBytes = Int64(gigabytes) * CloudFileRequestAPI.gibibyte }
         guard draft.isValid else { throw AgentToolError("Those limits don’t make a valid request.") }
-        _ = try cloud()
+        let cloud = try cloud()
         let wantsPassword = try args.bool("password") ?? false
         var ask = AgentAsk(agent: session.agent, group: .publish, action: "make a file request link",
                            details: [draft.message.isEmpty ? "No message" : "“\(draft.message)”",
                                      "Up to \(draft.maxFiles) files, expires in \(draft.expiry.title)"])
+        let approval = authorization(for: .publish, session: session)
+        let proposed = draft
+        let present = { (ask: AgentAsk, answer: @escaping ((decision: AgentDecision, draft: CloudFileRequestDraft)?) -> Void) in
+            self.asker.askFileRequest(ask, draft: proposed, answer: answer)
+        }
         if wantsPassword {
             ask.grantable = false
-            let handoff = AgentHandoff()
-            let id = UUID().uuidString.lowercased()
-            handoffs[id] = handoff
-            _ = asker.askFileRequest(ask, draft: draft) { [weak self] answer in
-                guard let self, let answer else { return handoff.cancel() }
-                handoff.start { try await self.createRequest(answer.draft, session).object }
+            return await handOff(ask: ask, approval: approval, present: present) { answer in
+                try await self.createRequest(answer.draft, session, cloud: cloud).object
             }
-            return await result(of: handoff, id: id)
         }
         if !isAllowed(.publish, items: [], session: session) {
-            ask.deadline = now().addingTimeInterval(Double(askTimeout.components.seconds))
-            let pending = AgentPendingAnswer<(decision: AgentDecision, draft: CloudFileRequestDraft)>(sleep: sleep)
-            let close = asker.askFileRequest(ask, draft: draft) { pending.give($0) }
-            let answer = await pending.wait(upTo: askTimeout, poll: poll)
-            close()
-            guard let answered = answer ?? nil else { return .denied }
+            let deadline = now().addingTimeInterval(Double(askTimeout.components.seconds))
+            guard let answered = await waitForApproval(ask, approval: approval, deadline: deadline, present: present),
+                  isCurrent(approval) else { return .denied }
+            guard backend.cloud?.ownershipScope == cloud.ownershipScope else { throw Self.cloudChanged }
             remember(answered.decision, .publish, session)
             draft = answered.draft
         }
-        return try await createRequest(draft, session)
+        guard isCurrent(approval), grants.checkAccess() else { return .denied }
+        return try await createRequest(draft, session, cloud: cloud)
     }
 
-    private func createRequest(_ draft: CloudFileRequestDraft, _ session: AgentSession) async throws -> ToolResult {
+    private static let cloudChanged = AgentToolError("Sukusho’s Cloud account changed. Try again.")
+
+    private func createRequest(_ draft: CloudFileRequestDraft, _ session: AgentSession, cloud: AgentCloud) async throws -> ToolResult {
+        guard backend.cloud?.ownershipScope == cloud.ownershipScope else { throw Self.cloudChanged }
         let created = try await backend.createFileRequest(draft)
-        grants.recordOwned([created.id], by: session.agent)
+        if backend.cloud?.ownershipScope == cloud.ownershipScope {
+            grants.recordOwned([.request(worker: cloud.ownershipScope, id: created.id)], by: session.agent)
+        }
         guard let url = created.url else { throw AgentToolError("The Worker made the request but sent no link.") }
         return ToolResult(object: [
             "status": "created", "id": created.id, "url": url, "message": created.message, "expires_at": Self.iso(created.expiresAt),
@@ -800,7 +880,7 @@ final class AgentToolbox {
         let ask = AgentAsk(agent: session.agent, group: .publish, action: "close a file request",
                            details: [request.message.isEmpty ? "No message" : "“\(request.message)”",
                                      "\(request.filesReceived) files received stay."])
-        guard await approve(.publish, items: [id], session: session, ask: ask) != nil else { return .denied }
+        guard await approve(.publish, items: [.request(worker: cloud.ownershipScope, id: id)], session: session, ask: ask) != nil else { return .denied }
         try await cloud.closeFileRequest(id)
         backend.cloudDidChange(deleted: [])
         return ToolResult(object: ["status": "closed", "id": id], summary: "closed")
@@ -899,7 +979,7 @@ final class AgentToolbox {
         guard await approve(.capture, items: [], session: session, ask: ask) != nil else { return .denied }
         switch await backend.capture(mode) {
         case .captured(let item):
-            grants.recordOwned([item.id], by: session.agent)
+            grants.recordOwned([.library(item.id)], by: session.agent)
             return ToolResult(object: ["status": "captured", "item": Self.summary(item)], summary: "captured")
         case .text(let text):
             return ToolResult(object: ["status": "read", "untrusted": AgentUntrusted.wrap(["text": text])], summary: "text read")
@@ -967,7 +1047,7 @@ final class AgentToolbox {
     /// answer, so what was deleted, or history turned off, while the ask was open stays out. `stillAllowed`, asked
     /// after each later wait, throws once history is off, or was turned off and on again (a new store), and is false
     /// once the helper went away or a Revoke came after the approval, whether the call rode on a grant or on Just this
-    /// once. The count is Sukusho-wide, so another agent's Revoke stops it too; that fails closed.
+    /// once.
     private func clipboardHistory(_ session: AgentSession) async throws
         -> (entries: [ClipboardEntry], stillAllowed: () throws -> Bool)? {
         guard backend.clipboardStore != nil else { throw Self.historyOff }
@@ -975,12 +1055,11 @@ final class AgentToolbox {
                            details: ["It sees what you copied and can put a clip back on the clipboard.",
                                      "Concealed copies, such as passwords, are never kept."])
         guard await approve(.clipboard, items: [], session: session, ask: ask) != nil else { return nil }
-        // Taken as approve returns, with nothing awaited between: any later Revoke shows as a change.
         let store = backend.clipboardStore
-        let revocations = grants.revocations
+        let approval = authorization(for: .clipboard, session: session)
         let stillAllowed = { [self] () throws -> Bool in
             guard let store, backend.clipboardStore === store else { throw Self.historyOff }
-            return !session.isClosed && grants.revocations == revocations
+            return isCurrent(approval) && grants.checkAccess()
         }
         guard let entries = try await backend.clipboardEntries() else { throw Self.historyOff }
         return try stillAllowed() ? (entries, stillAllowed) : nil
@@ -1164,11 +1243,18 @@ final class AgentHandoff {
 
     private(set) var state = State.waiting
 
-    func start(_ work: @escaping () async throws -> [String: Any]) {
+    func start(allowed: @escaping () -> Bool, _ work: @escaping () async throws -> [String: Any]) {
         guard case .waiting = state else { return }
         state = .working
         Task {
-            do { state = .done(try await work()) } catch { state = .failed(error.localizedDescription) }
+            guard allowed() else { state = .cancelled; return }
+            do {
+                state = .done(try await work())
+            } catch is AgentApprovalEnded {
+                state = .cancelled
+            } catch {
+                state = .failed(error.localizedDescription)
+            }
         }
     }
 
@@ -1198,6 +1284,10 @@ nonisolated struct AgentCloud: Sendable {
     let workerBase: String
     let token: String
     var session: URLSession = .shared
+
+    var ownershipScope: String {
+        workerBase + "#" + SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
 
     func version() async -> String? { await CloudGalleryAPI.workerVersion(workerBase: workerBase, session: session) }
 
