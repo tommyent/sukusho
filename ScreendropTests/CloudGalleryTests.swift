@@ -308,22 +308,81 @@ struct CloudGalleryTests {
                 == ["DELETE /api/galleries/\(Self.galleryID)"] + Self.ids.map { "DELETE /api/upload/\($0)" })
     }
 
+    @Test func unconfirmedGalleryCleanupNamesTheAffectedGallery() async throws {
+        worker(fail: { call, _ in
+            call.line == "DELETE /api/galleries/\(Self.galleryID)" ? (503, "") : nil
+        }, hasPassword: false)
+        let error = try #require(await failure(try images(), settings))
+        #expect(error.localizedDescription.contains(Self.galleryID))
+        #expect(error.localizedDescription.contains("may still be open"))
+    }
+
+    @Test func aGalleryThatOmitsPasswordConfirmationIsTakenDown() async throws {
+        worker(fail: { call, _ in
+            call.line == "POST /api/galleries" ? (201, Self.galleryJSON().replacingOccurrences(of: #""hasPassword":true,"#, with: "")) : nil
+        })
+        let error = await failure(try images(), settings)
+        guard case CloudUploadError.passwordUnsupported? = error else {
+            Issue.record("Expected confirmed removal, got \(String(describing: error))")
+            return
+        }
+        #expect(GalleryURLProtocol.calls.contains { $0.line == "DELETE /api/galleries/\(Self.galleryID)" })
+    }
+
+    @Test func passwordCleanupRequiresTheUploadDeletionResponse() async {
+        let id = Self.ids[0]
+        for (status, body, confirmed) in [(200, #"{"deleted":true}"#, true), (200, #"{"deleted":false}"#, false),
+                                           (200, "{}", false), (404, #"{"error":"Upload not found"}"#, true),
+                                           (404, "{}", false), (503, "", false)] {
+            GalleryURLProtocol.configure { _, _ in (status, body) }
+            let error = await CloudGalleryAPI.unprotectedShareError(
+                .upload, id: id, workerBase: base, token: "secret", session: GalleryURLProtocol.session
+            )
+            #expect(GalleryURLProtocol.calls.map(\.line) == ["DELETE /api/upload/\(id)"])
+            if confirmed {
+                guard case .passwordUnsupported = error else {
+                    Issue.record("Expected confirmed removal for \(status), \(body)")
+                    continue
+                }
+            } else {
+                guard case .passwordCleanupUnconfirmed(let share, let reportedID, _) = error else {
+                    Issue.record("Expected uncertain removal for \(status), \(body)")
+                    continue
+                }
+                #expect(share == "upload" && reportedID == id)
+            }
+        }
+    }
+
+    @Test func cleanupWithoutAnUploadIDDoesNotSendADelete() async {
+        GalleryURLProtocol.configure { _, _ in (200, #"{"deleted":true}"#) }
+        let error = await CloudGalleryAPI.unprotectedShareError(
+            .upload, id: nil, workerBase: base, token: "secret", name: "capture.png", session: GalleryURLProtocol.session
+        )
+        guard case .passwordCleanupUnconfirmed("upload", nil, _) = error else {
+            Issue.record("Expected uncertain removal")
+            return
+        }
+        #expect(error.localizedDescription.contains("capture.png"))
+        #expect(GalleryURLProtocol.calls.isEmpty)
+    }
+
     @Test func cleanupThatFailsSaysWhatIsLeft() async throws {
         worker(fail: { call, _ in
             switch call.line {
             case "POST /api/galleries": (500, #"{"error":"D1 is down"}"#)
             case "DELETE /api/upload/\(Self.ids[1])": (500, "")
-            case "DELETE /api/upload/\(Self.ids[2])": (404, "")
+            case "DELETE /api/upload/\(Self.ids[2])": (404, #"{"error":"Upload not found"}"#)
             default: nil
             }
         })
         let error = await failure(try images(), settings)
-        guard case CloudGalleryError.notRemoved(let reason, let count)? = error else {
+        guard case CloudGalleryError.notRemoved(let reason, let ids)? = error else {
             Issue.record("Expected notRemoved, got \(String(describing: error))")
             return
         }
         #expect(reason.contains("D1 is down"))
-        #expect(count == 1)
+        #expect(ids == [Self.ids[1]])
     }
 
     @Test func aBadPasswordStopsBeforeAnythingGoesUp() async throws {

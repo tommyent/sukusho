@@ -38,13 +38,12 @@ nonisolated struct CloudGallery: Decodable, Hashable, Sendable {
 
 nonisolated enum CloudGalleryError: LocalizedError {
     /// The share failed, and some images it had sent are still on the Worker.
-    case notRemoved(String, count: Int)
+    case notRemoved(String, uploadIDs: [String])
 
     var errorDescription: String? {
         switch self {
-        case .notRemoved(let reason, let count):
-            reason + "\n\n" + (count == 1 ? "One image that went up couldn’t be removed. Delete it on the Uploads page."
-                : "\(count) images that went up couldn’t be removed. Delete them on the Uploads page.")
+        case .notRemoved(let reason, let ids):
+            reason + "\n\nImage uploads \(ids.joined(separator: ", ")) may still be open. Find them on the Library’s Uploads page."
         }
     }
 }
@@ -158,6 +157,39 @@ nonisolated enum CloudGalleryAPI {
         guard CloudPreviewCache.isSafeID(uploadID), let url = URL(string: workerBase + "/api/upload/" + uploadID),
               url.host != nil else { return nil }
         return authorized(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30), "DELETE", token)
+    }
+
+    enum ShareKind: String {
+        case upload, gallery
+    }
+
+    /// A generic HTTP success or a missing route does not confirm removal.
+    static func verifiedDeletion(_ request: URLRequest?, kind: ShareKind, session: URLSession) async -> Bool {
+        struct Reply: Decodable {
+            let deleted: Bool?
+            let error: String?
+        }
+        guard let request, let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse, http.url == request.url,
+              let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return false }
+        let notFound = kind == .upload ? "Upload not found" : "Gallery not found"
+        return (http.statusCode == 200 && reply.deleted == true)
+            || (http.statusCode == 404 && reply.error == notFound)
+    }
+
+    static func unprotectedShareError(_ kind: ShareKind, id: String?, workerBase: String, token: String,
+                                      canDelete: Bool = true, name: String? = nil, session: URLSession = .shared) async -> CloudUploadError {
+        let safeID = id.flatMap { CloudPreviewCache.isSafeID($0) ? $0 : nil }
+        if canDelete, let safeID {
+            let request = switch kind {
+            case .upload: deleteUploadRequest(workerBase: workerBase, token: token, uploadID: safeID)
+            case .gallery: deleteRequest(workerBase: workerBase, token: token, galleryID: safeID)
+            }
+            // A cancellation of the share must not cancel its cleanup.
+            let removed = await Task.detached { await verifiedDeletion(request, kind: kind, session: session) }.value
+            if removed { return .passwordUnsupported }
+        }
+        return .passwordCleanupUnconfirmed(share: kind.rawValue, id: safeID, name: name)
     }
 
     /// POST /api/assets/<id> with one `poster` part, as recordings send theirs.
@@ -299,7 +331,7 @@ nonisolated struct CloudGalleryShare: Sendable {
             let ids = items.map(\.id)
             // Detached, so a cancelled share still takes down what went up.
             let left = await Task.detached { await self.remove(ids) }.value
-            if left > 0 { throw CloudGalleryError.notRemoved(error.localizedDescription, count: left) }
+            if !left.isEmpty { throw CloudGalleryError.notRemoved(error.localizedDescription, uploadIDs: left) }
             throw error
         }
     }
@@ -341,26 +373,29 @@ nonisolated struct CloudGalleryShare: Sendable {
         }
         let (data, response) = try await session.data(for: request)
         try CloudGalleryAPI.expect(201, data, response)
-        let gallery = try CloudUploadList.decoder.decode(CloudGallery.self, from: data)
-        guard CloudPreviewCache.isSafeID(gallery.id) else { throw CloudUploadError.invalidResponse }
-        // A gallery that ignored its password is open to anyone: take it down instead.
-        if settings.password != nil, !gallery.hasPassword {
-            try? await CloudGalleryAPI.delete(galleryID: gallery.id, workerBase: workerBase, token: token, session: session)
-            throw CloudUploadError.passwordUnsupported
+        let gallery = try? CloudUploadList.decoder.decode(CloudGallery.self, from: data)
+        if settings.password != nil {
+            guard response.url == request.url else {
+                throw CloudUploadError.passwordCleanupUnconfirmed(share: "gallery", id: nil, name: settings.title)
+            }
+            if gallery?.hasPassword != true || gallery?.uploadIds != ids {
+                let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                // A reply that names other images may refer to a different gallery.
+                let matches = (json?["uploadIds"] as? [String]).map { $0 == ids } ?? true
+                throw await CloudGalleryAPI.unprotectedShareError(.gallery, id: json?["id"] as? String,
+                    workerBase: workerBase, token: token, canDelete: matches, name: settings.title, session: session)
+            }
         }
+        guard let gallery, CloudPreviewCache.isSafeID(gallery.id) else { throw CloudUploadError.invalidResponse }
         return gallery
     }
 
-    /// Deletes these uploads; how many couldn't be. One already gone counts as removed.
-    func remove(_ ids: [String]) async -> Int {
-        var left = 0
+    /// The image uploads whose removal the Worker couldn't confirm.
+    private func remove(_ ids: [String]) async -> [String] {
+        var left: [String] = []
         for id in ids {
-            var status: Int?
-            if let request = CloudGalleryAPI.deleteUploadRequest(workerBase: workerBase, token: token, uploadID: id),
-               let (_, response) = try? await session.data(for: request) {
-                status = (response as? HTTPURLResponse)?.statusCode
-            }
-            if status != 200, status != 404 { left += 1 }
+            let request = CloudGalleryAPI.deleteUploadRequest(workerBase: workerBase, token: token, uploadID: id)
+            if !(await CloudGalleryAPI.verifiedDeletion(request, kind: .upload, session: session)) { left.append(id) }
         }
         return left
     }

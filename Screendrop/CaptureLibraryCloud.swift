@@ -542,13 +542,16 @@ final class CloudLibraryModel {
     func updateSettings(_ upload: CloudUpload, expiry: CloudExpiry? = nil, allowAnonymousComments: Bool? = nil,
                         password: String?? = nil) {
         guard savingIDs.insert(upload.id).inserted else { return }
+        let worker = CloudUploader.shared.workerBase
         Task {
             defer { savingIDs.remove(upload.id) }
+            guard worker == CloudUploader.shared.workerBase else { return }
             do {
                 let updated = try await CloudUploader.shared.updateUpload(
                     id: upload.id, expiresAt: expiry.map { $0.date() }, allowAnonymousComments: allowAnonymousComments,
                     password: password
                 )
+                guard worker == CloudUploader.shared.workerBase else { return }
                 if var updated, let index = uploads.firstIndex(where: { $0.id == upload.id }) {
                     // Only the list counts comments and likes; keep the counts PATCH leaves out.
                     updated.commentCount = updated.commentCount ?? uploads[index].commentCount

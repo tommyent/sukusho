@@ -248,6 +248,7 @@ final class CloudUploader: NSObject {
             else { CloudLibraryModel.shared.refreshUsage() }
             return result
         } catch {
+            if case .passwordCleanupUnconfirmed? = error as? CloudUploadError { throw error }
             if uploadTask.isCancelled || Task.isCancelled || error is CancellationError
                 || (error as? URLError)?.code == .cancelled {
                 throw CancellationError()
@@ -340,8 +341,7 @@ final class CloudUploader: NSObject {
 
     /// Changes an upload's expiry or anonymous comments through Bearer
     /// PATCH /api/upload/:id. `expiresAt: .some(nil)` makes the link last
-    /// for good. Returns the upload as the Worker now has it, or nil when
-    /// its answer doesn't read as one.
+    /// for good. Password changes require the Worker to confirm the resulting state.
     func updateUpload(id: String, expiresAt: Date?? = nil, allowAnonymousComments: Bool? = nil,
                       password: String?? = nil) async throws -> CloudUpload? {
         let creds = CloudCredentialStore.shared.snapshot()
@@ -364,7 +364,8 @@ final class CloudUploader: NSObject {
             let body = String(data: responseData, encoding: .utf8) ?? ""
             throw CloudUploadError.serverError(http.statusCode, body)
         }
-        return try? CloudUploadList.decodeUpload(responseData)
+        if password != nil, http.url != request.url { throw CloudUploadError.passwordChangeUnconfirmed }
+        return try CloudUploadList.decodeUpdatedUpload(responseData, id: id, password: password)
     }
 
     // MARK: - List
@@ -525,7 +526,7 @@ final class CloudUploader: NSObject {
         let workerBase = normalizeWorkerURL(creds.workerURL)
         let token = creds.uploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard let url = URL(string: "\(workerBase)/api/upload/\(uploadID)") else {
+        guard CloudPreviewCache.isSafeID(uploadID), let url = URL(string: "\(workerBase)/api/upload/\(uploadID)") else {
             throw CloudUploadError.invalidURL
         }
 
@@ -594,7 +595,11 @@ final class CloudUploader: NSObject {
         }
 
         progress?(1)
-        return try await uploadResult(responseData, metadata: metadata, creds: creds)
+        if metadata.password != nil, http.url != request.url {
+            throw CloudUploadError.passwordCleanupUnconfirmed(share: "upload", id: replacingUploadID, name: metadata.filename)
+        }
+        return try await uploadResult(responseData, metadata: metadata, creds: creds,
+                                      expectedID: replacingUploadID, canDelete: replacingUploadID == nil)
     }
 
     /// Seals the file on this Mac (CloudShareSeal) and sends only the ciphertext. The Worker
@@ -627,24 +632,25 @@ final class CloudUploader: NSObject {
     }
 
     /// The upload's JSON answer, the same from PUT /api/upload and a completed multipart upload.
-    nonisolated private static func uploadResult(_ responseData: Data, metadata: UploadMetadata,
-                                                 creds: CloudCredentials) async throws -> CloudUploadResult {
-        let password = metadata.password
+    nonisolated private static func uploadResult(_ responseData: Data, metadata: UploadMetadata, creds: CloudCredentials,
+                                                 expectedID: String?, canDelete: Bool = true) async throws -> CloudUploadResult {
         let expiresAt = metadata.expiresAt
-        let json = try JSONSerialization.jsonObject(with: responseData) as? [String: Any]
-        guard let id = json?["id"] as? String,
+        let json = (try? JSONSerialization.jsonObject(with: responseData)) as? [String: Any]
+        let id = json?["id"] as? String
+        let matchedID = id.flatMap { CloudPreviewCache.isSafeID($0) && (expectedID == nil || $0 == expectedID) ? $0 : nil }
+        if metadata.password != nil, matchedID == nil || !CloudUploadList.confirmsPassword(responseData) {
+            let workerBase = normalizeWorkerURL(creds.workerURL)
+            let token = creds.uploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw await CloudGalleryAPI.unprotectedShareError(.upload, id: expectedID ?? matchedID,
+                workerBase: workerBase, token: token, canDelete: canDelete, name: metadata.filename)
+        }
+        guard let id = matchedID,
               let shareURL = json?["url"] as? String,
               let name = json?["filename"] as? String,
               let fileSize = json?["size"] as? Int else {
             throw CloudUploadError.invalidResponse
         }
 
-        // A Worker from before passwords ignores the header and publishes
-        // the upload unprotected. Take it down rather than leave it open.
-        if CloudUploadList.passwordIgnored(requested: password, response: json) {
-            try? await performDelete(uploadID: id, creds: creds)
-            throw CloudUploadError.passwordUnsupported
-        }
         // A Worker from before encrypted links publishes the sealed bytes as a page nobody can open.
         if metadata.encrypted, json?["encrypted"] as? Bool != true {
             do { try await performDelete(uploadID: id, creds: creds) } catch { throw CloudUploadError.encryptionUnsupportedNotRemoved }
@@ -738,7 +744,10 @@ final class CloudUploader: NSObject {
                                                    String(data: data, encoding: .utf8) ?? "")
             }
             progress?(1)
-            return try await uploadResult(data, metadata: metadata, creds: creds)
+            if metadata.password != nil, response.url != complete.url {
+                throw await CloudGalleryAPI.unprotectedShareError(.upload, id: id, workerBase: workerBase, token: token)
+            }
+            return try await uploadResult(data, metadata: metadata, creds: creds, expectedID: id)
         } catch {
             // Detached so a cancelled upload still frees its parts. Once complete
             // went out the Worker may have published it, so take that down too.

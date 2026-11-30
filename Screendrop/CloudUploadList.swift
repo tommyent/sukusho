@@ -152,6 +152,15 @@ nonisolated enum CloudUploadList {
         try decoder.decode(CloudUpload.self, from: data)
     }
 
+    static func decodeUpdatedUpload(_ data: Data, id: String, password: String??) throws -> CloudUpload? {
+        let upload = try? decodeUpload(data)
+        let matched = upload?.id == id ? upload : nil
+        if let password, matched?.hasPassword != (password != nil) {
+            throw CloudUploadError.passwordChangeUnconfirmed
+        }
+        return matched
+    }
+
     /// ISO 8601 dates, with or without fractional seconds: JavaScript's
     /// `toISOString()` writes milliseconds.
     static var decoder: JSONDecoder {
@@ -192,11 +201,9 @@ nonisolated enum CloudUploadList {
         ))
     }
 
-    /// A password was sent, but the upload response doesn't say it's
-    /// protected: a Worker from before passwords ignored the header, and
-    /// the link is open to anyone.
-    static func passwordIgnored(requested: String?, response: [String: Any]?) -> Bool {
-        requested != nil && response?["hasPassword"] as? Bool != true
+    static func confirmsPassword(_ data: Data) -> Bool {
+        struct Reply: Decodable { let hasPassword: Bool }
+        return (try? JSONDecoder().decode(Reply.self, from: data).hasPassword) == true
     }
 
     /// An expiry was asked for, but the upload response doesn't carry one:
@@ -277,6 +284,8 @@ enum CloudUploadError: LocalizedError {
     case listUnavailable
     case shareSettingsUnavailable
     case passwordUnsupported
+    case passwordChangeUnconfirmed
+    case passwordCleanupUnconfirmed(share: String, id: String?, name: String? = nil)
     case commentsUnavailable
     case likesUnavailable
     case invalidPassword
@@ -306,7 +315,11 @@ enum CloudUploadError: LocalizedError {
         case .likesUnavailable:
             "This Worker can’t list likes yet. Update it to see your share pages’ likes in the Library."
         case .passwordUnsupported:
-            "This Worker doesn’t support passwords yet, so the upload was removed instead of being shared without one. Update the Worker, or share without a password."
+            "The Worker didn’t confirm password protection. Sukusho removed the share. Update the Worker, or share without a password."
+        case .passwordChangeUnconfirmed:
+            "The Worker didn’t confirm this upload’s password change. Check the share before relying on the new password settings."
+        case .passwordCleanupUnconfirmed(let share, let id, let name):
+            "The Worker didn’t confirm password protection or removal. The \(share)\(id.map { " " + $0 } ?? name.map { " “" + $0 + "”" } ?? "") may still be open. Find it on the Library’s Uploads page and delete it."
         case .invalidPassword:
             "Passwords can be 1 to 128 characters."
         case .multipartUnavailable:

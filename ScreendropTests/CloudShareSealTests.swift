@@ -159,6 +159,32 @@ struct CloudShareSealTests {
         #expect(try CloudCommentList.decode(feed).comments.map(\.upload.encrypted) == [true, nil])
     }
 
+    @Test func passwordUpdatesRequireAnExplicitStateForTheRequestedUpload() throws {
+        func reply(_ id: String = "a1", state: String = "") -> Data {
+            Data(#"{"id":"\#(id)","url":"https://w.example/\#(id)","filename":"a.png","mediaType":"image","createdAt":"2026-10-23T10:00:00Z"\#(state)}"#.utf8)
+        }
+        let on = #","hasPassword":true"#
+        let off = #","hasPassword":false"#
+        #expect(try CloudUploadList.decodeUpdatedUpload(reply(state: on), id: "a1", password: .some("password"))?.hasPassword == true)
+        #expect(try CloudUploadList.decodeUpdatedUpload(reply(state: off), id: "a1", password: .some(nil))?.hasPassword == false)
+        for body in [Data(), reply(), reply("b2", state: on), reply(state: off), reply(state: #","hasPassword":1"#)] {
+            let error = #expect(throws: CloudUploadError.self) {
+                try CloudUploadList.decodeUpdatedUpload(body, id: "a1", password: .some("password"))
+            }
+            guard case .passwordChangeUnconfirmed? = error else {
+                Issue.record("Expected an unconfirmed password change")
+                continue
+            }
+        }
+        let error = #expect(throws: CloudUploadError.self) {
+            try CloudUploadList.decodeUpdatedUpload(reply(state: on), id: "a1", password: .some(nil))
+        }
+        if case .passwordChangeUnconfirmed? = error {} else { Issue.record("Expected an unconfirmed password removal") }
+        #expect(try CloudUploadList.decodeUpdatedUpload(reply(), id: "a1", password: nil)?.id == "a1")
+        #expect(CloudUploadList.confirmsPassword(reply(state: on)))
+        #expect(!CloudUploadList.confirmsPassword(reply(state: #","hasPassword":1"#)))
+    }
+
     private func keychain(refusing: @escaping () -> Bool = { false }) -> (keys: CloudShareKeys, items: () -> [String: (value: String, label: String, created: Date)], set: (String, String, String, Date) -> Void) {
         final class Store { var items: [String: (value: String, label: String, created: Date)] = [:] }
         let store = Store()
