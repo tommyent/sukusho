@@ -593,8 +593,8 @@ struct ClipboardSetupSteps: View {
             step(done: false, "One history",
                  "Spotlight and other clipboard managers can keep their own history. Turning theirs off keeps one copy of what you copy.")
         }
-        .background(.background, in: RoundedRectangle(cornerRadius: DS.Radius.card))
-        .overlay(RoundedRectangle(cornerRadius: DS.Radius.card).strokeBorder(.separator, lineWidth: 0.5))
+        .background(.background, in: RoundedRectangle(cornerRadius: DS.Radius.sheet))
+        .overlay(RoundedRectangle(cornerRadius: DS.Radius.sheet).strokeBorder(.separator, lineWidth: 0.5))
         .onAppear(perform: recheck)
         // Back from System Settings with the permission granted, the steps say so.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in recheck() }

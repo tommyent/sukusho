@@ -25,7 +25,8 @@ enum DS {
         static let s: CGFloat = 6
         static let m: CGFloat = 8
         static let l: CGFloat = 10
-        static let card: CGFloat = 14
+        static let sheet: CGFloat = 14
+        static let card: CGFloat = 16
         static let panel: CGFloat = 20
     }
 
@@ -37,6 +38,7 @@ enum DS {
         static let labelSemibold = Font.system(size: 11, weight: .semibold)
         static let secondary = Font.system(size: 12)
         static let body = Font.system(size: 13)
+        static let headline = Font.system(size: 13, weight: .semibold)
         static let title = Font.system(size: 15, weight: .semibold)
     }
 }

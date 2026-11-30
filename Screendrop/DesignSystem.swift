@@ -78,68 +78,9 @@ enum Palette {
     static let workspace = Color(nsColor: NSColor(name: "screendrop.workspace") { AppTheme.current(for: $0).ground.workspace.nsColor })
 }
 
-// MARK: - Geometry
-
-/// Corner radii. Nested shapes follow `outer = inner + padding`, never equal
-/// radii, so concentric corners stay parallel.
-enum Radius {
-    /// Swatches, tool cells, wallpaper tiles.
-    static let tile: CGFloat = 6
-    /// Fields, sliders and segmented tracks inside an inspector.
-    static let field: CGFloat = 8
-    /// Thumbnails inside a card.
-    static let thumbnail: CGFloat = 10
-    /// Cards, popovers and grouped lists.
-    static let card: CGFloat = 16
-    /// Floating HUDs and overlay panels.
-    static let hud: CGFloat = 22
-
-    static func nested(inner: CGFloat, padding: CGFloat) -> CGFloat { inner + padding }
-}
-
-/// The spacing rhythm. Surfaces separate groups with whitespace, not rules.
-enum Space {
-    static let xxs: CGFloat = 2
-    static let xs: CGFloat = 4
-    static let s: CGFloat = 6
-    static let m: CGFloat = 8
-    static let l: CGFloat = 12
-    static let xl: CGFloat = 16
-    static let xxl: CGFloat = 20
-    static let xxxl: CGFloat = 28
-}
-
-// MARK: - Typography
-
-extension Font {
-    /// A page or hero title, e.g. the About pane's app name.
-    static let dsDisplay = Font.system(size: 22, weight: .bold)
-    /// The name of the thing in front of you: a selected capture, a HUD title.
-    static let dsTitle = Font.system(size: 15, weight: .semibold)
-    /// Row titles in lists and settings.
-    static let dsHeadline = Font.system(size: 13, weight: .semibold)
-    static let dsBody = Font.system(size: 13)
-    /// Button labels.
-    static let dsControl = Font.system(size: 12, weight: .semibold)
-    /// Supporting copy under a title.
-    static let dsCallout = Font.system(size: 12)
-    static let dsCaption = Font.system(size: 11)
-    /// Small labels on badges and key caps.
-    static let dsMicro = Font.system(size: 10, weight: .semibold)
-    static let dsNumeric = Font.system(size: 12, weight: .medium).monospacedDigit()
-}
-
 // MARK: - Surfaces
 
 extension View {
-    /// A quiet rounded surface for grouped content inside a panel.
-    func surface(selected: Bool = false, radius: CGFloat = Radius.card) -> some View {
-        background(
-            selected ? Palette.selectedFill : Palette.fill,
-            in: RoundedRectangle(cornerRadius: radius, style: .continuous)
-        )
-    }
-
     /// A hairline edge, drawn inside the shape so it never changes layout.
     func hairline(radius: CGFloat, opacity: Double = 0.10) -> some View {
         overlay {

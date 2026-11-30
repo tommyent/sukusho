@@ -827,7 +827,7 @@ struct InspectorPopover<Content: View>: View {
         VStack(alignment: .leading, spacing: InspectorMetrics.headerSpacing + 2) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.dsHeadline)
+                    .font(DS.TypeScale.headline)
                     .foregroundStyle(Palette.label)
                 if let message {
                     Text(message)
@@ -851,7 +851,7 @@ struct InspectorPopover<Content: View>: View {
             }
             .padding(.top, 4)
         }
-        .padding(Space.l + 2)
+        .padding(DS.Space.l + 2)
         .frame(width: width)
         .presentationBackground(Palette.panel)
     }

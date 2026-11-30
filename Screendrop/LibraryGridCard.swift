@@ -115,7 +115,7 @@ struct LibraryCardSurface: ViewModifier {
     @CurrentTheme private var theme
 
     private var dark: Bool { scheme == .dark }
-    private let shape = RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
+    private let shape = RoundedRectangle(cornerRadius: DS.Radius.sheet, style: .continuous)
 
     func body(content: Content) -> some View {
         if layout == .grid {

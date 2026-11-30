@@ -1245,7 +1245,7 @@ private struct LibraryRaisedIcon: ViewModifier {
 /// choice 4). Shared by capture, upload and comment cards.
 struct LibraryCardBorder: View {
     let selected: Bool
-    var shape = RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
+    var shape = RoundedRectangle(cornerRadius: DS.Radius.sheet, style: .continuous)
     @Environment(\.appearsActive) private var appearsActive
 
     var body: some View {

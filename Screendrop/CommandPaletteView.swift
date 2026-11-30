@@ -31,7 +31,7 @@ struct CommandPaletteView: View {
     private var ink: Color { theme.ink.primary.color }
     private var increasedContrast: Bool { contrast == .increased }
     private var frosted: Bool { theme.card.recipe.frost != nil && !reduceTransparency && !increasedContrast }
-    private var radius: CGFloat { theme.card.recipe.flatEdge != nil ? 0 : DS.Radius.card }
+    private var radius: CGFloat { theme.card.recipe.flatEdge != nil ? 0 : DS.Radius.sheet }
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .continuous) }
 
     var body: some View {
