@@ -170,13 +170,11 @@ struct AnnotationEditorInspector: View {
                     .padding(.bottom, showsRevertBar ? 12 : PreviewPeekTab.pillHeight * 1.1)
                 }
                 .scrollContentBackground(.hidden)
-                // A soft edge under the pinned slot shows there is more above.
+                // Keep the inspector's scroll edge effects above the footer.
                 .scrollEdgeEffectStyle(.soft, for: .all)
             } else {
                 Spacer(minLength: 0)
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
             if showsRevertBar, !model.isCropping {
                 InspectorRevertBar(background: sidebarBackground) {
                     AnnotationEditorRevertItems(editor: model)
