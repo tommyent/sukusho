@@ -802,9 +802,6 @@ struct ShakeShelfView: View {
                 ForEach(tiles, id: \.self) { quickTile($0) }
             }
 
-            Divider()
-                .opacity(0.45)
-
             HStack {
                 sectionEyebrow("Saved Chains")
                 Spacer(minLength: 8)
@@ -837,10 +834,10 @@ struct ShakeShelfView: View {
     }
 
     private func sectionEyebrow(_ text: String) -> some View {
-        Text(text.uppercased())
-            .font(.system(size: 9.5, weight: .bold))
-            .tracking(0.4)
-            .foregroundStyle(Palette.secondaryLabel)
+        Text(text)
+            .font(.inspectorSectionHeader)
+            .foregroundStyle(Palette.label)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func stepChips(for chain: DropPipeline) -> [String] {

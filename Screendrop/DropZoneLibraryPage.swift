@@ -4,7 +4,7 @@
 //
 //  Library › Drop Zone page and right-hand Inspector chain editor.
 //  Shows saved pipeline presets as cards that both select for editing and
-//  accept direct file drops, a large drop canvas for the active preset,
+//  accept direct file drops, a drop area for the active preset,
 //  and live multi-file progress & result summary. Adapts to every Sukusho
 //  theme (Classic, Glass, Chip — light & dark) and Reduce Transparency.
 //
@@ -32,7 +32,6 @@ struct DropZoneLibraryPage: View {
     @CurrentTheme private var theme
     @DrawnGlass private var glass
     @FloatingGlassChrome private var floatingChrome
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var activePipeline: DropPipeline? { store.selectedPipeline }
@@ -105,36 +104,24 @@ struct DropZoneLibraryPage: View {
 
     private var headerRow: some View {
         HStack(spacing: DS.Space.m) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Saved Pipelines")
-                    .font(DS.TypeScale.title)
-                    .foregroundStyle(Palette.label)
-                Text("Click a preset to edit it in the Inspector, or drop files straight onto any card.")
-                    .font(DS.TypeScale.secondary)
-                    .foregroundStyle(Palette.secondaryLabel)
-            }
-            .workspaceTextPlate()
-            Spacer(minLength: 8)
-            Button {
+            Text("Select a preset to edit, or drop files on any card.")
+                .font(DS.TypeScale.secondary)
+                .foregroundStyle(Palette.secondaryLabel)
+                .padding(DS.Space.xs)
+                .glassFrostBacking(in: Capsule())
+            Spacer(minLength: DS.Space.m)
+            GlassCapsuleButton(title: "Add Files…", systemImage: "plus.rectangle.on.folder", height: 30) {
                 chooseFilesForActivePipeline()
-            } label: {
-                Label("Add Files…", systemImage: "plus.rectangle.on.folder")
             }
-            .controlSize(.regular)
             .disabled(activePipeline == nil || coordinator.isRunning)
-
-            Button {
+            GlassCapsuleButton(title: "New Pipeline", systemImage: "plus", height: 30, isProminent: true) {
                 _ = store.createNew()
-            } label: {
-                Label("New Pipeline", systemImage: "plus")
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.regular)
         }
     }
 
     private var presetsSection: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 244, maximum: 320), spacing: DS.Space.m)], spacing: DS.Space.m) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 255, maximum: 450), spacing: DS.Space.l)], spacing: DS.Space.l) {
             ForEach(filteredPipelines) { pipeline in
                 presetCard(pipeline)
             }
@@ -144,67 +131,50 @@ struct DropZoneLibraryPage: View {
     private func presetCard(_ pipeline: DropPipeline) -> some View {
         let isSelected = store.selectedPipeline?.id == pipeline.id
         let isDropHovered = hoveredPresetID == pipeline.id
-        let shape = RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
-        let chips = stepChips(for: pipeline)
+        let shape = RoundedRectangle(cornerRadius: theme.card.recipe.flatEdge == nil ? DS.Radius.card : 0, style: .continuous)
+        let transforms = displayTransforms(for: pipeline)
 
         return VStack(alignment: .leading, spacing: DS.Space.s) {
-            HStack(spacing: 6) {
+            HStack(spacing: DS.Space.s) {
                 Image(systemName: pipeline.symbol)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isDropHovered ? Palette.onAccent : (isSelected ? Palette.accent : Palette.label))
+                    .font(DS.TypeScale.cardTitle)
                 Text(pipeline.name)
-                    .font(DS.TypeScale.body.weight(.semibold))
-                    .foregroundStyle(isDropHovered ? Palette.onAccent : Palette.label)
+                    .font(DS.TypeScale.cardTitle)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
+                Spacer(minLength: DS.Space.xs)
                 if isDropHovered {
                     Text("Drop")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(Palette.onAccent)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .font(DS.TypeScale.badge)
+                        .padding(.horizontal, DS.Space.s)
+                        .padding(.vertical, DS.Space.xxs)
                         .background(Palette.onAccent.opacity(0.24), in: Capsule())
-                } else if isSelected {
-                    Text("Active")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Palette.accent)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Palette.accent.opacity(0.16), in: Capsule())
+                }
+            }
+            .foregroundStyle(isDropHovered ? Palette.onAccent : Palette.label)
+
+            FlowLayout(spacing: DS.Space.xs) {
+                ForEach(Array(transforms.enumerated()), id: \.offset) { _, step in
+                    Text(step)
+                        .font(DS.TypeScale.badge)
+                        .foregroundStyle(isDropHovered ? Palette.onAccent : Palette.label)
+                        .padding(.horizontal, DS.Space.s)
+                        .padding(.vertical, DS.Space.xxs)
+                        .background(isDropHovered ? Palette.onAccent.opacity(0.22) : Palette.fill, in: Capsule())
                 }
             }
 
-            FlowLayout(spacing: 4) {
-                ForEach(Array(chips.enumerated()), id: \.offset) { idx, chip in
-                    HStack(spacing: 4) {
-                        if idx > 0 {
-                            Text("→")
-                                .font(.system(size: 9))
-                                .foregroundStyle(isDropHovered ? Palette.onAccent.opacity(0.75) : Palette.tertiaryLabel)
-                        }
-                        Text(chip)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(isDropHovered ? Palette.onAccent : Palette.label)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 2)
-                            .background(isDropHovered ? Palette.onAccent.opacity(0.22) : Palette.selectedFill,
-                                        in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    }
-                }
-            }
-
-            Text(pipeline.finish.destinationSummary)
-                .font(DS.TypeScale.caption)
+            Label(pipeline.finish.destinationSummary, systemImage: pipeline.finish.symbol)
+                .font(DS.TypeScale.label)
                 .foregroundStyle(isDropHovered ? Palette.onAccent.opacity(0.9) : Palette.secondaryLabel)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(DS.Space.l)
-        .frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
         .background {
             if isDropHovered {
                 shape.fill(Palette.accent)
             } else {
-                themedCardSurface(shape: shape, highlighted: isSelected)
+                themedCardSurface(shape: shape)
             }
         }
         .overlay {
@@ -243,60 +213,39 @@ struct DropZoneLibraryPage: View {
         }
     }
 
+    private func displayTransforms(for pipeline: DropPipeline) -> [String] {
+        var transforms = Array(stepChips(for: pipeline).dropLast())
+        if pipeline.format == .jpeg, pipeline.skipTransparentImages {
+            transforms.append("Skip alpha")
+        }
+        return transforms
+    }
+
     private func activeDropCanvas(for pipeline: DropPipeline) -> some View {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
-        let chips = stepChips(for: pipeline)
+        let destination = (displayTransforms(for: pipeline) + [pipeline.finish.destinationSummary]).joined(separator: " · ")
 
-        return VStack(spacing: DS.Space.m) {
-            HStack(spacing: 6) {
-                Image(systemName: isDropCanvasTargeted ? "arrow.down.circle.fill" : pipeline.symbol)
-                    .font(.system(size: 13, weight: .semibold))
-                Text(isDropCanvasTargeted ? "Drop to run “\(pipeline.name)”" : "Drop files here to run “\(pipeline.name)”")
-                    .font(DS.TypeScale.secondary.weight(.semibold))
-            }
-            .foregroundStyle(isDropCanvasTargeted ? Palette.onAccent : Palette.accent)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(isDropCanvasTargeted ? Palette.accent : Palette.accent.opacity(0.14), in: Capsule())
-
-            HStack(spacing: 8) {
-                ForEach(Array(chips.enumerated()), id: \.offset) { idx, chip in
-                    if idx > 0 {
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Palette.tertiaryLabel)
-                    }
-                    HStack(spacing: 5) {
-                        Text("\(idx + 1)")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(Palette.onAccent)
-                            .frame(width: 16, height: 16)
-                            .background(Palette.accent, in: Circle())
-                        Text(chip)
-                            .font(DS.TypeScale.secondary.weight(.semibold))
-                            .foregroundStyle(Palette.label)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Palette.selectedFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-            }
-
-            Text(pipeline.requiresCloud
-                ? "\(pipeline.finish.destinationSummary) · Hold ⌥ on drop to toggle Share Options"
-                : "\(pipeline.finish.destinationSummary) · Larger outputs automatically keep the original")
+        return VStack(spacing: DS.Space.s) {
+            Image(systemName: "arrow.down.to.line")
+                .font(DS.TypeScale.cardTitle)
+                .padding(DS.Space.s)
+                .background(Palette.fill, in: Circle())
+            Text(isDropCanvasTargeted ? "Drop to run “\(pipeline.name)”" : "Drop files to run “\(pipeline.name)”")
+                .font(DS.TypeScale.cardTitle)
+            Text(pipeline.requiresCloud ? "\(destination) · Hold ⌥ to toggle Share Options" : destination)
                 .font(DS.TypeScale.label)
-                .foregroundStyle(Palette.secondaryLabel)
-                .multilineTextAlignment(.center)
+                .foregroundStyle(isDropCanvasTargeted ? Palette.onAccent : Palette.secondaryLabel)
         }
-        .padding(.vertical, 28)
-        .padding(.horizontal, DS.Space.xl)
-        .frame(maxWidth: .infinity, minHeight: 168)
+        .foregroundStyle(isDropCanvasTargeted ? Palette.onAccent : Palette.label)
+        .multilineTextAlignment(.center)
+        .padding(.vertical, DS.Space.xl)
+        .padding(.horizontal, DS.Space.l)
+        .frame(maxWidth: .infinity, minHeight: 100)
         .background {
             if isDropCanvasTargeted {
-                shape.fill(Palette.accent.opacity(0.16))
+                shape.fill(Palette.accent)
             } else {
-                themedCardSurface(shape: shape, highlighted: false)
+                themedCardSurface(shape: shape)
             }
         }
         .overlay {
@@ -331,27 +280,18 @@ struct DropZoneLibraryPage: View {
             }
         )
         .padding(DS.Space.l)
-        .background { themedCardSurface(shape: shape, highlighted: false) }
+        .background { themedCardSurface(shape: shape) }
         .overlay { LibraryCardBorder(selected: false, shape: shape) }
     }
 
     @ViewBuilder
-    private func themedCardSurface(shape: RoundedRectangle, highlighted: Bool) -> some View {
-        if let frost = (reduceTransparency ? nil : theme.card.recipe.frost) {
-            ZStack {
-                shape.fill(.regularMaterial)
-                shape.fill(frost.tint.color)
-                if highlighted {
-                    shape.fill(Palette.accent.opacity(0.10))
-                }
-            }
+    private func themedCardSurface(shape: RoundedRectangle) -> some View {
+        if let frost = theme.card.recipe.frost, glass != nil, !reduceTransparency {
+            shape.fill(frost.material.material)
+                .overlay { shape.fill(frost.tint.color) }
         } else {
-            ZStack {
-                shape.fill(colorScheme == .dark ? Color(nsColor: .controlBackgroundColor) : Color(nsColor: .windowBackgroundColor))
-                if highlighted {
-                    shape.fill(Palette.accent.opacity(0.08))
-                }
-            }
+            shape.fill(LinearGradient(colors: theme.card.face.map(\.color), startPoint: .top, endPoint: .bottom))
+                .shadow(color: .black.opacity(theme.card.shadow * 0.65), radius: 2, y: 2)
         }
     }
 
@@ -408,113 +348,60 @@ struct DropZoneLibraryInspector: View {
     var body: some View {
         if let pipeline = store.selectedPipeline {
             ScrollView {
-                VStack(alignment: .leading, spacing: DS.Space.l) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Edit Pipeline")
-                            .font(DS.TypeScale.body.weight(.semibold))
-                            .foregroundStyle(Palette.label)
-                        Text("Runs in order on each dropped file.")
-                            .font(DS.TypeScale.caption)
-                            .foregroundStyle(Palette.secondaryLabel)
+                VStack(alignment: .leading, spacing: 0) {
+                    InspectorSection("Pipeline") {
+                        TextField("Pipeline Name", text: binding(for: pipeline, \.name))
+                            .textFieldStyle(.plain)
+                            .font(DS.TypeScale.body)
+                            .padding(.horizontal, InspectorMetrics.fieldInset)
+                            .inspectorField()
                     }
 
-                    TextField("Pipeline Name", text: binding(for: pipeline, \.name))
-                        .textFieldStyle(.roundedBorder)
+                    InspectorSection("Resize", accessory: {
+                        Text("Optional").font(.inspectorLabel).foregroundStyle(.secondary)
+                    }) {
+                        DropInspectorSegments("Resize", options: DropResizeLimit.allCases,
+                                              selection: binding(for: pipeline, \.resize)) {
+                            $0 == .original ? $0.title : String($0.rawValue)
+                        }
+                    }
 
-                    Divider()
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        sectionHeader("1 · Resize (Optional)")
-                        Picker("Resize", selection: binding(for: pipeline, \.resize)) {
-                            ForEach(DropResizeLimit.allCases) { limit in
-                                Text(limit.title).tag(limit)
+                    InspectorSection("Optimize & Format") {
+                        DropInspectorSegments("Format", options: [.same, .webP, .jpeg],
+                                              selection: binding(for: pipeline, \.format)) {
+                            switch $0 {
+                            case .same: "Same"
+                            case .webP: "WebP"
+                            case .jpeg: "JPEG"
                             }
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .controlSize(.small)
-                    }
-
-                    Divider()
-
-                    VStack(alignment: .leading, spacing: DS.Space.m) {
-                        sectionHeader("2 · Optimize & Format")
-                        Picker("Format", selection: binding(for: pipeline, \.format)) {
-                            Text("Same").tag(ShelfOptimization.Format.same)
-                            Text("WebP").tag(ShelfOptimization.Format.webP)
-                            Text("JPEG").tag(ShelfOptimization.Format.jpeg)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .controlSize(.small)
 
                         if pipeline.format == .webP {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(defaultWebPLossless
-                                     ? "WebP Mode (Lossless in Settings)"
-                                     : "WebP Mode (Smaller at \(Int(webPQuality))% in Settings)")
-                                    .font(DS.TypeScale.caption)
-                                    .foregroundStyle(Palette.secondaryLabel)
-                                Picker("WebP Mode", selection: binding(for: pipeline, \.webPMode)) {
-                                    ForEach(DropWebPMode.allCases) { mode in
-                                        Text(mode.title).tag(mode)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-                                .labelsHidden()
-                                .controlSize(.small)
-                            }
+                            InspectorHint(defaultWebPLossless
+                                          ? "WebP mode · Lossless in Settings"
+                                          : "WebP mode · Smaller at \(Int(webPQuality))% in Settings")
+                            DropInspectorSegments("WebP mode", options: DropWebPMode.allCases,
+                                                  selection: binding(for: pipeline, \.webPMode), title: \.title)
                         } else if pipeline.format == .jpeg {
-                            Text("Uses JPEG quality \(jpegQuality)% from Settings › Optimize.")
-                                .font(DS.TypeScale.caption)
-                                .foregroundStyle(Palette.secondaryLabel)
-                        }
-
-                        if pipeline.format == .jpeg {
-                            Toggle("Skip images with transparency", isOn: Binding(
-                                get: { pipeline.skipTransparentImages },
-                                set: { value in
-                                    var updated = pipeline
-                                    updated.skipTransparentImages = value
-                                    store.update(updated)
-                                }
-                            ))
-                            .font(DS.TypeScale.secondary)
-                            .toggleStyle(.checkbox)
+                            InspectorHint("Uses JPEG quality \(jpegQuality)% from Settings › Optimize.")
+                            InspectorToggleRow("Skip images with transparency", isOn: binding(for: pipeline, \.skipTransparentImages))
                         }
 
                         if pipeline.allowsDualOutput {
-                            Toggle(isOn: binding(for: pipeline, \.keepOptimizedOriginal)) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("Also keep optimized original")
-                                        .font(DS.TypeScale.secondary)
-                                    Text("Runs oxipng / jpegtran alongside \(pipeline.format == .webP ? "WebP" : "JPEG")")
-                                        .font(DS.TypeScale.caption)
-                                        .foregroundStyle(Palette.secondaryLabel)
-                                }
-                            }
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                        }
-
-                        Toggle(isOn: binding(for: pipeline, \.extractOCRText)) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Extract text (OCR)")
-                                    .font(DS.TypeScale.secondary)
-                                Text("Copy recognized text to clipboard")
-                                    .font(DS.TypeScale.caption)
-                                    .foregroundStyle(Palette.secondaryLabel)
+                            VStack(alignment: .leading, spacing: 0) {
+                                InspectorToggleRow("Keep optimized original", isOn: binding(for: pipeline, \.keepOptimizedOriginal))
+                                InspectorHint("Also runs oxipng / jpegtran.")
                             }
                         }
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+                        VStack(alignment: .leading, spacing: 0) {
+                            InspectorToggleRow("Extract text (OCR)", isOn: binding(for: pipeline, \.extractOCRText))
+                            InspectorHint("Copy recognized text to clipboard.")
+                        }
                     }
 
-                    Divider()
-
-                    VStack(alignment: .leading, spacing: DS.Space.s) {
-                        sectionHeader("3 · Finish With")
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                    InspectorSection("Destination") {
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: DS.Space.s), GridItem(.flexible(), spacing: DS.Space.s)],
+                                  spacing: DS.Space.s) {
                             finishOption(.saveBeside, current: pipeline)
                             finishOption(.saveToFolder(path: folderPath(of: pipeline)), current: pipeline)
                             finishOption(.replaceOriginals, current: pipeline)
@@ -528,27 +415,18 @@ struct DropZoneLibraryInspector: View {
                             folderPickerRow(customPath: customPath, pipeline: pipeline)
                         }
 
-                        Text("If a converted file comes out larger than its original, Sukusho keeps the original. Replace only swaps strictly smaller files and moves originals to Trash.")
-                            .font(DS.TypeScale.caption)
-                            .foregroundStyle(Palette.secondaryLabel)
-                            .padding(.top, 2)
+                        InspectorHint("Larger outputs keep the original. Replace swaps only smaller files and moves originals to Trash.")
                     }
 
-                    Divider()
-
-                    HStack(spacing: DS.Space.s) {
-                        Button("Duplicate") { _ = store.duplicate(pipeline.id) }
-                            .controlSize(.small)
-                        Button("Delete", role: .destructive) { _ = store.delete(pipeline.id) }
-                            .controlSize(.small)
-                            .disabled(store.pipelines.count <= 1)
-                        Spacer()
-                        Button("Reset") { confirmingReset = true }
-                            .controlSize(.small)
-                            .help("Restore the 4 built-in presets")
+                    InspectorSection(accessibilityLabel: "Manage Pipeline") {
+                        HStack(spacing: DS.Space.s) {
+                            InspectorActionButton("Duplicate", systemImage: "plus.square.on.square") { _ = store.duplicate(pipeline.id) }
+                            InspectorActionButton("Delete", systemImage: "trash", role: .destructive) { _ = store.delete(pipeline.id) }
+                                .disabled(store.pipelines.count <= 1)
+                            InspectorResetButton(help: "Restore the 4 built-in presets") { confirmingReset = true }
+                        }
                     }
                 }
-                .padding(DS.Space.l)
             }
             .confirmationDialog("Reset Drop Zone chains?", isPresented: $confirmingReset, titleVisibility: .visible) {
                 Button("Reset to Defaults", role: .destructive) { store.resetToDefaults() }
@@ -557,8 +435,8 @@ struct DropZoneLibraryInspector: View {
                 Text("This removes any custom chains you created and restores the 4 built-in presets.")
             }
         } else {
-            Text("Select a pipeline to edit.")
-                .foregroundStyle(Palette.secondaryLabel)
+            LibraryInspectorPlaceholder(symbol: "tray.and.arrow.down", title: "Pipeline Details",
+                                        message: "Select a pipeline to edit.")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -611,35 +489,12 @@ struct DropZoneLibraryInspector: View {
     }
 
     private func finishOption(_ finish: DropPipelineFinish, current: DropPipeline) -> some View {
-        let selected = current.finish.kind == finish.kind
-        return Button {
+        DropDestinationButton(finish: finish, selected: current.finish.kind == finish.kind) {
             var updated = current
             updated.finish = finish
             updated.symbol = finish.symbol
             store.update(updated)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: finish.symbol)
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(finish.title)
-                    .font(DS.TypeScale.label.weight(selected ? .semibold : .medium))
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(selected ? Palette.onAccent : Palette.label)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(selected ? Palette.accent : Palette.selectedFill,
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .buttonStyle(.plain)
-    }
-
-    private func sectionHeader(_ text: String) -> some View {
-        Text(text.uppercased())
-            .font(.system(size: 10, weight: .bold))
-            .tracking(0.35)
-            .foregroundStyle(Palette.secondaryLabel)
     }
 
     private func binding<Value>(for pipeline: DropPipeline, _ keyPath: WritableKeyPath<DropPipeline, Value>) -> Binding<Value> {

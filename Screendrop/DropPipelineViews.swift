@@ -75,6 +75,61 @@ struct AppKitFileDropOverlay: NSViewRepresentable {
     }
 }
 
+struct DropInspectorSegments<Option: Hashable>: View {
+    let label: String
+    let options: [Option]
+    @Binding var selection: Option
+    let title: (Option) -> String
+
+    init(_ label: String, options: [Option], selection: Binding<Option>, title: @escaping (Option) -> String) {
+        self.label = label
+        self.options = options
+        self._selection = selection
+        self.title = title
+    }
+
+    var body: some View {
+        InspectorSegmented(
+            options: options,
+            isSelected: { $0 == selection },
+            onTap: { if $0 != selection { selection = $0 } },
+            label: { Text(title($0)).font(.inspectorSegment).lineLimit(1).minimumScaleFactor(0.8) }
+        )
+        .accessibilityRepresentation {
+            Picker(label, selection: $selection) {
+                ForEach(options, id: \.self) { Text(title($0)).tag($0) }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+}
+
+struct DropDestinationButton: View {
+    let finish: DropPipelineFinish
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(finish.title, systemImage: finish.symbol)
+                .font(.inspectorValue)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .foregroundStyle(selected ? Palette.label : .secondary)
+                .padding(.horizontal, InspectorMetrics.fieldInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .inspectorField()
+                .overlay {
+                    if selected {
+                        Capsule().strokeBorder(Palette.accent, lineWidth: 1.5)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 /// Ad-hoc chain builder opened when files drop onto the Stage Tray tile.
 struct DropStageTrayView: View {
     static let width: CGFloat = 376
@@ -116,9 +171,7 @@ struct DropStageTrayView: View {
         VStack(alignment: .leading, spacing: DS.Space.m) {
             header
             stagedFilesStrip
-            Divider()
             stepControls
-            Divider()
             saveRow
             footerButtons
         }
@@ -179,52 +232,35 @@ struct DropStageTrayView: View {
     private var stepControls: some View {
         VStack(alignment: .leading, spacing: DS.Space.m) {
             VStack(alignment: .leading, spacing: 4) {
-                sectionLabel("1 · Resize")
-                Picker("Resize", selection: $resize) {
-                    ForEach(DropResizeLimit.allCases) { limit in
-                        Text(limit.title).tag(limit)
-                    }
+                sectionLabel("Resize")
+                DropInspectorSegments("Resize", options: DropResizeLimit.allCases, selection: $resize) {
+                    $0 == .original ? $0.title : String($0.rawValue)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                sectionLabel("2 · Optimize & Format")
-                Picker("Format", selection: $format) {
-                    Text("Same Format").tag(ShelfOptimization.Format.same)
-                    Text("WebP").tag(ShelfOptimization.Format.webP)
-                    Text("JPEG").tag(ShelfOptimization.Format.jpeg)
+                sectionLabel("Optimize & Format")
+                DropInspectorSegments("Format", options: ShelfOptimization.Format.allCases, selection: $format) {
+                    switch $0 {
+                    case .same: "Same Format"
+                    case .webP: "WebP"
+                    case .jpeg: "JPEG"
+                    }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
 
                 if format == .webP {
-                    Picker("WebP Mode", selection: $webPMode) {
-                        ForEach(DropWebPMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
+                    DropInspectorSegments("WebP mode", options: DropWebPMode.allCases, selection: $webPMode, title: \.title)
                 }
 
                 if format != .same && finish != .replaceOriginals {
-                    Toggle("Also keep optimized original", isOn: $keepOptimizedOriginal)
-                        .font(DS.TypeScale.label)
-                        .controlSize(.small)
+                    InspectorToggleRow("Also keep optimized original", isOn: $keepOptimizedOriginal)
                 }
 
-                Toggle("Extract text (OCR)", isOn: $extractOCRText)
-                    .font(DS.TypeScale.label)
-                    .controlSize(.small)
+                InspectorToggleRow("Extract text (OCR)", isOn: $extractOCRText)
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                sectionLabel("3 · Finish With")
+                sectionLabel("Destination")
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
                     finishChip(.saveBeside)
                     finishChip(.saveToFolder(path: nil))
@@ -243,37 +279,21 @@ struct DropStageTrayView: View {
     }
 
     private func finishChip(_ option: DropPipelineFinish) -> some View {
-        let selected = finish.kind == option.kind
-        return Button {
+        DropDestinationButton(finish: option, selected: finish.kind == option.kind) {
             finish = option
             if option == .replaceOriginals { keepOptimizedOriginal = false }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: option.symbol)
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(option.title)
-                    .font(DS.TypeScale.label.weight(selected ? .semibold : .medium))
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(selected ? Palette.onAccent : Palette.label)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(selected ? Palette.accent : Palette.selectedFill,
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .buttonStyle(.plain)
     }
 
     private var saveRow: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Toggle("Save as preset", isOn: $saveAsPreset)
-                .font(DS.TypeScale.label)
-                .controlSize(.small)
+            InspectorToggleRow("Save as preset", isOn: $saveAsPreset)
             if saveAsPreset {
                 TextField(draftPipeline.derivedName, text: $presetName)
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.small)
+                    .textFieldStyle(.plain)
+                    .font(DS.TypeScale.body)
+                    .padding(.horizontal, InspectorMetrics.fieldInset)
+                    .inspectorField()
             }
         }
     }
@@ -299,9 +319,10 @@ struct DropStageTrayView: View {
     }
 
     private func sectionLabel(_ title: String) -> some View {
-        Text(title.uppercased())
-            .font(.system(size: 9.5, weight: .bold))
-            .foregroundStyle(Palette.secondaryLabel)
+        Text(title)
+            .font(.inspectorSectionHeader)
+            .foregroundStyle(Palette.label)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
