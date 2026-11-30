@@ -209,25 +209,27 @@ final class AgentLiveBackend: AgentBackend {
 
     func latestAgentPrompt() -> AgentPromptInfo? {
         let directory = RecordingAgentPromptWriter.directoryURL()
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let data = try? Data(contentsOf: directory.appendingPathComponent("latest.json")),
-              let latest = try? decoder.decode(RecordingAgentPromptWriter.Latest.self, from: data),
-              FileManager.default.fileExists(atPath: URL(fileURLWithPath: latest.path).appendingPathComponent("prompt.md").path)
-        else { return nil }
-        return AgentPromptInfo(folder: URL(fileURLWithPath: latest.path, isDirectory: true), title: latest.title,
-                               recording: latest.recording, time: latest.time)
+        guard let latest = RecordingAgentPromptWriter.latest(in: directory), latest.path.hasPrefix("/") else { return nil }
+        return Self.promptInfo(at: URL(fileURLWithPath: latest.path, isDirectory: true))
+    }
+
+    private static func promptInfo(at folder: URL) -> AgentPromptInfo? {
+        let directory = RecordingAgentPromptWriter.directoryURL()
+        guard let ownership = RecordingAgentPromptWriter.evidenceOwnership(of: folder, in: directory) else { return nil }
+        return AgentPromptInfo(folder: folder, title: ownership.title, recording: ownership.recording, time: ownership.time)
     }
 
     /// The Library's Agent Prompt export, which also plays the ready chime.
-    func exportAgentPrompt(_ item: AgentItem) async throws -> AgentPromptInfo {
+    func exportAgentPrompt(_ item: AgentItem, shouldPublish: @escaping @MainActor @Sendable () -> Bool) async throws -> AgentPromptInfo {
         guard let session = CaptureLibraryModel.shared.items.first(where: { $0.id == item.id })?.session else {
             throw AgentToolError("That recording is gone from the Library.")
         }
-        guard await CaptureLibraryModel.shared.exportBugReport(session, reveals: false), let latest = latestAgentPrompt() else {
-            throw AgentToolError(CaptureLibraryModel.shared.errorMessage ?? "The export failed.")
+        guard let folder = await CaptureLibraryModel.shared.exportBugReport(session, reveals: false, shouldPublish: shouldPublish),
+              let exported = Self.promptInfo(at: folder) else {
+            guard shouldPublish() else { throw AgentApprovalEnded() }
+            throw AgentToolError("The Agent Prompt export failed. Check Sukusho for details.")
         }
-        return latest
+        return exported
     }
 
     func messageSource(of item: AgentItem) -> ShareMessageSource {

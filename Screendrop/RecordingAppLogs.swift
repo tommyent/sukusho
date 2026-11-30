@@ -151,13 +151,18 @@ nonisolated struct RecordingAppLogs: Codable, Sendable, Equatable {
         return text
     }
 
-    /// The edited time of a source time, or "cut" when an edit removed it; then the source time.
+    func retained(in timeline: RecordingClipTimeline) -> Self {
+        var retained = self
+        retained.entries.removeAll { timeline.editorTime(forSourceEventTime: $0.time) == nil }
+        return retained
+    }
+
+    /// The edited time of a source time, then the source time.
     private static func stamp(_ time: Double, timeline: RecordingClipTimeline?) -> String {
         let source = RecordingAgentPromptPlan.timestamp(time)
         guard let timeline else { return source }
-        let kept = timeline.segments.contains { time >= $0.sourceStart && time < $0.sourceEnd }
-        let edited = kept ? timeline.editorTime(forSourceTime: time).map(RecordingAgentPromptPlan.timestamp) : nil
-        return "\(edited ?? "cut      ") [\(source)]"
+        let edited = timeline.editorTime(forSourceEventTime: time).map(RecordingAgentPromptPlan.timestamp)
+        return "\(edited ?? source) [\(source)]"
     }
 
     /// `logs.txt`: a header, then one line per entry. With a timeline, times are the edited
@@ -167,7 +172,7 @@ nonisolated struct RecordingAppLogs: Codable, Sendable, Equatable {
         if let failure { text += "The log couldn't be read: \(failure)\n" }
         text += countsLine + " Info and debug messages aren't included.\n"
         text += timeline == nil ? "Times are on the screen recording.\n\n"
-            : "Times are on the edited recording, then the screen recording's own clock in brackets; \"cut\" marks a part that was cut.\n\n"
+            : "Times are on the edited recording, then the screen recording's own clock in brackets.\n\n"
         for entry in entries {
             let source = entry.subsystem.isEmpty ? "-" : entry.subsystem + (entry.category.isEmpty ? "" : " (\(entry.category))")
             let message = entry.message.components(separatedBy: .newlines).joined(separator: "\n    ")

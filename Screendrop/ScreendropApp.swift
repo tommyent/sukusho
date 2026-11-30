@@ -195,7 +195,7 @@ struct ScreendropApp: App {
                     // With Include app logs on, the user sees the log and chooses before it joins the prompt.
                     await RecordingAppLogsReview.collect(for: session)
                     // The Library comes forward to say why it failed; the bar is gone and the app was behind.
-                    if await !CaptureLibraryModel.shared.exportBugReport(session) { CaptureLibraryModel.shared.show() }
+                    if await CaptureLibraryModel.shared.exportBugReport(session) == nil { CaptureLibraryModel.shared.show() }
                     return
                 }
                 ScreenshotPreviewStack.shared.addVideo(url: historyURL)

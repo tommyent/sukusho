@@ -10,7 +10,7 @@
 
 import Foundation
 
-/// What a tool needs the owner's yes for. Reading never asks.
+/// What a tool needs the owner's yes for.
 nonisolated enum AgentGroup: String, Sendable {
     /// Share, gallery, file request, delete, link changes, closing a request.
     case publish
@@ -18,12 +18,16 @@ nonisolated enum AgentGroup: String, Sendable {
     case capture
     /// Listing, reading and restoring clipboard history: what the owner copied, unlike the Library, asks.
     case clipboard
+    case agentPromptRead
+    case agentPromptExport
 
     var title: String {
         switch self {
         case .publish: "Share and delete"
         case .capture: "Capture the screen"
         case .clipboard: "Read my clipboard history"
+        case .agentPromptRead: "Read Agent Prompt evidence"
+        case .agentPromptExport: "Export Agent Prompt evidence"
         }
     }
 }

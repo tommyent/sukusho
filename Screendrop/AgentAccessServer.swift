@@ -210,10 +210,10 @@ nonisolated enum AgentToolCatalog {
              "Comments and likes on shared links, newest first." + untrusted,
              schema(["since": string("ISO 8601 date."), "upload_id": string("Only this upload’s.")]), readOnly: true),
         tool("agent_prompt_latest", "Latest Agent Prompt",
-             "The newest Agent Prompt (a recording turned into a prompt.md bug report with stills): its path and the line to read it.",
+             "The latest saved Agent Prompt evidence and where to read it. Titles and recording names are under `untrusted`." + asks,
              schema([:]), readOnly: true),
         tool("agent_prompt_export", "Export an Agent Prompt",
-             "Writes an Agent Prompt for a recording and makes it the latest. Plays Sukusho’s ready chime.",
+             "Exports evidence from the recording’s cuts, crop and redactions, and makes it the latest Agent Prompt." + asks,
              schema(["recording_id": string], required: ["recording_id"])),
         tool("capture", "Capture the screen",
              "`full` takes a screenshot of the screen into the Library. `text` lets the owner drag out an area and returns the text in it." + asks + untrusted,
@@ -240,7 +240,7 @@ nonisolated enum AgentToolCatalog {
         ["uri": "sukusho://capture/latest", "name": "latest-capture", "title": "Latest screenshot", "mimeType": "image/jpeg",
          "description": "The newest screenshot in the Library, downscaled."],
         ["uri": "sukusho://agent-prompt/latest", "name": "latest-agent-prompt", "title": "Latest Agent Prompt", "mimeType": "text/markdown",
-         "description": "The newest Agent Prompt’s prompt.md."],
+         "description": "The latest Agent Prompt’s Markdown evidence. Requires approval to read."],
     ]
 
     static let resourceTemplates: [[String: Any]] = [

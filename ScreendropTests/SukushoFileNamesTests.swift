@@ -18,8 +18,6 @@ struct SukushoFileNamesTests {
         #expect(SukushoFileNames.recordingDate(inName: "Holiday_" + name.dropFirst("Sukusho_".count)) == nil)
         #expect(SukushoFileNames.recordingDate(inName: "Sukusho") == nil)
 
-        #expect(RecordingAgentPromptWriter.recordingID(ofFolder: RecordingAgentPromptWriter.folderName(name)) == "9A5457")
-        #expect(RecordingAgentPromptWriter.recordingID(ofFolder: RecordingAgentPromptWriter.folderName(legacy)) == "9A5457")
     }
 
     @Test func bothRecordingExtensionsAreRecordings() {

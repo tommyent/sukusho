@@ -26,7 +26,7 @@ struct AgentsSettingsPane: View {
                         .foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("Apps such as Claude Code or Codex can add screenshots, share them, request files, read feedback and use your clipboard history. Sukusho asks you first, in its own window, before anything is shared, deleted or captured, and before an app reads your clipboard history. Apps never get your Cloud token or Library files.")
+                Text("Apps such as Claude Code or Codex can add screenshots, share them, request files, read feedback and use your clipboard history. Sukusho asks in its own window before an app shares, deletes, captures, reads clipboard history, or exports or reads Agent Prompt evidence. Apps never get your Cloud token or original Library files.")
             }
 
             if access.isEnabled {

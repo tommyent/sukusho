@@ -262,16 +262,13 @@ struct RecordingStepsTests {
         try await makeSecretMovie(at: movie)
         let secretPlan = RecordingAgentPromptPlan(
             title: "Secret", timeline: .full(sourceDuration: 2), cues: [], words: [],
-            capture: PointerCaptureFile(presses: [.init(time: 0.5, x: 0.1, y: 0.1, button: 0, phase: .down)]),
-            files: .init(screen: movie, input: nil)
+            capture: PointerCaptureFile(presses: [.init(time: 0.5, x: 0.1, y: 0.1, button: 0, phase: .down)])
         )
         let redaction = RecordingRedaction(
             start: 0, end: 2, rect: CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8), mode: .blur, strength: 1.0
         )
 
-        // Baseline: unredacted prompt lists raw screen.mov; redacted prompt omits it from Source files.
-        #expect(secretPlan.markdown(frameTimes: [0.5], sourceStills: true).contains(movie.path))
-        #expect(!secretPlan.markdown(frameTimes: [0.5], sourceStills: true, hasRedactions: true).contains(movie.path))
+        #expect(!secretPlan.markdown(frameTimes: [0.5], sourceStills: true).contains(movie.path))
 
         // Baseline: without redaction the secret block at (82, 120) is bright red.
         let unredactedStill = try #require(try await RecordingSteps.stills(plan: secretPlan, master: movie).first ?? nil)

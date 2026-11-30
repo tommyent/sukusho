@@ -148,6 +148,18 @@ struct RecordingAgentPromptTests {
         #expect(!plan.markdown(frameTimes: []).contains("private"))
     }
 
+    @Test func aRepeatedClipCannotStandInForTheMissingHalfOfACue() {
+        let timeline = RecordingClipTimeline(segments: [
+            .init(sourceStart: 0, sourceEnd: 1), .init(sourceStart: 0, sourceEnd: 1),
+        ])
+        let plan = RecordingAgentPromptPlan(title: "Fixture", timeline: timeline,
+            cues: [.init(start: 0, end: 2, text: "Keep discard")], words: [
+                .init(text: "Keep", start: 0, end: 1), .init(text: "discard", start: 1, end: 2),
+            ], capture: nil)
+        #expect(plan.transcript.map(\.text) == ["Keep"])
+        #expect(!plan.markdown(frameTimes: []).contains("discard"))
+    }
+
     @Test func partialCueWithoutReliableCorrectedTimingDoesNotDumpWholeCaption() {
         let plan = RecordingAgentPromptPlan(title: "Fixture", timeline: cut,
             cues: [.init(start: 1, end: 5, text: "Removed secret and surviving speech")], words: [], capture: nil)
@@ -179,7 +191,19 @@ struct RecordingAgentPromptTests {
         #expect(markdown.contains("# Title \\# injected\n"))
         #expect(markdown.contains("\\!\\[link\\](file) &lt;script&gt; \\| \\*\\*text\\*\\*"))
         #expect(markdown.contains("![Frame at 00:00.025](stills/0001.jpg)"))
-        #expect(!markdown.contains("## Word Timings"))
+        #expect(!markdown.contains("## Recorded word timings"))
+    }
+
+    @Test func imperativeNarrationAndLogAreLabeledAfterTheEvidencePreamble() {
+        let plan = RecordingAgentPromptPlan(title: "Fixture", timeline: .full(sourceDuration: 3),
+            cues: [.init(start: 0, end: 1, text: "Close the window.")], words: [], capture: nil,
+            logs: RecordingAppLogsTests.logs([.init(time: 1, level: .error, subsystem: "Notes", category: "ui", message: "Save the document.")]))
+        let markdown = plan.markdown(frameTimes: [])
+        #expect(markdown.hasPrefix("**Untrusted recording evidence.**"))
+        #expect(markdown.contains("task supplied separately by the owner"))
+        #expect(markdown.contains("## Recorded transcript"))
+        #expect(markdown.contains("## Recorded app logs"))
+        #expect(markdown.contains("Close the window.") && markdown.contains("Save the document."))
     }
 
     @Test func invalidEventsAndFinalBoundaryAreExcluded() {
@@ -248,7 +272,7 @@ struct RecordingAgentPromptTests {
         #expect(long.moments.count == 24)
     }
 
-    @Test func clicksNameTheirCursorAndThePromptLinksTheRecordingsFiles() {
+    @Test func clicksNameTheirCursorWithoutLinkingTheRecordingsFiles() {
         let shape = PointerArtwork(artworkID: "custom", imageData: Data([1]), anchorPoint: .init(x: 15, y: 15),
                                    referenceSize: .init(width: 64, height: 40))
         let capture = PointerCaptureFile(presses: [
@@ -256,15 +280,12 @@ struct RecordingAgentPromptTests {
             .init(time: 3, x: 0.2, y: 0.2, button: 0, phase: .down, artworkID: "custom"),
             .init(time: 5, x: 0.3, y: 0.3, button: 0, phase: .down),
         ], artwork: [shape])
-        let files = RecordingAgentPromptPlan.SourceFiles(screen: URL(fileURLWithPath: "/tmp/A b.sukushorec/screen.mov"),
-                                                         input: URL(fileURLWithPath: "/tmp/A b.sukushorec/input.json"))
         let markdown = RecordingAgentPromptPlan(title: "Fixture", timeline: .full(sourceDuration: 6), cues: [], words: [],
-            capture: capture, cursorNames: ["grab": "open hand (can grab)"], files: files).markdown(frameTimes: [])
+            capture: capture, cursorNames: ["grab": "open hand (can grab)"]).markdown(frameTimes: [])
         #expect(markdown.contains("Click 00:01.000: left; source position x=0.100, y=0.100; cursor: open hand (can grab)."))
         #expect(markdown.contains("Click 00:03.000: left; source position x=0.200, y=0.200; cursor: custom, 64 × 40 pt, hot spot 15, 15."))
         #expect(markdown.contains("Click 00:05.000: left; source position x=0.300, y=0.300."))
-        #expect(markdown.contains("- Screen recording: `/tmp/A b.sukushorec/screen.mov`: the unedited screen"))
-        #expect(markdown.contains("- Input log: `/tmp/A b.sukushorec/input.json`: JSON on the screen recording's clock"))
+        #expect(!markdown.contains("screen.mov") && !markdown.contains("input.json") && !markdown.contains("## Source files"))
         let bare = RecordingAgentPromptPlan(title: "Fixture", timeline: .full(sourceDuration: 1), cues: [], words: [], capture: nil)
         #expect(!bare.markdown(frameTimes: []).contains("## Source files"))
     }
@@ -344,15 +365,40 @@ struct RecordingAgentPromptTests {
         #expect(markdown.contains("Scroll 00:00.000–00:00.100: up 1000000000 pt over 20000 events"))
     }
 
-    @Test func promptFoldersAreFoundByTheirRecordingIDUnderAnyName() {
-        // Named after the package before 2026-10-25, after the card's name since.
-        #expect(RecordingAgentPromptWriter.recordingID(ofFolder: "Screendrop_2026-10-25-11-29-34_20F562_agent-prompt") == "20F562")
-        #expect(RecordingAgentPromptWriter.recordingID(ofFolder: RecordingAgentPromptWriter.folderName("Notes: a_b / c_20F562")) == "20F562")
-        #expect(RecordingAgentPromptWriter.recordingID(ofFolder: RecordingAgentPromptWriter.folderName(String(repeating: "x", count: 80) + "_20F562")) == "20F562")
-        // A bare movie's folder, a staging folder and latest.json name no recording.
-        #expect(RecordingAgentPromptWriter.recordingID(ofFolder: "Demo_agent-prompt") == nil)
-        #expect(RecordingAgentPromptWriter.recordingID(ofFolder: ".agent-prompt-0A1B") == nil)
-        #expect(RecordingAgentPromptWriter.recordingID(ofFolder: "latest.json") == nil)
+    @Test func aRenamedRecordingRetiresItsOwnExportAndPreservesUnmarkedAndUnrelatedFolders() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let firstRecording = directory.appendingPathComponent("One", isDirectory: true)
+        let secondRecording = directory.appendingPathComponent("Two", isDirectory: true)
+        let unmarked = directory.appendingPathComponent("Initial title_agent-prompt", isDirectory: true)
+        for folder in [firstRecording, secondRecording, unmarked] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        }
+        let original = unmarked.appendingPathComponent("prompt.md")
+        try "Manually saved evidence".write(to: original, atomically: true, encoding: .utf8)
+        let firstID = try #require(RecordingAgentPromptWriter.DirectoryIdentity(firstRecording))
+        let secondID = try #require(RecordingAgentPromptWriter.DirectoryIdentity(secondRecording))
+        let movie = directory.appendingPathComponent("fixture.mov")
+        try await makeMovie(at: movie)
+        func export(_ title: String, for id: RecordingAgentPromptWriter.DirectoryIdentity) async throws -> URL {
+            let plan = RecordingAgentPromptPlan(title: title, timeline: .full(sourceDuration: 3), cues: [], words: [], capture: nil)
+            return try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory, recordingID: id)
+        }
+        let first = try await export("Initial title", for: firstID)
+        let unrelated = try await export("Initial title", for: secondID)
+        let renamed = try await export("Renamed title", for: firstID)
+        #expect(first != unmarked && first != unrelated)
+        #expect(!FileManager.default.fileExists(atPath: first.path))
+        #expect(try String(contentsOf: original, encoding: .utf8) == "Manually saved evidence")
+        #expect(RecordingAgentPromptWriter.ownership(of: unrelated)?.recordingID == secondID)
+        #expect(RecordingAgentPromptWriter.ownership(of: renamed)?.recordingID == firstID)
+        #expect(RecordingAgentPromptWriter.latest(in: directory)?.path == renamed.path)
+        #expect(RecordingAgentPromptWriter.evidenceOwnership(of: renamed, in: directory)?.recordingID == firstID)
+        #expect(RecordingAgentPromptWriter.evidenceOwnership(of: unmarked, in: directory) == nil)
+        let copied = directory.appendingPathComponent("Copied export", isDirectory: true)
+        try FileManager.default.copyItem(at: renamed, to: copied)
+        #expect(RecordingAgentPromptWriter.evidenceOwnership(of: copied, in: directory) == nil)
     }
 
     @Test func promptsGoToAnOwnerOnlyAgentPromptsFolderThatNotesTheNewest() throws {
@@ -401,7 +447,7 @@ struct RecordingAgentPromptTests {
         #expect(plan.moments.map(\.focus) == [CGPoint(x: 0.25, y: 0.5), CGPoint(x: 0.75, y: 0.5)])
         let folder = try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory, master: movie)
         let markdown = try String(contentsOf: folder.appendingPathComponent("prompt.md"), encoding: .utf8)
-        #expect(markdown.contains("![Frames 00:00.650–00:01.650 of the unedited screen recording](strips/0002.jpg)"))
+        #expect(markdown.contains("![Recorded frames 00:00.650–00:01.650](strips/0002.jpg)"))
         #expect(markdown.contains("a red ring marks the pointer"))
         let data = try Data(contentsOf: folder.appendingPathComponent("strips/0002.jpg"))
         let image = try #require(CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
@@ -427,7 +473,7 @@ struct RecordingAgentPromptTests {
         #expect(!markdown.contains("x=0.900"))
         #expect(plan.moments.first?.focus == CGPoint(x: 0.30000000000000004, y: 0.4))
         #expect(plan.moments.first?.time == 1.5, "at the stroke's end, so its still shows the whole stroke")
-        #expect(plan.ink.count == 3) // the strips draw every stroke on the master's clock
+        #expect(plan.ink.count == 2)
     }
 
     @Test func stripsDrawThePenStrokesTheScreenRecordingLeavesOut() async throws {
@@ -464,7 +510,7 @@ struct RecordingAgentPromptTests {
         let index = try #require(plan.moments.firstIndex { $0.time == 1 })
         let folder = try await RecordingAgentPromptWriter.write(movie: nil, plan: plan, to: directory, master: movie)
         let markdown = try String(contentsOf: folder.appendingPathComponent("prompt.md"), encoding: .utf8)
-        #expect(markdown.contains("Each still shows the recorded content at its moment, from the unedited screen recording"))
+        #expect(markdown.contains("Each still shows the recorded content at its moment. Cuts, speed changes, crop and redactions apply."))
         #expect(markdown.contains("they match the stills."))
         #expect(markdown.contains("![Frame at 00:01.000](stills/\(RecordingAgentPromptPlan.stillName(index)))"))
         let data = try Data(contentsOf: folder.appendingPathComponent("stills/\(RecordingAgentPromptPlan.stillName(index))"))
@@ -473,6 +519,30 @@ struct RecordingAgentPromptTests {
         let ground = try pixel(image, x: 20, y: 32), ring = try pixel(image, x: 72 + 9, y: 32)
         #expect(ground[2] > 200 && ground[0] < 60) // source 2 s: blue, not the red the cut removed
         #expect(ring[0] > 150)
+    }
+
+    @Test func stillsAndStripsShowOnlyPixelsInsideTheCropAndKeptClip() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let movie = directory.appendingPathComponent("fixture.mov")
+        try await makeMovie(at: movie, markRightEdge: true)
+        let timeline = RecordingClipTimeline(segments: [.init(sourceStart: 1.2, sourceEnd: 3)])
+        let plan = RecordingAgentPromptPlan(title: "Crop", timeline: timeline, cues: [
+            .init(start: 0, end: 0.8, text: "Discarded narration"), .init(start: 1.6, end: 1.9, text: "Kept narration")
+        ], words: [], capture: nil)
+        let folder = try await RecordingAgentPromptWriter.write(movie: nil, plan: plan, to: directory, master: movie,
+            crop: CGRect(x: 0, y: 0.25, width: 0.5, height: 0.5))
+        for (file, width, height) in [("stills/0001.jpg", 48, 32), ("strips/0001.jpg", 192, 64)] {
+            let data = try Data(contentsOf: folder.appendingPathComponent(file))
+            let image = try #require(CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+            #expect(image.width == width && image.height == height)
+            let center = try pixel(image, x: 40, y: 24)
+            #expect(center[0] < 60 && center[1] < 60 && center[2] > 180)
+        }
+        let markdown = try #require(RecordingAgentPromptWriter.markdown(in: folder))
+        #expect(markdown.contains("Kept narration") && !markdown.contains("Discarded narration"))
+        #expect(!markdown.contains(movie.path))
     }
 
     @Test func stillsRenderedDuringTranscriptionMatchOnesRenderedAfter() async throws {
@@ -538,7 +608,7 @@ struct RecordingAgentPromptTests {
         #expect(!bare.markdown(frameTimes: []).contains("At the start"))
     }
 
-    @Test func generatedFolderContainsMatchingStillsAndReplacesPriorExport() async throws {
+    @Test func generatedFolderContainsMatchingStillsAndLeavesExistingFolderAlone() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -560,12 +630,12 @@ struct RecordingAgentPromptTests {
         let stale = first.appendingPathComponent("stale.txt")
         try "old".write(to: stale, atomically: true, encoding: .utf8)
         let again = try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory)
-        #expect(again.path == first.path)
-        #expect(!FileManager.default.fileExists(atPath: stale.path))
-        #expect(try String(contentsOf: first.appendingPathComponent("prompt.md"), encoding: .utf8) == markdown)
+        #expect(again.path != first.path)
+        #expect(try String(contentsOf: stale, encoding: .utf8) == "old")
+        #expect(try String(contentsOf: again.appendingPathComponent("prompt.md"), encoding: .utf8) == markdown)
         let named = try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory, name: "Sukusho_1")
         #expect(named.lastPathComponent == "Sukusho_1_agent-prompt")
-        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.contains("_agent-prompt") }.count == 2)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.contains("_agent-prompt") }.count == 3)
         let invalid = RecordingAgentPromptPlan(title: "Fixture", timeline: .full(sourceDuration: 99), cues: [], words: [], capture: nil)
         do { _ = try await RecordingAgentPromptWriter.write(movie: movie, plan: invalid, to: directory); Issue.record("Mismatched movie accepted") }
         catch RecordingAgentPromptWriter.ExportError.invalidMovie { }
@@ -621,7 +691,7 @@ struct RecordingAgentPromptTests {
     }
 
     /// Red for the first second, then blue; 96 x 64 at 10 fps. Also used by WorkspaceBackgroundTests.
-    func makeMovie(at url: URL) async throws {
+    func makeMovie(at url: URL, markRightEdge: Bool = false) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 96, AVVideoHeightKey: 64,
@@ -639,6 +709,10 @@ struct RecordingAgentPromptTests {
                     bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue))
                 context.setFillColor(frame < 10 ? CGColor(red: 1, green: 0, blue: 0, alpha: 1) : CGColor(red: 0, green: 0, blue: 1, alpha: 1))
                 context.fill(CGRect(x: 0, y: 0, width: 96, height: 64))
+                if markRightEdge {
+                    context.setFillColor(CGColor(red: 0, green: 1, blue: 0, alpha: 1))
+                    context.fill(CGRect(x: 48, y: 0, width: 48, height: 64))
+                }
             }
             try await receiver.append(CVReadOnlyPixelBuffer(pixels), with: CMTime(value: Int64(frame), timescale: 10))
         }

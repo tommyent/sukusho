@@ -94,7 +94,7 @@ protocol AgentBackend: AnyObject {
     /// After links changed or went (`deleted`: upload and gallery IDs): the Library's cards and Cloud pages catch up.
     func cloudDidChange(deleted: Set<String>, worker: String)
     func latestAgentPrompt() -> AgentPromptInfo?
-    func exportAgentPrompt(_ item: AgentItem) async throws -> AgentPromptInfo
+    func exportAgentPrompt(_ item: AgentItem, shouldPublish: @escaping @MainActor @Sendable () -> Bool) async throws -> AgentPromptInfo
     func capture(_ mode: AgentCaptureMode) async -> AgentCaptureOutcome
     /// What Share Options' Draft message writes from: a recording's summary and chapters.
     func messageSource(of item: AgentItem) -> ShareMessageSource
@@ -270,7 +270,7 @@ final class AgentToolbox {
         case "resources/templates/list": return .success(["resourceTemplates": AgentToolCatalog.resourceTemplates])
         case "resources/read":
             guard let uri = params["uri"] as? String else { return .failure(AgentToolError("uri is required.")) }
-            return await readResource(uri)
+            return await readResource(uri, session: session)
         case "tools/call":
             guard let name = params["name"] as? String else { return .failure(AgentToolError("name is required.")) }
             let arguments = params["arguments"] as? [String: Any] ?? [:]
@@ -327,8 +327,8 @@ final class AgentToolbox {
             case "received_list": return try await receivedList(raw)
             case "received_download": return try await receivedDownload(raw)
             case "feedback_list": return try await feedbackList(raw)
-            case "agent_prompt_latest": return try agentPromptLatest(raw)
-            case "agent_prompt_export": return try await agentPromptExport(raw)
+            case "agent_prompt_latest": return try await agentPromptLatest(raw, session: session)
+            case "agent_prompt_export": return try await agentPromptExport(raw, session: session)
             case "capture": return try await capture(raw, session)
             case "clipboard_list": return try await clipboardList(raw, session)
             case "clipboard_get": return try await clipboardGet(raw, session)
@@ -996,23 +996,41 @@ final class AgentToolbox {
 
     // MARK: Agent Prompt and capture
 
-    private func agentPromptLatest(_ raw: [String: Any]) throws -> ToolResult {
+    private func approveAgentPromptRead(_ session: AgentSession) async -> Approval? {
+        let approval = authorization(for: session)
+        let ask = AgentAsk(agent: session.agent, group: .agentPromptRead, action: "read the latest Agent Prompt",
+                           details: ["It can read the saved evidence from the last export. Export again to include newer edits."])
+        return await approve(.agentPromptRead, session: session, ask: ask) == nil ? nil : approval
+    }
+
+    private func agentPromptLatest(_ raw: [String: Any], session: AgentSession) async throws -> ToolResult {
         _ = try AgentArguments(raw, allowed: [])
+        guard let approval = await approveAgentPromptRead(session), isCurrent(approval), grants.checkAccess() else { return .denied }
         guard let latest = backend.latestAgentPrompt() else { return ToolResult(object: ["status": "none"], summary: "none") }
         return ToolResult(object: Self.prompt(latest), summary: "latest")
     }
 
-    private func agentPromptExport(_ raw: [String: Any]) async throws -> ToolResult {
+    private func agentPromptExport(_ raw: [String: Any], session: AgentSession) async throws -> ToolResult {
         let args = try AgentArguments(raw, allowed: ["recording_id"])
         let item = try find(try args.required("recording_id"))
         guard item.kind == "recording" else { throw AgentToolError("Agent Prompt is for recordings; this is a \(item.kind).") }
-        return ToolResult(object: Self.prompt(try await backend.exportAgentPrompt(item)), summary: "exported")
+        let ask = AgentAsk(agent: session.agent, group: .agentPromptExport, action: "export evidence from a Library recording",
+                           details: [item.title, "The export contains edited frames and recorded evidence. A session approval covers other recordings too."])
+        let approval = authorization(for: session)
+        guard await approve(.agentPromptExport, session: session, ask: ask) != nil, isCurrent(approval), grants.checkAccess()
+        else { return .denied }
+        let shouldPublish: @MainActor @Sendable () -> Bool = { self.isCurrent(approval) && self.grants.checkAccess() }
+        let exported = try await backend.exportAgentPrompt(item, shouldPublish: shouldPublish)
+        guard shouldPublish() else { return .denied }
+        return ToolResult(object: Self.prompt(exported), summary: "exported")
     }
 
     static func prompt(_ info: AgentPromptInfo) -> [String: Any] {
         let prompt = info.folder.appendingPathComponent("prompt.md").path
-        return ["status": "ready", "title": info.title, "recording": info.recording, "written_at": iso(info.time),
-                "folder": info.folder.path, "prompt_path": prompt, "read_line": "Read \"\(prompt)\" and follow it."]
+        return ["status": "ready", "written_at": iso(info.time), "folder": info.folder.path,
+                "prompt_path": prompt, "read_line": RecordingAgentPromptPlan.readLine(info.folder),
+                "untrusted": AgentUntrusted.wrap(["title": info.title, "recording": info.recording],
+                                               note: RecordingAgentPromptPlan.evidencePreamble.trimmingCharacters(in: .whitespacesAndNewlines))]
     }
 
     private func capture(_ raw: [String: Any], _ session: AgentSession) async throws -> ToolResult {
@@ -1117,11 +1135,14 @@ final class AgentToolbox {
 
     // MARK: Resources
 
-    private func readResource(_ uri: String) async -> Result<[String: Any], AgentToolError> {
+    private func readResource(_ uri: String, session: AgentSession) async -> Result<[String: Any], AgentToolError> {
         if uri == "sukusho://agent-prompt/latest" {
+            guard let approval = await approveAgentPromptRead(session), isCurrent(approval), grants.checkAccess() else {
+                return .failure(AgentToolError("Sukusho’s owner didn’t allow this."))
+            }
             guard let latest = backend.latestAgentPrompt(),
-                  let text = try? String(contentsOf: latest.folder.appendingPathComponent("prompt.md"), encoding: .utf8) else {
-                return .failure(AgentToolError("There’s no Agent Prompt yet."))
+                  let text = RecordingAgentPromptWriter.markdown(in: latest.folder) else {
+                return .failure(AgentToolError("Export an Agent Prompt to make evidence available."))
             }
             return .success(["contents": [["uri": uri, "mimeType": "text/markdown", "text": text]]])
         }

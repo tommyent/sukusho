@@ -132,12 +132,13 @@ extension CaptureLibraryModel {
                     continue
                 }
                 do {
+                    let promptRecordingID = item.session.flatMap { RecordingAgentPromptWriter.DirectoryIdentity($0.directoryURL) }
                     try await CaptureLibraryFiles.trash(item)
                     removedIDs.formUnion(item.historyIDs)
                     removedEntries.insert(item.id)
                     if let session = item.session {
                         ScreenshotPreviewStack.shared.dismissRecordingSession(session.directoryURL)
-                        AgentPromptIndex.shared.trash(for: session)
+                        if let promptRecordingID { AgentPromptIndex.shared.trash(for: promptRecordingID) }
                     } else {
                         let cards = ScreenshotPreviewStack.shared.items.filter { $0.url.standardizedFileURL == item.fileURL.standardizedFileURL }
                         for card in cards { ScreenshotPreviewStack.shared.dismiss(id: card.id) }
@@ -407,7 +408,7 @@ extension CaptureLibraryModel {
 
     private func exportAgentPrompt(_ item: CaptureLibraryItem) {
         guard !isBusy, let session = item.session else { return }
-        run("Exporting bug report…") { try await self.writeAgentPrompt(session, id: item.id) }
+        run("Exporting bug report…") { _ = try await self.writeAgentPrompt(session, id: item.id) }
     }
 
     private func exportGuide(_ session: RecordingSession) {
@@ -415,30 +416,40 @@ extension CaptureLibraryModel {
     }
 
     /// A Bug report take, as soon as it stops (the Library may not be open), or an agent's
-    /// export, which leaves Finder alone. False when it failed, with the reason in `errorMessage`.
-    func exportBugReport(_ session: RecordingSession, reveals: Bool = true) async -> Bool {
+    /// export, which leaves Finder alone. An export failure appears in `errorMessage`.
+    func exportBugReport(_ session: RecordingSession, reveals: Bool = true,
+                         shouldPublish: @escaping @MainActor @Sendable () -> Bool = { true }) async -> URL? {
         // One Library operation at a time, as from its menus: Trash or another export waits, and the status bar shows it.
-        while isBusy { try? await Task.sleep(for: .milliseconds(250)) }
+        while isBusy {
+            guard shouldPublish(), !Task.isCancelled else { return nil }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        guard shouldPublish(), !Task.isCancelled else { return nil }
         operationTitle = "Exporting bug report…"
         defer { operationTitle = nil }
         do {
-            try await writeAgentPrompt(session, id: "recording:" + session.directoryURL.standardizedFileURL.path, reveals: reveals)
-            return true
+            return try await writeAgentPrompt(session, id: "recording:" + session.directoryURL.standardizedFileURL.path,
+                                              reveals: reveals, shouldPublish: shouldPublish)
+        } catch is AgentApprovalEnded {
+            return nil
         } catch {
             errorMessage = error.localizedDescription
-            return false
+            return nil
         }
     }
 
-    private func writeAgentPrompt(_ session: RecordingSession, id: String, reveals: Bool = true) async throws {
+    private func writeAgentPrompt(_ session: RecordingSession, id: String, reveals: Bool = true,
+                                  shouldPublish: @escaping @MainActor @Sendable () -> Bool = { true }) async throws -> URL {
         let document = try RecordingSessionRenderer.documentForDelivery(for: session)
         let export = AgentPromptExportProgress(id: id)
         agentPromptExport = export
         defer { if agentPromptExport === export { agentPromptExport = nil } }
         let folder = try await RecordingAgentPromptExport.write(session: session, document: document,
-                                                                to: RecordingAgentPromptWriter.centralDirectory()) { progress in
+                                                                to: RecordingAgentPromptWriter.centralDirectory(),
+                                                                shouldPublish: shouldPublish) { progress in
             Task { @MainActor in export.progress = progress }
         }
+        guard shouldPublish() else { throw AgentApprovalEnded() }
         RecordingAgentPromptExport.finished(folder, reveals: reveals)
         savedAgentPrompt = folder
         // Outside the operation, so the Library isn't busy while the mark shows.
@@ -446,6 +457,7 @@ extension CaptureLibraryModel {
             try? await Task.sleep(for: .seconds(8))
             if self.savedAgentPrompt == folder { self.savedAgentPrompt = nil }
         }
+        return folder
     }
 
     /// The circle on a recording's card: a stale prompt exports again, another

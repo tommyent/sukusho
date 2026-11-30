@@ -267,7 +267,7 @@ final class CaptureLibraryModel {
             } onCancel: { scan.cancel() }
             guard !Task.isCancelled else { return }
             let (result, recordingsListed) = scanned
-            AgentPromptIndex.shared.reload()
+            AgentPromptIndex.shared.reload(recordings: result.compactMap(\.session))
             items = Self.titled(result)
             savedNames.removeAll()
             let everyday = result.filter { !$0.isSaved }

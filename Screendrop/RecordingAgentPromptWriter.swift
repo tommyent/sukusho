@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import CoreImage
 import CoreText
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -9,12 +10,14 @@ import UniformTypeIdentifiers
 nonisolated enum RecordingAgentPromptWriter {
     enum ExportError: LocalizedError {
         case invalidMovie
+        case invalidCrop
         case unavailableFrame(Double)
         case jpegFailed
 
         var errorDescription: String? {
             switch self {
             case .invalidMovie: "The rendered recording could not be read."
+            case .invalidCrop: "The recording crop doesn't contain a whole pixel."
             case .unavailableFrame(let time): "No matching frame could be extracted at \(RecordingAgentPromptPlan.timestamp(time))."
             case .jpegFailed: "A recording still could not be saved."
             }
@@ -44,8 +47,9 @@ nonisolated enum RecordingAgentPromptWriter {
     /// The master's stills and strips for `plan`'s moments, ahead of `write`, so the moments
     /// the input log gives render while speech is still being transcribed. Stops when cancelled.
     @concurrent
-    static func prerender(plan: RecordingAgentPromptPlan, master: URL, redactions: [RecordingRedaction] = []) async -> [String: Rendered] {
-        guard let frames = await MasterFrames(url: master, redactions: redactions) else { return [:] }
+    static func prerender(plan: RecordingAgentPromptPlan, master: URL, redactions: [RecordingRedaction] = [],
+                          crop: CGRect? = nil) async -> [String: Rendered] {
+        guard let frames = await MasterFrames(url: master, redactions: redactions, crop: crop) else { return [:] }
         defer {
             frames.generator.cancelAllCGImageGeneration()
             frames.stillGenerator.cancelAllCGImageGeneration()
@@ -60,14 +64,17 @@ nonisolated enum RecordingAgentPromptWriter {
     /// `master` is the unedited screen recording; with it, each moment also
     /// gets a strip of frames around it. Stills come from the edited `movie`,
     /// or, with none, from the master, marked like the strips, or from
-    /// `prerendered` when it has the moment. The folder is named after `name`
-    /// (the plan's title by default), and a later export of the same name replaces it.
+    /// `prerendered` when it has the moment. Occupied names get a numbered alternative.
     @concurrent
     static func write(movie: URL?, plan: RecordingAgentPromptPlan, to directory: URL, name: String? = nil, master: URL? = nil,
-                      redactions: [RecordingRedaction] = [],
+                      redactions: [RecordingRedaction] = [], crop: CGRect? = nil,
                       prerendered: [String: Rendered] = [:],
+                      recording: String? = nil, recordingID: DirectoryIdentity? = nil,
+                      prepareAttachments: @MainActor @Sendable (URL) async throws -> Void = { _ in },
+                      shouldPublish: @MainActor @Sendable () -> Bool = { true },
                       progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> URL {
         try Task.checkCancellation()
+        guard let directoryID = DirectoryIdentity(directory) else { throw CocoaError(.fileWriteNoPermission) }
         var edited: (generator: AVAssetImageGenerator, duration: Double, frameDuration: Double)?
         if let movie {
             let asset = AVURLAsset(url: movie)
@@ -87,14 +94,14 @@ nonisolated enum RecordingAgentPromptWriter {
         defer { edited?.generator.cancelAllCGImageGeneration() }
 
         let staging = directory.appendingPathComponent(".agent-prompt-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: staging) }
         let stills = staging.appendingPathComponent("stills", isDirectory: true)
         try FileManager.default.createDirectory(at: stills, withIntermediateDirectories: false)
         let strips = staging.appendingPathComponent("strips", isDirectory: true)
         // With an edited movie, a master that can't be read only costs the strips.
         var masterFrames: MasterFrames?
-        if let master { masterFrames = await MasterFrames(url: master, redactions: redactions) }
+        if let master { masterFrames = await MasterFrames(url: master, redactions: redactions, crop: crop) }
         defer {
             masterFrames?.generator.cancelAllCGImageGeneration()
             masterFrames?.stillGenerator.cancelAllCGImageGeneration()
@@ -155,41 +162,101 @@ nonisolated enum RecordingAgentPromptWriter {
             progress(Double(index + 1) / Double(plan.moments.count))
         }
         try plan.markdown(frameTimes: frameTimes, strips: stripSpans, sourceStills: edited == nil,
-                          hasRedactions: !redactions.isEmpty,
+                          sourceCropped: crop != nil,
                           omittedForRedaction: omittedForRedaction, stripsOmittedForRedaction: stripsOmittedForRedaction)
             .write(to: staging.appendingPathComponent("prompt.md"), atomically: true, encoding: .utf8)
         if let logs = plan.logs {
             try logs.text(timeline: plan.timeline)
                 .write(to: staging.appendingPathComponent(RecordingAppLogs.exportFileName), atomically: true, encoding: .utf8)
         }
+        try await prepareAttachments(staging)
         try Task.checkCancellation()
-        let destination = directory.appendingPathComponent(folderName(name ?? plan.title), isDirectory: true)
-        do {
-            try FileManager.default.moveItem(at: staging, to: destination)
-        } catch CocoaError.fileWriteFileExists {
-            // One folder per recording: the new export takes the old one's place in one step.
-            _ = try FileManager.default.replaceItemAt(destination, withItemAt: staging)
+        guard let folderID = DirectoryIdentity(staging) else { throw CocoaError(.fileWriteUnknown) }
+        let ownership = Ownership(folderID: folderID, recordingID: recordingID, title: plan.title,
+                                  recording: recording ?? plan.title, time: .now)
+        try JSONEncoder().encode(ownership).write(to: staging.appendingPathComponent(ownershipName), options: .atomic)
+        return try await MainActor.run {
+            try Task.checkCancellation()
+            guard shouldPublish() else { throw AgentApprovalEnded() }
+            guard DirectoryIdentity(directory) == directoryID else { throw CocoaError(.fileWriteNoPermission) }
+            let stem = safeName(name ?? plan.title)
+            for number in 1...10_000 {
+                let leaf = stem + (number == 1 ? "" : "_\(number)") + folderSuffix
+                let destination = directory.appendingPathComponent(leaf, isDirectory: true)
+                if renamex_np(staging.path, destination.path, UInt32(RENAME_EXCL)) == 0 {
+                    if let recordingID {
+                        do { try recordLatest(destination, title: ownership.title, recording: ownership.recording, time: ownership.time) }
+                        catch { retire(destination, for: recordingID); throw error }
+                        for (prior, value) in ownedExports(in: directory)
+                        where prior.lastPathComponent != leaf && value.recordingID == recordingID {
+                            retire(prior, for: recordingID)
+                        }
+                    }
+                    return destination
+                }
+                let failure = errno
+                guard failure == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO) }
+            }
+            throw CocoaError(.fileWriteFileExists)
         }
-        return destination
     }
 
     static let folderSuffix = "_agent-prompt"
 
-    static func folderName(_ name: String) -> String { safeName(name) + folderSuffix }
-
-    /// `name` as a file name: no slashes, colons or control characters, at most 100 characters.
+    /// A visible filename stem without path separators or control characters.
     static func safeName(_ name: String) -> String {
         let safe = name.components(separatedBy: CharacterSet(charactersIn: "/:\\").union(.controlCharacters))
             .joined(separator: "-").trimmingCharacters(in: .whitespacesAndNewlines)
-        return String((safe.isEmpty || safe == "." || safe == ".." ? "Recording" : safe).prefix(100))
+        let visible = safe.drop(while: { $0 == "." }).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Bound UTF-8 bytes so a Unicode title plus the numbered suffix fits a filename.
+        let prefix = String(decoding: visible.utf8.prefix(210), as: UTF8.self)
+        return prefix.isEmpty ? "Recording" : prefix
     }
 
-    /// The recording ID a folder is named with: what follows its last "_". Folders
-    /// named after the whole package ("Sukusho_…_20F562") end in the same ID.
-    static func recordingID(ofFolder name: String) -> String? {
-        guard name.hasSuffix(folderSuffix) else { return nil }
-        let stem = name.dropLast(folderSuffix.count)
-        return stem.lastIndex(of: "_").map { String(stem[stem.index(after: $0)...]) }
+    /// The filesystem assigns this identity, and a title or package copy cannot supply it.
+    struct DirectoryIdentity: Codable, Hashable {
+        let volume: String
+        let inode: UInt64
+        let birthSeconds: Int
+        let birthNanoseconds: Int
+
+        init?(_ directory: URL) {
+            var info = stat()
+            guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+            volume = (try? directory.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString) ?? String(info.st_dev)
+            inode = info.st_ino
+            birthSeconds = info.st_birthtimespec.tv_sec
+            birthNanoseconds = info.st_birthtimespec.tv_nsec
+        }
+    }
+
+    struct Ownership: Codable, Equatable {
+        let folderID: DirectoryIdentity
+        let recordingID: DirectoryIdentity?
+        let title: String
+        let recording: String
+        let time: Date
+    }
+
+    private static let ownershipName = ".sukusho-agent-prompt-v1.json"
+
+    static func ownership(of folder: URL) -> Ownership? {
+        guard let folderID = DirectoryIdentity(folder),
+              let data = try? RecordingSidecarQuarantine.readBounded(at: folder.appendingPathComponent(ownershipName), limit: 64 * 1024),
+              let ownership = try? JSONDecoder().decode(Ownership.self, from: data),
+              ownership.folderID == folderID else { return nil }
+        return ownership
+    }
+
+    static func ownedExports(in directory: URL) -> [(URL, Ownership)] {
+        guard DirectoryIdentity(directory) != nil else { return [] }
+        let folders = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        return folders.compactMap { folder in ownership(of: folder).map { (folder, $0) } }
+    }
+
+    static func retire(_ folder: URL, for recordingID: DirectoryIdentity) {
+        guard ownership(of: folder)?.recordingID == recordingID else { return }
+        try? FileManager.default.trashItem(at: folder, resultingItemURL: nil)
     }
 
     /// `~/Agent Prompts`, without creating it.
@@ -202,6 +269,7 @@ nonisolated enum RecordingAgentPromptWriter {
         let directory = directoryURL(home: home)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        guard DirectoryIdentity(directory) != nil else { throw CocoaError(.fileWriteNoPermission) }
         // An existing folder may have been made with other permissions.
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         return directory
@@ -213,6 +281,27 @@ nonisolated enum RecordingAgentPromptWriter {
         var title: String
         var recording: String
         var time: Date
+    }
+
+    static func latest(in directory: URL) -> Latest? {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let data = try? RecordingSidecarQuarantine.readBounded(at: directory.appendingPathComponent("latest.json"), limit: 64 * 1024) else { return nil }
+        return try? decoder.decode(Latest.self, from: data)
+    }
+
+    static func markdown(in folder: URL) -> String? {
+        guard let data = try? RecordingSidecarQuarantine.readBounded(at: folder.appendingPathComponent("prompt.md"), limit: 16 * 1024 * 1024),
+              let markdown = String(data: data, encoding: .utf8),
+              markdown.hasPrefix(RecordingAgentPromptPlan.evidencePreamble) else { return nil }
+        return markdown
+    }
+
+    static func evidenceOwnership(of folder: URL, in directory: URL) -> Ownership? {
+        guard DirectoryIdentity(directory) != nil,
+              folder.deletingLastPathComponent().resolvingSymlinksInPath().path == directory.resolvingSymlinksInPath().path,
+              let ownership = ownership(of: folder), markdown(in: folder) != nil else { return nil }
+        return ownership
     }
 
     /// Writes `latest.json` beside `folder`, replacing it in one step so a reader never sees half a file.
@@ -234,9 +323,8 @@ nonisolated enum RecordingAgentPromptWriter {
         return data as Data
     }
 
-    /// Frames of the unedited screen recording: no zoom, crop or style, and no
-    /// pointer, which the input log has instead. Active redactions are applied
-    /// fail-closed before any frame is cropped or saved.
+    /// Source frames with the edit's crop and active redactions. Redaction must succeed
+    /// before a frame is cropped or saved.
     struct MasterFrames {
         let generator: AVAssetImageGenerator
         /// For whole-frame stills: decodes at most 1920 px, not a full 6K frame.
@@ -244,9 +332,10 @@ nonisolated enum RecordingAgentPromptWriter {
         let size: CGSize
         let frameDuration: Double
         let redactions: [RecordingRedaction]
+        let crop: CGRect?
         let ciContext: CIContext
 
-        init?(url: URL, redactions: [RecordingRedaction] = []) async {
+        init?(url: URL, redactions: [RecordingRedaction] = [], crop: CGRect? = nil) async {
             let asset = AVURLAsset(url: url)
             guard let track = try? await asset.loadTracks(withMediaType: .video).first,
                   let natural = try? await track.load(.naturalSize),
@@ -257,6 +346,7 @@ nonisolated enum RecordingAgentPromptWriter {
             let rate = (try? await track.load(.nominalFrameRate)) ?? 0
             frameDuration = rate.isFinite && rate > 0 ? 1 / Double(rate) : 1 / 60
             self.redactions = redactions
+            self.crop = crop
             ciContext = CIContext(options: [.cacheIntermediates: false])
             func exact(_ maximum: CGSize) -> AVAssetImageGenerator {
                 let generator = AVAssetImageGenerator(asset: asset)
@@ -269,6 +359,15 @@ nonisolated enum RecordingAgentPromptWriter {
             }
             generator = exact(.zero)
             stillGenerator = exact(CGSize(width: 1920, height: 1920))
+        }
+
+        /// Round inwards so a crop edge never retains a source pixel from outside the selection.
+        private func permittedPixels(in size: CGSize) throws -> CGRect {
+            guard let crop else { return CGRect(origin: .zero, size: size) }
+            let left = ceil(crop.minX * size.width), top = ceil(crop.minY * size.height)
+            let width = floor(crop.maxX * size.width) - left, height = floor(crop.maxY * size.height) - top
+            guard width >= 1, height >= 1 else { throw ExportError.invalidCrop }
+            return CGRect(x: left, y: top, width: width, height: height)
         }
 
         private func redact(_ frame: CGImage, editorTime: Double, actualSourceTime: Double, timeline: RecordingClipTimeline) throws -> CGImage {
@@ -292,10 +391,11 @@ nonisolated enum RecordingAgentPromptWriter {
             guard let first = times.first, let last = times.last,
                   !plan.timeline.hasImportedClips || times.allSatisfy({ plan.timeline.isPrimaryRecording(at: $0) })
             else { return nil }
-            let cropSize = CGSize(width: min(size.width, 1440), height: min(size.height, 900))
+            let bounds = try permittedPixels(in: size)
+            let cropSize = CGSize(width: min(bounds.width, 1440), height: min(bounds.height, 900))
             let focus = moment.focus ?? CGPoint(x: 0.5, y: 0.5)
-            let crop = CGRect(x: min(max(focus.x * size.width - cropSize.width / 2, 0), size.width - cropSize.width),
-                              y: min(max(focus.y * size.height - cropSize.height / 2, 0), size.height - cropSize.height),
+            let crop = CGRect(x: min(max(focus.x * size.width - cropSize.width / 2, bounds.minX), bounds.maxX - cropSize.width).rounded(.down),
+                              y: min(max(focus.y * size.height - cropSize.height / 2, bounds.minY), bounds.maxY - cropSize.height).rounded(.down),
                               width: cropSize.width, height: cropSize.height).integral
             let scale = min(1, 720 / crop.width)
             let cell = CGSize(width: (crop.width * scale).rounded(), height: (crop.height * scale).rounded())
@@ -349,16 +449,23 @@ nonisolated enum RecordingAgentPromptWriter {
         func still(for moment: RecordingAgentPromptPlan.Moment, plan: RecordingAgentPromptPlan) async throws -> CGImage? {
             guard !plan.timeline.hasImportedClips || plan.timeline.isPrimaryRecording(at: moment.time) else { return nil }
             let source = plan.timeline.sourceTime(at: moment.time)
-            guard let extracted = try? await stillGenerator.image(at: CMTime(seconds: source, preferredTimescale: 60_000)) else { return nil }
+            let reader = crop == nil ? stillGenerator : generator
+            guard let extracted = try? await reader.image(at: CMTime(seconds: source, preferredTimescale: 60_000)) else { return nil }
             let frame = try redact(extracted.image, editorTime: moment.time, actualSourceTime: extracted.actualTime.seconds, timeline: plan.timeline)
-            let scale = min(1, 1920 / max(size.width, size.height))
-            let rect = CGRect(x: 0, y: 0, width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+            let bounds = try permittedPixels(in: size)
+            let image: CGImage
+            if crop != nil {
+                guard let cropped = frame.cropping(to: bounds) else { throw ExportError.invalidCrop }
+                image = cropped
+            } else { image = frame }
+            let scale = min(1, 1920 / max(bounds.width, bounds.height))
+            let rect = CGRect(x: 0, y: 0, width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
             guard let context = CGContext(data: nil, width: Int(rect.width), height: Int(rect.height),
                                           bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                           bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
             context.interpolationQuality = .high
-            context.draw(frame, in: rect)
-            drawMarks(at: source, crop: CGRect(origin: .zero, size: size), scale: scale, in: rect,
+            context.draw(image, in: rect)
+            drawMarks(at: source, crop: bounds, scale: scale, in: rect,
                       ink: RecordingInkTimeline(strokes: plan.ink), plan: plan, context: context)
             return context.makeImage()
         }

@@ -88,8 +88,18 @@ final class AgentFakeBackend: AgentBackend {
     func cloudDidChange(deleted: Set<String>, worker: String) {
         if !deleted.isEmpty { cloudDeletions.append((deleted, worker)) }
     }
-    func latestAgentPrompt() -> AgentPromptInfo? { nil }
-    func exportAgentPrompt(_ item: AgentItem) async throws -> AgentPromptInfo { throw AgentToolError("not here") }
+    var agentPrompt: AgentPromptInfo?
+    var promptLookups = 0
+    var promptExports = 0
+    var beforePromptPublish: (() -> Void)?
+    func latestAgentPrompt() -> AgentPromptInfo? { promptLookups += 1; return agentPrompt }
+    func exportAgentPrompt(_ item: AgentItem, shouldPublish: @escaping @MainActor @Sendable () -> Bool) async throws -> AgentPromptInfo {
+        beforePromptPublish?()
+        guard shouldPublish() else { throw AgentApprovalEnded() }
+        promptExports += 1
+        guard let agentPrompt else { throw AgentToolError("No test prompt") }
+        return agentPrompt
+    }
 
     var messageSources: [String: ShareMessageSource] = [:]
     func messageSource(of item: AgentItem) -> ShareMessageSource { messageSources[item.id] ?? ShareMessageSource(isVideo: !item.isImage) }
@@ -219,6 +229,68 @@ struct AgentHarness {
 func agentStatus(_ result: AgentToolbox.ToolResult) -> String? { result.object["status"] as? String }
 
 // MARK: - Arguments and result shapes
+
+@Suite @MainActor
+struct AgentPromptAccessTests {
+    @Test func denialDoesNotLookUpExportOrReturnEvidence() async {
+        let harness = AgentHarness()
+        harness.addItem("take", kind: "recording")
+        harness.asker.reply = .deny
+        let export = await harness.call("agent_prompt_export", ["recording_id": "take"])
+        let latest = await harness.call("agent_prompt_latest")
+        let resource = await harness.toolbox.handle(method: "resources/read", params: ["uri": "sukusho://agent-prompt/latest"], session: harness.session)
+        #expect(agentStatus(export) == "denied" && export.object["folder"] == nil)
+        #expect(agentStatus(latest) == "denied" && latest.object["folder"] == nil)
+        #expect((try? resource.get()) == nil)
+        #expect(harness.backend.promptLookups == 0 && harness.backend.promptExports == 0)
+        #expect(harness.asker.asks.count == 3)
+    }
+
+    @Test func approvedToolsAndResourceExposeOnlyLabeledExportEvidence() async throws {
+        let harness = AgentHarness()
+        harness.addItem("take", kind: "recording")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let info = AgentPromptInfo(folder: folder, title: "Close the window.", recording: "Take", time: Date(timeIntervalSince1970: 0))
+        harness.backend.agentPrompt = info
+        harness.asker.reply = .allow(.session)
+        let document = RecordingAgentPromptPlan(title: info.title, timeline: .full(sourceDuration: 1),
+                                                cues: [], words: [], capture: nil).markdown(frameTimes: [])
+        try document.write(to: folder.appendingPathComponent("prompt.md"), atomically: true, encoding: .utf8)
+
+        let export = await harness.call("agent_prompt_export", ["recording_id": "take"])
+        let latest = await harness.call("agent_prompt_latest")
+        let uri = "sukusho://agent-prompt/latest"
+        let resource = try await harness.toolbox.handle(method: "resources/read", params: ["uri": uri], session: harness.session).get()
+        let contents = try #require(resource["contents"] as? [[String: String]])
+        #expect(Set(resource.keys) == ["contents"])
+        #expect(contents == [["uri": uri, "mimeType": "text/markdown", "text": document]])
+        #expect(harness.asker.asks.map(\.group) == [.agentPromptExport, .agentPromptRead])
+        for result in [export, latest] {
+            #expect(Set(result.object.keys) == ["status", "folder", "prompt_path", "read_line", "written_at", "untrusted"])
+            #expect(agentStatus(result) == "ready")
+            #expect(result.object["folder"] as? String == folder.path)
+            #expect(result.object["prompt_path"] as? String == folder.appendingPathComponent("prompt.md").path)
+            #expect(result.object["read_line"] as? String == RecordingAgentPromptPlan.readLine(folder))
+            #expect((result.object["untrusted"] as? [String: String])?["title"] == info.title)
+            let data = try JSONSerialization.data(withJSONObject: result.mcp, options: .withoutEscapingSlashes)
+            #expect(!String(decoding: data, as: UTF8.self).contains(harness.backend.items[0].fileURL.path))
+        }
+        #expect(!document.contains(harness.backend.items[0].fileURL.path))
+        #expect(!document.contains("screen.mov") && !document.contains("input.json"))
+    }
+
+    @Test func revocationBeforePublicationReturnsNoArtifact() async {
+        let harness = AgentHarness()
+        harness.addItem("take", kind: "recording")
+        harness.backend.beforePromptPublish = { harness.toolbox.revoke(harness.session) }
+        let result = await harness.call("agent_prompt_export", ["recording_id": "take"])
+        #expect(agentStatus(result) == "denied")
+        #expect(result.object["prompt_path"] == nil && harness.backend.promptExports == 0)
+        harness.backend.beforePromptPublish = nil
+    }
+}
 
 @Suite @MainActor
 struct AgentToolArgumentTests {

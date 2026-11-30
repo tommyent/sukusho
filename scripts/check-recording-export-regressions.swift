@@ -3,6 +3,7 @@ import AVFoundation
 import CoreGraphics
 import CoreVideo
 import CoreTransferable
+import ImageIO
 import UniformTypeIdentifiers
 import Foundation
 import Darwin
@@ -228,6 +229,28 @@ struct RecordingExportRegressionChecks {
         try check(StudioProjectRegistry.shared.document(for: slashed) == edited.currentDocument(),
                   "The open editor's edits were missed for a package URL with a trailing slash")
         print("PASS: Agent Prompt renders nothing and leaves the Stop-time render alone, which survives closing Studio; edits still reach it")
+
+        var approved = edited.currentDocument()
+        approved.clips = [.init(sourceStart: 2, sourceEnd: 6)]
+        approved.videoCropRect = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+        approved.redactions = [.init(start: 2, end: 6)]
+        approved.subtitleCues = [
+            .init(start: 0, end: 1, text: "Removed section"),
+            .init(start: 3, end: 4, text: "Kept section"),
+        ]
+        try session.writePointerCapture(.init(presses: [.init(time: 3, x: 0.1, y: 0.1, button: 0, phase: .down)]))
+        let restrictedOutput = directory.appendingPathComponent("restricted-prompt-output", isDirectory: true)
+        try FileManager.default.createDirectory(at: restrictedOutput, withIntermediateDirectories: false)
+        let restrictedFolder = try await RecordingAgentPromptExport.write(session: session, document: approved, to: restrictedOutput)
+        let markdown = RecordingAgentPromptWriter.markdown(in: restrictedFolder) ?? ""
+        try check(markdown.contains("Kept section") && !markdown.contains("Removed section") && !markdown.contains("Click 00:"),
+                  "Agent Prompt included evidence excluded by the edited recording")
+        try check(!markdown.contains(session.screenURL.path) && !markdown.contains(session.pointerCaptureURL.path),
+                  "Agent Prompt exposed an original file path")
+        let stillURL = restrictedFolder.appendingPathComponent("stills/0001.jpg")
+        let image = CGImageSourceCreateWithURL(stillURL as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+        try check(image?.width == 160 && image?.height == 90, "The package's Agent Prompt still ignored the crop")
+        print("PASS: Agent Prompt package export uses the saved crop, honors cuts and omits original paths and unrelated input")
     }
 
     static func quickLookInstant(in directory: URL) async throws {

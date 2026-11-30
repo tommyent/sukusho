@@ -61,19 +61,19 @@ struct RecordingAppLogsTests {
                                      capture: PointerCaptureFile(presses: [.init(time: 2, x: 0.5, y: 0.5, button: 0, phase: .down)]), logs: logs)
         }
         let markdown = plan(logs: captured).markdown(frameTimes: [])
-        #expect(markdown.contains("## Logs\n\nNotes's unified log while the recording ran (process 42): 3 lines: 1 error, 1 fault, 1 default-level."))
-        let cut = "cut" + String(repeating: " ", count: 7)
-        #expect(markdown.contains("- \(cut)\\[00:01.000\\]: fault, com.example.Notes: Cut fault\n- 00:01.000 \\[00:02.000\\]: error, com.example.Notes: Save failed: &lt;disk&gt; \\*full\\*"))
+        #expect(markdown.contains("## Recorded app logs\n\nNotes's unified log while the recording ran (process 42): 2 lines: 1 error, 0 faults, 1 default-level."))
+        #expect(markdown.contains("- 00:01.000 \\[00:02.000\\]: error, com.example.Notes: Save failed: &lt;disk&gt; \\*full\\*"))
+        #expect(!markdown.contains("Cut fault"))
         let folder = try await RecordingAgentPromptWriter.write(movie: nil, plan: plan(logs: captured), to: directory, master: movie)
         let text = try String(contentsOf: folder.appendingPathComponent("logs.txt"), encoding: .utf8)
-        #expect(text == captured.text(timeline: timeline))
+        #expect(text == captured.retained(in: timeline).text(timeline: timeline))
         #expect(text.hasPrefix("Notes (com.example.Notes), process 42: its unified log while the recording ran.\n"))
         #expect(text.contains("00:00.200 [00:00.200]  default  com.example.Notes (ui)  Opened\n    the sheet\n"))
-        #expect(text.contains("\(cut)[00:01.000]  fault    com.example.Notes (store)  Cut fault\n"))
+        #expect(!text.contains("Cut fault"))
         #expect(text.contains("00:01.000 [00:02.000]  error    com.example.Notes (store)  Save failed: <disk> *full*\n"))
         // With logs off there's no section and no file.
         let without = try await RecordingAgentPromptWriter.write(movie: nil, plan: plan(logs: nil), to: directory, name: "Off", master: movie)
-        #expect(!(try String(contentsOf: without.appendingPathComponent("prompt.md"), encoding: .utf8)).contains("## Logs"))
+        #expect(!(try String(contentsOf: without.appendingPathComponent("prompt.md"), encoding: .utf8)).contains("## Recorded app logs"))
         #expect(!FileManager.default.fileExists(atPath: without.appendingPathComponent("logs.txt").path))
     }
 
