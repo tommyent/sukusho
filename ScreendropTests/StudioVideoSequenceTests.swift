@@ -7,6 +7,103 @@ import Foundation
 import Testing
 
 struct StudioVideoSequenceTests {
+    private static let wallpaperPNG = Data(base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNIadr3HwAFlgKklgdB0gAAAABJRU5ErkJggg==")!
+
+    @Test func recordingPackageWallpaperUsesPackagedMedia() throws {
+        let package = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(UUID()).sukushorec", isDirectory: true)
+        let media = package.appendingPathComponent("media", isDirectory: true)
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: package) }
+        try Data().write(to: package.appendingPathComponent("screen.mov"))
+        try Self.wallpaperPNG.write(to: media.appendingPathComponent("wallpaper.png"))
+        let edit = package.appendingPathComponent("edit.json")
+        func wallpaperEdit(_ path: String) -> Data {
+            Data("""
+                {"formatVersion":7,"style":{"background":{"customWallpaper":{"path":"\(path)"}}}}
+                """.utf8)
+        }
+
+        try wallpaperEdit("media/wallpaper.png").write(to: edit)
+        _ = try RecordingPackageMedia.validateRenderInputs(in: package)
+
+        try wallpaperEdit("wallpaper.png").write(to: edit)
+        #expect(throws: RecordingPackageMedia.ValidationError.self) {
+            try RecordingPackageMedia.validateRenderInputs(in: package)
+        }
+
+        // The same packaged image is used by the active draft, and either edit may be newer-format.
+        try Data(#"{"formatVersion":6,"revision":1}"#.utf8).write(to: edit)
+        let draft = package.appendingPathComponent("edit.draft.json")
+        let draftWithWallpaper = Data(#"{"formatVersion":7,"revision":2,"style":{"background":{"customWallpaper":{"path":"media/wallpaper.png"}}}}"#.utf8)
+        try draftWithWallpaper.write(to: draft)
+        let resolved = try RecordingPackageMedia.validateRenderInputs(in: package)
+        #expect(resolved.activeEditURL?.lastPathComponent == draft.lastPathComponent)
+        try Data(#"{"formatVersion":99,"revision":1}"#.utf8).write(to: edit)
+        #expect(throws: RecordingPackageMedia.ValidationError.unsupportedFormatVersion(99)) {
+            try RecordingPackageMedia.validateRenderInputs(in: package)
+        }
+    }
+
+    @Test func recordingPackageBoundsEachStructuredSidecar() throws {
+        typealias Package = RecordingPackageMedia
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(UUID()).sukushorec", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let ordinaryJSON = Data("{}".utf8)
+        try Data(repeating: 0, count: 20).write(to: directory.appendingPathComponent("screen.mov"))
+
+        for sidecar in Package.Sidecar.allCases {
+            let url = sidecar.url(in: directory)
+            try ordinaryJSON.write(to: url)
+            let compare: (Data, Data) throws -> Bool = { $0 == $1 }
+            #expect(try sidecar.read(in: directory, limit: ordinaryJSON.count) == ordinaryJSON)
+            _ = try Package.validateRenderInputs(in: directory, sidecarLimit: { _ in ordinaryJSON.count }, comparingEdits: compare)
+
+            let error = Package.ValidationError.oversizedSidecar(sidecar.rawValue)
+            #expect(throws: error) {
+                try sidecar.read(in: directory, limit: ordinaryJSON.count - 1)
+            }
+            #expect(throws: error) {
+                try Package.validateRenderInputs(in: directory, sidecarLimit: { _ in ordinaryJSON.count - 1 }, comparingEdits: compare)
+            }
+            if sidecar == .savedEdit || sidecar == .draftEdit {
+                #expect(throws: error) {
+                    try Package.validateRawImportInputs(in: directory, sidecarLimit: { _ in ordinaryJSON.count - 1 }, comparingEdits: compare)
+                }
+            }
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
+    @Test func recordingWallpaperCopyRequiresAnImageAndOwnershipUsesTheLibraryDirectory() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let library = root.appendingPathComponent("Recordings", isDirectory: true)
+        let owned = library.appendingPathComponent("Owned.sukushorec", isDirectory: true)
+        let external = root.appendingPathComponent("External.sukushorec", isDirectory: true)
+        try FileManager.default.createDirectory(at: owned, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: external, withIntermediateDirectories: false)
+        #expect(RecordingPackageMedia.isOwnedPackage(owned, in: library))
+        #expect(!RecordingPackageMedia.isOwnedPackage(external, in: library))
+        #expect(throws: RecordingPackageMedia.ValidationError.unsafeFile("wallpaper")) {
+            try RecordingPackageMedia.wallpaperMediaName(for: "/fixture/wallpaper.png")
+        }
+
+        let source = root.appendingPathComponent("picked.png")
+        let media = external.appendingPathComponent("media", isDirectory: true)
+        try Data("a note".utf8).write(to: source)
+        #expect(RecordingOverlayMedia.copyRegularFile(from: source, into: media, requiresImage: true) == nil)
+        #expect(!FileManager.default.fileExists(atPath: media.path))
+
+        let image = Self.wallpaperPNG
+        try image.write(to: source)
+        let name = try #require(RecordingOverlayMedia.copyRegularFile(from: source, into: media, requiresImage: true))
+        #expect(try Data(contentsOf: media.appendingPathComponent(name)) == image)
+    }
+
     // MARK: - Codable & Backward Compatibility
 
     @Test func legacyClipMarkerAndChapterDecodeCleanlyWithoutMediaFileName() throws {

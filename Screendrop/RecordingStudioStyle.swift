@@ -387,13 +387,22 @@ struct StoredRecordingStudioStyle: Codable, Equatable {
     }
 
     var wallpaperMediaName: String? {
-        guard case .customWallpaper(let path) = background, path.hasPrefix("media/") else { return nil }
-        return String(path.dropFirst("media/".count))
+        guard case .customWallpaper(let path) = background else { return nil }
+        return try? RecordingPackageMedia.wallpaperMediaName(for: path)
     }
 
-    var value: RecordingStudioStyle { value(in: nil) }
+    var value: RecordingStudioStyle {
+        // Presets are loaded from the user's style store, outside any recording package.
+        let wallpaper: URL?
+        if case .customWallpaper(let path) = background, path.hasPrefix("/") {
+            wallpaper = URL(fileURLWithPath: ScreendropStorage.remapLegacyPath(path))
+        } else {
+            wallpaper = nil
+        }
+        return value(in: nil, legacyWallpaper: wallpaper)
+    }
 
-    func value(in mediaDirectory: URL?) -> RecordingStudioStyle {
+    func value(in mediaDirectory: URL?, legacyWallpaper: URL? = nil) -> RecordingStudioStyle {
         let backgroundValue: AnnotationBackgroundStyle
         switch background {
         case .none:
@@ -402,12 +411,12 @@ struct StoredRecordingStudioStyle: Codable, Equatable {
             backgroundValue = .solid(color.backgroundColor)
         case .gradient(let gradient):
             backgroundValue = .gradient(gradient.backgroundGradient)
-        case .customWallpaper(let path):
+        case .customWallpaper:
             let url: URL?
             if let name = wallpaperMediaName {
                 url = mediaDirectory.flatMap { RecordingOverlayMedia.resolveRegularFile(named: name, in: $0) }
             } else {
-                url = path.hasPrefix("/") ? URL(fileURLWithPath: ScreendropStorage.remapLegacyPath(path)) : nil
+                url = legacyWallpaper
             }
             backgroundValue = url.map { .customWallpaper(AnnotationCustomWallpaper(url: $0)) } ?? .none
         }

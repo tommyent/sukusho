@@ -1814,12 +1814,14 @@ struct RecordingExportRegressionChecks {
         print("PASS: Guide, Bug Report and Agent Prompt omit imported moments and strips crossing imported clips")
     }
 
+    private static let wallpaperPNG = Data(base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNIadr3HwAFlgKklgdB0gAAAABJRU5ErkJggg==")!
+
     static func packageWallpaper(in directory: URL) async throws {
-        let session = RecordingSession(directoryURL: directory.appendingPathComponent("wallpaper.sukushorec"))
-        try FileManager.default.createDirectory(at: session.directoryURL, withIntermediateDirectories: false)
+        let session = try RecordingSessionStore.createSession()
         try await movie(at: session.screenURL)
         let legacy = directory.appendingPathComponent("original-wallpaper.png")
-        let image = Data("wallpaper fixture".utf8)
+        let image = wallpaperPNG
         try image.write(to: legacy)
         var style = RecordingStudioStyle()
         style.background = .customWallpaper(AnnotationCustomWallpaper(url: legacy))
@@ -1841,7 +1843,18 @@ struct RecordingExportRegressionChecks {
         }
         try check(wallpaper.url == moved.mediaDirectoryURL.appendingPathComponent(name)
                   && (try Data(contentsOf: wallpaper.url)) == image, "Moved project depended on the external wallpaper")
-        print("PASS: legacy recording wallpaper moves into the package on save, survives cleanup and resolves after rename")
+        let reopened = RecordingStudioModel(url: moved.directoryURL)
+        await reopened.load()
+        defer { reopened.teardown() }
+        try check(reopened.isLoaded, "Moved package did not open")
+        reopened.setBackground(style.background)
+        reopened.flushDraft()
+        guard let pickedName = moved.loadDraftDocument()?.style.wallpaperMediaName else {
+            throw Failure(description: "The Studio picker did not save an image into the moved package")
+        }
+        try check(try Data(contentsOf: moved.mediaDirectoryURL.appendingPathComponent(pickedName)) == image,
+                  "The Studio picker saved different wallpaper bytes")
+        print("PASS: an owned recording's legacy wallpaper migrates on save and a moved package can use the Studio wallpaper picker")
     }
 
     static func revertMediaCleanup(in directory: URL) throws {
@@ -1957,7 +1970,7 @@ struct RecordingExportRegressionChecks {
 
     static func wallpaperPresetSafety(in directory: URL) async throws {
         let source = directory.appendingPathComponent("preset-wallpaper.png")
-        let bytes = Data("preset wallpaper".utf8)
+        let bytes = wallpaperPNG
         try bytes.write(to: source)
         var style = RecordingStudioStyle()
         style.background = .customWallpaper(AnnotationCustomWallpaper(url: source))

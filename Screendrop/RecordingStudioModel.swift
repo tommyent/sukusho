@@ -1094,50 +1094,57 @@ final class RecordingStudioModel {
             style.camera.isVisible = false
         }
 
-        let draftVersion = session.flatMap { RecordingPackageMedia.readFormatVersion(at: $0.draftDocumentURL) }
-        let savedVersion = session.flatMap { RecordingPackageMedia.readFormatVersion(at: $0.editDocumentURL) }
-        if let detectedNewer = [draftVersion, savedVersion]
-            .compactMap({ $0 })
-            .filter({ $0 > RecordingEditDocument.currentFormatVersion })
-            .max() {
-            isReadOnlyNewerFormat = true
-            newerFormatVersion = detectedNewer
+        func readEdit(_ sidecar: RecordingPackageMedia.Sidecar) -> Result<RecordingPackageMedia.EditSnapshot?, Error> {
+            Result { try session.flatMap { try RecordingPackageMedia.readEdit(sidecar, in: $0.directoryURL) } }
         }
+        let saved = readEdit(.savedEdit)
+        let draft = readEdit(.draftEdit)
+        let versions = [draft, saved].compactMap { try? $0.get() }
+            .compactMap { RecordingPackageMedia.readFormatVersion(from: $0.data) }
+        let detectedNewer = versions.filter { $0 > RecordingEditDocument.currentFormatVersion }.max()
 
-        observedEditSidecars = try? session?.readEditSidecars()
-        lastSavedDocument = session?.loadEditDocument()?.withoutRevision
+        if session != nil, detectedNewer == nil, case .success(let saved) = saved, case .success(let draft) = draft {
+            observedEditSidecars = RecordingSession.EditSidecars(saved: saved?.data, draft: draft?.data)
+        }
+        func decodeEdit(_ result: Result<RecordingPackageMedia.EditSnapshot?, Error>) -> Result<RecordingEditDocument?, Error> {
+            Result {
+                let snapshot = try result.get()
+                guard let session, let snapshot else { return nil }
+                return try session.decodeEdit(snapshot)
+            }
+        }
+        let savedDocument = decodeEdit(saved)
+        lastSavedDocument = (try? savedDocument.get())?.withoutRevision
         // Recover a draft that is newer than the last save.
-        func read(ignoringDraft: Bool) throws -> RecordingEditDocument? {
-            let document = try session?.editDocumentForRendering(ignoringDraft: ignoringDraft)
+        func validated(_ document: RecordingEditDocument?) throws -> RecordingEditDocument? {
             for region in document?.redactions ?? [] { try region.validate(sourceDuration: sourceDuration) }
             return document
         }
+        let draftDocument = detectedNewer == nil ? decodeEdit(draft) : .success(nil)
         let document: RecordingEditDocument?
-        if isReadOnlyNewerFormat {
+        if let detectedNewer {
+            isReadOnlyNewerFormat = true
+            newerFormatVersion = detectedNewer
             // Newer-format documents may carry unknown enum cases or schema
             // additions that this build cannot decode. Open read-only without
-            // classifying a newer draft as corrupt or enabling Discard; if the
-            // effective edit cannot be decoded and validated, withhold playback,
-            // posters, and the filmstrip instead of showing the unredacted master.
-            do {
-                document = try read(ignoringDraft: false)
-            } catch {
-                document = nil
-                withholdsNewerFormatPreview = true
-                cutRedactionPreviewError = RecordingEditDocument.newerFormatNotice
-                cameraPlayer.replaceCurrentItem(with: nil)
-                style.camera.isVisible = false
-            }
+            // showing the master when the effective edit cannot be trusted.
+            document = nil
+            withholdsNewerFormatPreview = true
+            cutRedactionPreviewError = RecordingEditDocument.newerFormatNotice
+            cameraPlayer.replaceCurrentItem(with: nil)
+            style.camera.isVisible = false
             hasUnreadableDraft = false
         } else {
             do {
-                do { document = try read(ignoringDraft: false) }
+                do {
+                    document = try validated(RecordingSession.effectiveEdit(saved: savedDocument.get(), draft: draftDocument.get()))
+                }
                 catch RecordingPackageMedia.ValidationError.conflictingEditRevisions {
                     throw RecordingPackageMedia.ValidationError.conflictingEditRevisions
                 }
                 catch where FileManager.default.fileExists(atPath: session?.draftDocumentURL.path ?? "") {
                     // An unreadable draft: open on the last save and leave the draft alone until Discard.
-                    document = try read(ignoringDraft: true)
+                    document = try validated(savedDocument.get())
                     hasUnreadableDraft = true
                 }
             } catch {
@@ -1256,7 +1263,10 @@ final class RecordingStudioModel {
         }
 
         if let session {
-            openedOnDraft = session.hasUnsavedDraft
+            if let draft = try? draftDocument.get() {
+                let saved = try? savedDocument.get()
+                openedOnDraft = saved.map { draft.revision > $0.revision && draft.withoutRevision != $0.withoutRevision } ?? true
+            }
             if isReadOnlyNewerFormat {
                 hasUnsavedChanges = false
                 lastSavedDocument = currentDocument()
@@ -1336,7 +1346,7 @@ final class RecordingStudioModel {
         selectedAudioClipIDs = selectedAudioClipIDs.filter { id in
             audioClips.contains(where: { $0.id == id })
         }
-        style = document.style.value(in: session?.mediaDirectoryURL)
+        style = document.style.value(in: session?.mediaDirectoryURL, legacyWallpaper: session?.legacyWallpaper(for: document.style))
         zoomEnabled = document.zoomEnabled
         zoomCues = studioNormalizedZoomCues(document.zoomCues, sourceDuration: sourceDuration)
         if let selectedCueID, !zoomCues.contains(where: { $0.id == selectedCueID }) {
@@ -3550,8 +3560,8 @@ final class RecordingStudioModel {
 
     private func packageWallpaperName(for background: AnnotationBackgroundStyle) -> String? {
         guard let session, case .customWallpaper(let wallpaper) = background,
-              wallpaper.url.deletingLastPathComponent().resolvingSymlinksInPath().path
-                == session.mediaDirectoryURL.resolvingSymlinksInPath().path else { return nil }
+              let packaged = RecordingOverlayMedia.resolveRegularFile(named: wallpaper.url.lastPathComponent, in: session.mediaDirectoryURL),
+              packaged.path == wallpaper.url.resolvingSymlinksInPath().standardizedFileURL.path else { return nil }
         return wallpaper.url.lastPathComponent
     }
 
@@ -3569,11 +3579,21 @@ final class RecordingStudioModel {
         guard let session, case .customWallpaper(let wallpaper) = background,
               packageWallpaperName(for: background) == nil else { return background }
         _ = try checkedEditSidecars(in: session)
-        guard let name = RecordingOverlayMedia.copyRegularFile(from: wallpaper.url, into: session.mediaDirectoryURL),
+        guard let name = RecordingOverlayMedia.copyRegularFile(from: wallpaper.url, into: session.mediaDirectoryURL, requiresImage: true),
               let url = RecordingOverlayMedia.resolveRegularFile(named: name, in: session.mediaDirectoryURL) else {
             throw CocoaError(.fileWriteUnknown)
         }
         return .customWallpaper(AnnotationCustomWallpaper(url: url))
+    }
+
+    private func packageCurrentWallpaper() throws {
+        guard case .customWallpaper(let wallpaper) = style.background,
+              packageWallpaperName(for: style.background) == nil else { return }
+        let background = FileManager.default.fileExists(atPath: wallpaper.url.path)
+            ? try packageBackground(style.background) : .none
+        isApplyingDocument = true
+        style.background = background
+        isApplyingDocument = false
     }
 
     /// Every edit in the editor, as a storable document.
@@ -3638,8 +3658,8 @@ final class RecordingStudioModel {
             throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey:
                 "Studio could not prepare the recording edits for delivery."])
         }
-        let document = currentDocument()
-        let changed = document != lastSavedDocument
+        var document = currentDocument()
+        var changed = document != lastSavedDocument
         guard let session else {
             hasUnsavedChanges = changed
             return
@@ -3652,6 +3672,11 @@ final class RecordingStudioModel {
                 || !changed && (sidecars.draft == nil || !hasEditsSinceOpening) {
                 hasUnsavedChanges = changed
                 return
+            }
+            if changed {
+                try packageCurrentWallpaper()
+                document = currentDocument()
+                changed = document != lastSavedDocument
             }
             if document != openedDocument {
                 do { try keepOpeningSession() }
@@ -3687,7 +3712,7 @@ final class RecordingStudioModel {
         // Only bytes that passed the version checks are ever observed, so equal bytes need no second parse.
         let current = try session.readEditSidecarBytes()
         guard current == observedEditSidecars else {
-            _ = try session.readEditSidecars() // A newer-format edit reports as such.
+            try current.checkVersions()
             throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey:
                 "The recording edits changed on disk while Studio was open. Reopen the recording before saving or exporting."])
         }
@@ -3743,15 +3768,7 @@ final class RecordingStudioModel {
         autosaveTask?.cancel()
         do {
             _ = try checkedEditSidecars(in: session)
-            if case .customWallpaper(let wallpaper) = style.background,
-               FileManager.default.fileExists(atPath: wallpaper.url.path) {
-                let packaged = try packageBackground(style.background)
-                if packaged != style.background {
-                    isApplyingDocument = true
-                    style.background = packaged
-                    isApplyingDocument = false
-                }
-            }
+            try packageCurrentWallpaper()
             let document = currentDocument()
             if document != openedDocument { try keepOpeningSession() }
             var updated = try checkedEditSidecars(in: session)

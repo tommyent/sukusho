@@ -536,13 +536,15 @@ nonisolated enum RecordingOverlayMedia {
         return resolved
     }
 
-    static func copyRegularFile(from sourceURL: URL, into mediaDirectory: URL) -> String? {
+    static func copyRegularFile(from sourceURL: URL, into mediaDirectory: URL, requiresImage: Bool = false) -> String? {
         let ext = sourceURL.pathExtension.lowercased()
         let fileName = UUID().uuidString + (ext.isEmpty ? "" : ".\(ext)")
         do {
             let accessing = sourceURL.startAccessingSecurityScopedResource()
             defer { if accessing { sourceURL.stopAccessingSecurityScopedResource() } }
             guard isRegularFileNoFollow(at: sourceURL) else { return nil }
+            let imageBytes = requiresImage ? readImageBytes(at: sourceURL) : nil
+            if requiresImage, imageBytes == nil { return nil }
             // Never create through or copy into a symlinked media root.
             var existing = stat()
             if lstat(mediaDirectory.path, &existing) == 0 {
@@ -554,7 +556,11 @@ nonisolated enum RecordingOverlayMedia {
             }
             guard let realDirectory = resolveRealMediaDirectory(mediaDirectory) else { return nil }
             let destination = realDirectory.appendingPathComponent(fileName, isDirectory: false)
-            try FileManager.default.copyItem(at: sourceURL, to: destination)
+            if let imageBytes {
+                try imageBytes.write(to: destination, options: .withoutOverwriting)
+            } else {
+                try FileManager.default.copyItem(at: sourceURL, to: destination)
+            }
             guard resolveRegularFile(named: fileName, in: mediaDirectory) != nil else {
                 try? FileManager.default.removeItem(at: destination)
                 return nil
@@ -563,6 +569,20 @@ nonisolated enum RecordingOverlayMedia {
         } catch {
             return nil
         }
+    }
+
+    static func readImageBytes(at url: URL) -> Data? {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              let data = try? file.readToEnd(),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetStatus(source) == .statusComplete,
+              let type = CGImageSourceGetType(source), UTType(type as String)?.conforms(to: .image) == true,
+              CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else { return nil }
+        return data
     }
 
     static func validateOverlays(
@@ -633,6 +653,7 @@ nonisolated enum RecordingPackageMedia {
     enum ValidationError: LocalizedError, Equatable {
         case invalidPackage(String)
         case unsafeFile(String)
+        case oversizedSidecar(String)
         case unsupportedFormatVersion(Int)
         case conflictingEditRevisions
 
@@ -642,6 +663,8 @@ nonisolated enum RecordingPackageMedia {
                 "The recording package \"\(name)\" is invalid or unreadable."
             case .unsafeFile(let name):
                 "The recording file \"\(name)\" cannot be opened because it is missing or links outside the package."
+            case .oversizedSidecar(let name):
+                "The recording sidecar \"\(name)\" exceeds the maximum supported size."
             case .unsupportedFormatVersion:
                 RecordingPackageMedia.newerFormatNotice
             case .conflictingEditRevisions:
@@ -669,17 +692,67 @@ nonisolated enum RecordingPackageMedia {
 
     private static let screenFileName = "screen.mov"
     private static let cameraFileName = "camera.mov"
-    private static let editFileName = "edit.json"
-    private static let draftFileName = "edit.draft.json"
-    private static let renderStampFileName = "render.json"
     private static let isolatedAudioFileName = "mic-isolated-v2.m4a"
-    private static let optionalSidecars = [
-        "capture.json",
-        "input.json",
-        "project.json",
-        renderStampFileName
-    ]
     static let renderBaseName = "render"
+
+    enum Sidecar: String, CaseIterable {
+        case savedEdit = "edit.json"
+        case draftEdit = "edit.draft.json"
+        case capture = "capture.json"
+        case project = "project.json"
+        case input = "input.json"
+        case render = "render.json"
+
+        var byteLimit: Int {
+            switch self {
+            case .capture: 1024 * 1024
+            case .project: 16 * 1024 * 1024 // Project metadata can hold several translated caption tracks.
+            case .savedEdit, .draftEdit: RecordingSidecarQuarantine.maxBytes
+            case .render: RecordingSidecarQuarantine.maxBytes + 64 * 1024
+            case .input: 128 * 1024 * 1024 // Long takes can include travel samples and cursor artwork.
+            }
+        }
+
+        func url(in package: URL) -> URL { package.appendingPathComponent(rawValue) }
+
+        func read(in package: URL, limit: Int? = nil) throws -> Data? {
+            try withOptionalFile(in: package) { try RecordingSidecarQuarantine.readBounded(at: $0, limit: limit ?? byteLimit) }
+        }
+
+        func checkSize(in package: URL, limit: Int) throws {
+            _ = try withOptionalFile(in: package) { try RecordingSidecarQuarantine.checkSize(at: $0, limit: limit) }
+        }
+
+        private func withOptionalFile<T>(in package: URL, operation: (URL) throws -> T) throws -> T? {
+            do { return try operation(url(in: package)) }
+            catch RecordingSidecarQuarantine.QuarantineError.missingSourceFile { return nil }
+            catch RecordingSidecarQuarantine.QuarantineError.oversizedSourceFile { throw ValidationError.oversizedSidecar(rawValue) }
+            catch RecordingSidecarQuarantine.QuarantineError.unsafePackageDirectory {
+                throw ValidationError.invalidPackage(package.lastPathComponent)
+            }
+            catch RecordingSidecarQuarantine.QuarantineError.unsafeSourceFile { throw ValidationError.unsafeFile(rawValue) }
+        }
+    }
+
+    struct EditSnapshot {
+        let url: URL
+        let data: Data
+
+        func checkVersion() throws {
+            if let version = readFormatVersion(from: data), version > currentFormatVersion {
+                throw ValidationError.unsupportedFormatVersion(version)
+            }
+        }
+
+        func revision() throws -> Int {
+            struct Header: Decodable { var revision: Int? }
+            return try JSONDecoder().decode(Header.self, from: data).revision ?? 0
+        }
+    }
+
+    static func readEdit(_ sidecar: Sidecar, in package: URL, limit: Int? = nil) throws -> EditSnapshot? {
+        try sidecar.read(in: package, limit: limit).map { EditSnapshot(url: sidecar.url(in: package), data: $0) }
+    }
 
     static func cachedVideoFileNames(in package: URL) -> [String] {
         let legacy = package.deletingPathExtension().lastPathComponent
@@ -693,6 +766,12 @@ nonisolated enum RecordingPackageMedia {
     static func resolveRealPackageDirectory(_ packageDirectory: URL) -> URL? {
         guard RecordingOverlayMedia.isRealDirectoryNoFollow(at: packageDirectory) else { return nil }
         return packageDirectory.resolvingSymlinksInPath().standardizedFileURL
+    }
+
+    static func isOwnedPackage(_ package: URL, in recordingsDirectory: URL) -> Bool {
+        guard let package = resolveRealPackageDirectory(package),
+              let recordings = resolveRealPackageDirectory(recordingsDirectory) else { return false }
+        return package.deletingLastPathComponent().path == recordings.path
     }
 
     /// Resolves a single top-level file `fileName` inside `packageDirectory`,
@@ -763,41 +842,14 @@ nonisolated enum RecordingPackageMedia {
         return header.formatVersion ?? 1
     }
 
-    static func readFormatVersion(at url: URL) -> Int? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return readFormatVersion(from: data)
-    }
-
-    /// Checks version-only headers of both `edit.draft.json` and `edit.json`
-    /// whenever present and rejects the package if either was saved by a newer
-    /// format version (preventing an older draft from bypassing a newer saved
-    /// edit's format guard).
-    static func rejectNewerFormatEdits(
-        draftURL: URL?,
-        editURL: URL?,
-        packageName: String
-    ) throws {
-        for url in [draftURL, editURL].compactMap({ $0 }) {
-            guard let data = try? Data(contentsOf: url) else {
-                throw ValidationError.invalidPackage(packageName)
-            }
-            if let version = readFormatVersion(from: data), version > Self.currentFormatVersion {
-                throw ValidationError.unsupportedFormatVersion(version)
-            }
-        }
-    }
-
-    static func activeEditSidecar(
-        draftURL: URL?, editURL: URL?, comparingEdits: (Data, Data) throws -> Bool
-    ) throws -> URL? {
-        guard let draftURL, let editURL else { return draftURL ?? editURL }
-        struct Header: Decodable { var revision: Int? }
-        let draft = try Data(contentsOf: draftURL)
-        let saved = try Data(contentsOf: editURL)
-        let draftRevision = try JSONDecoder().decode(Header.self, from: draft).revision ?? 0
-        let savedRevision = try JSONDecoder().decode(Header.self, from: saved).revision ?? 0
-        return try activeEditIsDraft(draftRevision: draftRevision, savedRevision: savedRevision,
-                                     sameEdit: try comparingEdits(draft, saved)) ? draftURL : editURL
+    static func activeEdit(
+        draft: EditSnapshot?, saved: EditSnapshot?, comparingEdits: (Data, Data) throws -> Bool
+    ) throws -> EditSnapshot? {
+        try draft?.checkVersion()
+        try saved?.checkVersion()
+        guard let draft, let saved else { return draft ?? saved }
+        return try activeEditIsDraft(draftRevision: draft.revision(), savedRevision: saved.revision(),
+                                     sameEdit: comparingEdits(draft.data, saved.data)) ? draft : saved
     }
 
     static func activeEditIsDraft(
@@ -816,38 +868,32 @@ nonisolated enum RecordingPackageMedia {
     /// from the highest revision. Refuses
     /// unreadable or unsupported-future edits rather than copying raw unmasked.
     static func validateRawImportInputs(
-        in packageDirectory: URL, comparingEdits: (Data, Data) throws -> Bool
+        in packageDirectory: URL, sidecarLimit: (Sidecar) -> Int = { $0.byteLimit },
+        comparingEdits: (Data, Data) throws -> Bool,
+        decodeRedactions: ((EditSnapshot?, EditSnapshot?, EditSnapshot) throws -> [RecordingRedaction])? = nil
     ) throws -> ResolvedRawImport {
         let screenURL = try validateRawScreenInput(in: packageDirectory)
         guard let realPackage = resolveRealPackageDirectory(packageDirectory) else {
             throw ValidationError.invalidPackage(packageDirectory.lastPathComponent)
         }
-        let draftURL = try resolveOptionalPackageFile(named: draftFileName, in: realPackage)
-        let editURL = try resolveOptionalPackageFile(named: editFileName, in: realPackage)
-        try rejectNewerFormatEdits(
-            draftURL: draftURL,
-            editURL: editURL,
-            packageName: realPackage.lastPathComponent
-        )
-        guard let activeEditURL = try activeEditSidecar(draftURL: draftURL, editURL: editURL,
-                                                       comparingEdits: comparingEdits) else {
+        let draft = try readEdit(.draftEdit, in: realPackage, limit: sidecarLimit(.draftEdit))
+        let saved = try readEdit(.savedEdit, in: realPackage, limit: sidecarLimit(.savedEdit))
+        guard let active = try activeEdit(draft: draft, saved: saved, comparingEdits: comparingEdits) else {
             return ResolvedRawImport(screenURL: screenURL, activeEditURL: nil, redactions: [])
         }
-        guard let data = try? Data(contentsOf: activeEditURL) else {
-            throw ValidationError.invalidPackage(realPackage.lastPathComponent)
+        let redactions: [RecordingRedaction]
+        if let decodeRedactions {
+            redactions = try decodeRedactions(draft, saved, active)
+        } else {
+            struct RawEditHeader: Decodable {
+                var formatVersion: Int?
+                var redactions: [RecordingRedaction]?
+            }
+            guard let header = try? JSONDecoder().decode(RawEditHeader.self, from: active.data) else {
+                throw ValidationError.invalidPackage(realPackage.lastPathComponent)
+            }
+            redactions = header.redactions ?? []
         }
-        struct RawEditHeader: Decodable {
-            var formatVersion: Int?
-            var redactions: [RecordingRedaction]?
-        }
-        guard let header = try? JSONDecoder().decode(RawEditHeader.self, from: data) else {
-            throw ValidationError.invalidPackage(realPackage.lastPathComponent)
-        }
-        let version = header.formatVersion ?? 1
-        if version > Self.currentFormatVersion {
-            throw ValidationError.unsupportedFormatVersion(version)
-        }
-        let redactions = header.redactions ?? []
         for region in redactions {
             do {
                 try region.validate()
@@ -855,7 +901,7 @@ nonisolated enum RecordingPackageMedia {
                 throw ValidationError.invalidPackage(realPackage.lastPathComponent)
             }
         }
-        return ResolvedRawImport(screenURL: screenURL, activeEditURL: activeEditURL, redactions: redactions)
+        return ResolvedRawImport(screenURL: screenURL, activeEditURL: active.url, redactions: redactions)
     }
 
     /// Checks an optional file inside `mediaDirectory`: returns `nil` when absent
@@ -891,7 +937,8 @@ nonisolated enum RecordingPackageMedia {
     /// Call before offering Finished movie and again before starting the render.
     @discardableResult
     static func validateRenderInputs(
-        in packageDirectory: URL, comparingEdits: (Data, Data) throws -> Bool
+        in packageDirectory: URL, ownedRecordingsDirectory: URL? = nil,
+        sidecarLimit: (Sidecar) -> Int = { $0.byteLimit }, comparingEdits: (Data, Data) throws -> Bool
     ) throws -> ResolvedRenderInputs {
         guard let realPackage = resolveRealPackageDirectory(packageDirectory) else {
             throw ValidationError.invalidPackage(packageDirectory.lastPathComponent)
@@ -900,10 +947,10 @@ nonisolated enum RecordingPackageMedia {
             throw ValidationError.unsafeFile(screenFileName)
         }
         let cameraURL = try resolveOptionalPackageFile(named: cameraFileName, in: realPackage)
-        let draftURL = try resolveOptionalPackageFile(named: draftFileName, in: realPackage)
-        let editURL = try resolveOptionalPackageFile(named: editFileName, in: realPackage)
-        for sidecar in optionalSidecars {
-            _ = try resolveOptionalPackageFile(named: sidecar, in: realPackage)
+        let draft = try readEdit(.draftEdit, in: realPackage, limit: sidecarLimit(.draftEdit))
+        let saved = try readEdit(.savedEdit, in: realPackage, limit: sidecarLimit(.savedEdit))
+        for sidecar in Sidecar.allCases where sidecar != .savedEdit && sidecar != .draftEdit {
+            try sidecar.checkSize(in: realPackage, limit: sidecarLimit(sidecar))
         }
 
         for name in cachedVideoFileNames(in: realPackage) {
@@ -930,19 +977,11 @@ nonisolated enum RecordingPackageMedia {
         // Reject any newer-format edit in either `edit.draft.json` or `edit.json`
         // before rendering or reusing cached deliverables, then inspect the active
         // edit document with the highest revision.
-        try rejectNewerFormatEdits(
-            draftURL: draftURL,
-            editURL: editURL,
-            packageName: realPackage.lastPathComponent
-        )
-        let activeEditURL = try activeEditSidecar(draftURL: draftURL, editURL: editURL, comparingEdits: comparingEdits)
+        let active = try activeEdit(draft: draft, saved: saved, comparingEdits: comparingEdits)
         var replacementAudioURL: URL?
         var backgroundMusicURL: URL?
 
-        if let activeEditURL {
-            guard let data = try? Data(contentsOf: activeEditURL) else {
-                throw ValidationError.invalidPackage(realPackage.lastPathComponent)
-            }
+        if let active {
             struct PackageEditRefs: Decodable {
                 struct ClipRef: Decodable {
                     var mediaFileName: String?
@@ -974,12 +1013,8 @@ nonisolated enum RecordingPackageMedia {
                 var videoOverlays: [FileRef]?
             }
 
-            guard let refs = try? JSONDecoder().decode(PackageEditRefs.self, from: data) else {
+            guard let refs = try? JSONDecoder().decode(PackageEditRefs.self, from: active.data) else {
                 throw ValidationError.invalidPackage(realPackage.lastPathComponent)
-            }
-            let version = refs.formatVersion ?? 1
-            if version > Self.currentFormatVersion {
-                throw ValidationError.unsupportedFormatVersion(version)
             }
 
             if let replacement = refs.replacementAudioFileName, !replacement.isEmpty {
@@ -992,8 +1027,11 @@ nonisolated enum RecordingPackageMedia {
 
             var detachedReplacements: [String] = []
             var mediaFiles: [String] = []
-            if let path = refs.style?.background?.customWallpaper?.path, path.hasPrefix("media/") {
-                mediaFiles.append(String(path.dropFirst("media/".count)))
+            if let path = refs.style?.background?.customWallpaper?.path {
+                let allowsLegacyWallpaper = ownedRecordingsDirectory.map { isOwnedPackage(realPackage, in: $0) } ?? false
+                if let name = try wallpaperMediaName(for: path, allowsLegacyWallpaper: allowsLegacyWallpaper) {
+                    mediaFiles.append(name)
+                }
             }
             for clip in refs.clips ?? [] {
                 if let name = clip.mediaFileName, !name.isEmpty { mediaFiles.append(name) }
@@ -1025,12 +1063,22 @@ nonisolated enum RecordingPackageMedia {
             packageDirectory: realPackage,
             screenURL: screenURL,
             cameraURL: cameraURL,
-            activeEditURL: activeEditURL,
+            activeEditURL: active?.url,
             replacementAudioURL: replacementAudioURL,
             isolatedMicrophoneURL: isolatedMicrophoneURL,
             backgroundMusicURL: backgroundMusicURL,
             mediaDirectory: mediaDirectory
         )
+    }
+
+    static func wallpaperMediaName(for path: String, allowsLegacyWallpaper: Bool = false) throws -> String? {
+        if path.hasPrefix("media/") {
+            let name = String(path.dropFirst("media/".count))
+            if RecordingOverlayMedia.isSimpleFileName(name) { return name }
+        } else if allowsLegacyWallpaper, path.hasPrefix("/"), !path.contains("\0") {
+            return nil
+        }
+        throw ValidationError.unsafeFile("wallpaper")
     }
 }
 

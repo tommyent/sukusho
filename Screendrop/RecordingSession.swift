@@ -14,6 +14,7 @@ import Darwin
 import Foundation
 
 nonisolated struct RecordingSession: Sendable, Equatable {
+    private typealias Sidecar = RecordingPackageMedia.Sidecar
     static let screenFileName = "screen.mov"
     static let cameraFileName = "camera.mov"
     static let pointerCaptureFileName = "input.json"
@@ -167,19 +168,7 @@ nonisolated struct RecordingSession: Sendable, Equatable {
     /// Corrupt JSON, newer/unknown enum cases, or read errors throw so callers never
     /// mistake an existing manifest for an interrupted recording.
     func loadCaptureManifestStrict() throws -> CaptureManifest? {
-        let data: Data
-        do {
-            data = try Data(contentsOf: captureManifestURL)
-        } catch {
-            let nsError = error as NSError
-            let isMissing = (nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoSuchFileError)
-                || (nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT))
-            var info = stat()
-            if isMissing && lstat(captureManifestURL.path, &info) != 0 && errno == ENOENT {
-                return nil
-            }
-            throw error
-        }
+        guard let data = try Sidecar.capture.read(in: directoryURL) else { return nil }
         return try CaptureManifest.decoder.decode(CaptureManifest.self, from: data)
     }
 
@@ -201,40 +190,42 @@ nonisolated struct RecordingSession: Sendable, Equatable {
         return false
     }
 
-    private func decodeSidecar<T: Decodable>(_ type: T.Type, at url: URL) -> T? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
+    private func decodeSidecar<T: Decodable>(_ type: T.Type, from sidecar: Sidecar) -> T? {
+        guard let data = try? sidecar.read(in: directoryURL) else { return nil }
+        return try? decodeSidecar(type, from: data, at: sidecar.url(in: directoryURL))
+    }
+
+    private func decodeSidecar<T: Decodable>(_ type: T.Type, from data: Data, at url: URL) throws -> T {
         do {
             return try CaptureManifest.decoder.decode(type, from: data)
         } catch {
             if !Self.isNewerFormatHeader(type, in: data) {
-                _ = try? RecordingSidecarQuarantine.preserve(at: url)
+                try? RecordingSidecarQuarantine.preserve(data, at: url)
             }
-            return nil
+            throw error
         }
     }
 
     private func quarantineIfUnreadable<T: Decodable>(
         _ type: T.Type,
-        at url: URL,
-        validate: ((T) throws -> Void)? = nil
+        _ sidecar: Sidecar
     ) throws {
-        try RecordingSidecarQuarantine.preserveIfInvalid(at: url) { data in
-            let decoded = try CaptureManifest.decoder.decode(type, from: data)
-            try validate?(decoded)
+        try RecordingSidecarQuarantine.preserveIfInvalid(at: sidecar.url(in: directoryURL), limit: sidecar.byteLimit) { data in
+            _ = try CaptureManifest.decoder.decode(type, from: data)
         }
     }
 
     func loadCaptureManifest() -> CaptureManifest? {
-        decodeSidecar(CaptureManifest.self, at: captureManifestURL)
+        decodeSidecar(CaptureManifest.self, from: .capture)
     }
 
     func loadPointerCapture() -> PointerCaptureFile? {
-        guard let data = try? Data(contentsOf: pointerCaptureURL) else { return nil }
+        guard let data = try? Sidecar.input.read(in: directoryURL) else { return nil }
         return try? CaptureManifest.decoder.decode(PointerCaptureFile.self, from: data)
     }
 
     func writeCaptureManifest(_ manifest: CaptureManifest) throws {
-        try quarantineIfUnreadable(CaptureManifest.self, at: captureManifestURL)
+        try quarantineIfUnreadable(CaptureManifest.self, .capture)
         let data = try CaptureManifest.encoder.encode(manifest)
         try data.write(to: captureManifestURL, options: .atomic)
     }
@@ -281,43 +272,45 @@ nonisolated struct RecordingSession: Sendable, Equatable {
     }
 
     func loadEditDocument() -> RecordingEditDocument? {
-        decodeSidecar(RecordingEditDocument.self, at: editDocumentURL)
+        decodeSidecar(RecordingEditDocument.self, from: .savedEdit)
     }
 
     @discardableResult
     func writeEditDocument(_ document: RecordingEditDocument) throws -> Data {
-        try quarantineIfUnreadable(RecordingEditDocument.self, at: editDocumentURL) {
-            for redaction in $0.redactions { try redaction.validate() }
-        }
         return try writeNextRevision(of: document, to: editDocumentURL)
     }
 
     // MARK: - Working draft
 
     func loadDraftDocument() -> RecordingEditDocument? {
-        decodeSidecar(RecordingEditDocument.self, at: draftDocumentURL)
+        decodeSidecar(RecordingEditDocument.self, from: .draftEdit)
     }
 
     @discardableResult
     func writeDraftDocument(_ document: RecordingEditDocument) throws -> Data {
-        try quarantineIfUnreadable(RecordingEditDocument.self, at: draftDocumentURL) {
-            for redaction in $0.redactions { try redaction.validate() }
-        }
         return try writeNextRevision(of: document, to: draftDocumentURL)
     }
 
     private func writeNextRevision(of document: RecordingEditDocument, to url: URL) throws -> Data {
-        let (draftURL, editURL) = try validateEditVersionsForRendering()
-        struct Header: Decodable { var revision: Int? }
-        // Only the revisions are needed; an unreadable sidecar counts as revision 0, as before.
-        let revisions = [draftURL, editURL].compactMap { $0 }.map { url in
-            (try? JSONDecoder().decode(Header.self, from: Data(contentsOf: url)))?.revision ?? 0
+        let (draft, saved) = try readVersionedEdits()
+        if let replaced = url == editDocumentURL ? saved : draft {
+            do {
+                let prior = try CaptureManifest.decoder.decode(RecordingEditDocument.self, from: replaced.data)
+                for region in prior.redactions { try region.validate() }
+            } catch {
+                try RecordingSidecarQuarantine.preserve(replaced.data, at: replaced.url)
+            }
         }
+        // Only the revisions are needed; an unreadable sidecar counts as revision 0, as before.
+        let revisions = [draft, saved].compactMap { $0 }.map { (try? $0.revision()) ?? 0 }
         let newest = max(document.revision, revisions.max() ?? 0)
         guard newest < Int.max else { throw CocoaError(.fileWriteUnknown) }
         var next = document
         next.revision = newest + 1
         let data = try CaptureManifest.encoder.encode(next)
+        guard data.count <= Sidecar.savedEdit.byteLimit else {
+            throw RecordingPackageMedia.ValidationError.oversizedSidecar(url.lastPathComponent)
+        }
         try data.write(to: url, options: .atomic)
         return data
     }
@@ -327,55 +320,70 @@ nonisolated struct RecordingSession: Sendable, Equatable {
     }
 
     func removeDraftDocumentIfPresent() throws {
-        let versions = try validateEditVersionsForRendering()
-        if let draft = versions.draftURL {
-            try FileManager.default.removeItem(at: draft)
+        let (draft, _) = try readVersionedEdits()
+        if let draft {
+            try FileManager.default.removeItem(at: draft.url)
         }
     }
 
     struct EditSidecars: Equatable {
         var saved: Data?
         var draft: Data?
+
+        func checkVersions() throws {
+            for data in [draft, saved].compactMap({ $0 }) {
+                if let version = RecordingPackageMedia.readFormatVersion(from: data),
+                   version > RecordingPackageMedia.currentFormatVersion {
+                    throw RecordingPackageMedia.ValidationError.unsupportedFormatVersion(version)
+                }
+            }
+        }
     }
 
     func readEditSidecars() throws -> EditSidecars {
-        let versions = try validateEditVersionsForRendering()
-        return EditSidecars(saved: try versions.editURL.map { try Data(contentsOf: $0) },
-                            draft: try versions.draftURL.map { try Data(contentsOf: $0) })
+        let (draft, saved) = try readVersionedEdits()
+        return EditSidecars(saved: saved?.data, draft: draft?.data)
     }
 
     /// The sidecars' bytes, without following links and without checking their format versions.
     func readEditSidecarBytes() throws -> EditSidecars {
-        func read(_ name: String) throws -> Data? {
-            try RecordingPackageMedia.resolveOptionalPackageFile(named: name, in: directoryURL).map { try Data(contentsOf: $0) }
-        }
-        return EditSidecars(saved: try read(Self.editDocumentFileName), draft: try read(Self.draftDocumentFileName))
+        EditSidecars(saved: try Sidecar.savedEdit.read(in: directoryURL), draft: try Sidecar.draftEdit.read(in: directoryURL))
     }
 
     /// Revert to Original: the project's saved edits, its draft and any
     /// render of them, so it opens as a new recording does. The name and
     /// tags stay.
     func removeEdits() throws {
-        let versions = try validateEditVersionsForRendering()
+        let (draft, saved) = try readVersionedEdits()
         // Both sidecars must decode. Equal revisions with different edits open nowhere else,
         // so this confirmed reset is their way out.
         var isConflict = false
-        do { _ = try editDocumentForRendering() }
-        catch RecordingPackageMedia.ValidationError.conflictingEditRevisions { isConflict = true }
+        let active: URL?
+        do {
+            let savedDocument = try saved.map { try decodeEdit($0) }
+            let draftDocument = try draft.map { try decodeEdit($0) }
+            _ = try Self.effectiveEdit(saved: savedDocument, draft: draftDocument)
+            active = savedDocument == nil || (draftDocument?.revision ?? -1) > (savedDocument?.revision ?? -1)
+                ? draft?.url : saved?.url
+        }
+        catch RecordingPackageMedia.ValidationError.conflictingEditRevisions {
+            isConflict = true
+            active = saved?.url
+        }
         let snapshots = try snapshotDocumentsForCleanup()
-        let active = isConflict ? versions.editURL
-            : try RecordingPackageMedia.activeEditSidecar(draftURL: versions.draftURL, editURL: versions.editURL)
-        let sidecars = [versions.editURL, versions.draftURL].compactMap { $0 }
+        let sidecars = [saved, draft].compactMap { $0 }
         // Neither edit of a conflict is known to be the stale one, so both stay aside, with their clips.
         if isConflict {
             for sidecar in sidecars {
-                try RecordingSidecarQuarantine.preserve(at: sidecar, as: RecordingSidecarQuarantine.conflictArchiveKind)
+                try RecordingSidecarQuarantine.preserve(sidecar.data, at: sidecar.url,
+                                                        as: RecordingSidecarQuarantine.conflictArchiveKind)
             }
         }
         // Read before anything is removed: an archive that can't be read stops the Revert.
         let archives = try conflictArchiveEdits()
         // Keep the active edit in place until any lower revision is gone.
-        try ScreenshotEditFileTransaction.apply(replacements: [], removing: sidecars.filter { $0 != active } + [active].compactMap { $0 })
+        try ScreenshotEditFileTransaction.apply(replacements: [],
+            removing: sidecars.map(\.url).filter { $0 != active } + [active].compactMap { $0 })
         removeFinalVideos()
         try removeUnreferencedMedia(keeping: snapshots + archives)
     }
@@ -397,7 +405,8 @@ nonisolated struct RecordingSession: Sendable, Equatable {
         return try FileManager.default.contentsOfDirectory(atPath: directoryURL.path)
             .filter { name in prefixes.contains { name.hasPrefix($0) } }
             .map { name in
-                let data = try RecordingSidecarQuarantine.readBounded(at: directoryURL.appendingPathComponent(name))
+                let data = try RecordingSidecarQuarantine.readBounded(at: directoryURL.appendingPathComponent(name),
+                                                                     limit: Sidecar.savedEdit.byteLimit)
                 // Its name holds the digest of the bytes set aside; a copy changed since can't vouch for its clips.
                 let digest = RecordingSidecarQuarantine.digest(of: data)
                 guard prefixes.contains(where: { name == $0 + digest }) else {
@@ -470,33 +479,29 @@ nonisolated struct RecordingSession: Sendable, Equatable {
 
     /// Verifies neither `edit.draft.json` (unless `ignoringDraft`) nor `edit.json` is an
     /// unsafe symlink or was written by a newer format version than this build supports.
-    @discardableResult
-    func validateEditVersionsForRendering(ignoringDraft: Bool = false) throws -> (draftURL: URL?, editURL: URL?) {
-        let draftURL = ignoringDraft
-            ? nil
-            : try RecordingPackageMedia.resolveOptionalPackageFile(named: Self.draftDocumentFileName, in: directoryURL)
-        let editURL = try RecordingPackageMedia.resolveOptionalPackageFile(named: Self.editDocumentFileName, in: directoryURL)
-        try RecordingPackageMedia.rejectNewerFormatEdits(
-            draftURL: draftURL,
-            editURL: editURL,
-            packageName: directoryURL.lastPathComponent
-        )
-        return (draftURL, editURL)
+    func validateEditVersionsForRendering() throws {
+        _ = try readVersionedEdits()
+    }
+
+    private func readVersionedEdits(ignoringDraft: Bool = false) throws -> (
+        draft: RecordingPackageMedia.EditSnapshot?, saved: RecordingPackageMedia.EditSnapshot?
+    ) {
+        let draft = ignoringDraft ? nil : try RecordingPackageMedia.readEdit(.draftEdit, in: directoryURL)
+        let saved = try RecordingPackageMedia.readEdit(.savedEdit, in: directoryURL)
+        try draft?.checkVersion()
+        try saved?.checkVersion()
+        return (draft, saved)
+    }
+
+    func decodeEdit(_ snapshot: RecordingPackageMedia.EditSnapshot) throws -> RecordingEditDocument {
+        try decodeSidecar(RecordingEditDocument.self, from: snapshot.data, at: snapshot.url)
     }
 
     /// Missing legacy edits are fine; existing unreadable, symlinked, dangling, or
     /// newer-format edits (across both draft and saved files) must never expose the master.
     func editDocumentForRendering(ignoringDraft: Bool = false) throws -> RecordingEditDocument? {
-        let (draftURL, editURL) = try validateEditVersionsForRendering(ignoringDraft: ignoringDraft)
-        func read(_ url: URL) throws -> RecordingEditDocument {
-            do {
-                return try CaptureManifest.decoder.decode(RecordingEditDocument.self, from: Data(contentsOf: url))
-            } catch {
-                _ = try? RecordingSidecarQuarantine.preserve(at: url)
-                throw error
-            }
-        }
-        return try Self.effectiveEdit(saved: editURL.map(read), draft: draftURL.map(read))
+        let (draft, saved) = try readVersionedEdits(ignoringDraft: ignoringDraft)
+        return try Self.effectiveEdit(saved: saved.map(decodeEdit), draft: draft.map(decodeEdit))
     }
 
     /// The edit with the higher revision; equal revisions must hold the same edit.
@@ -537,11 +542,11 @@ nonisolated struct RecordingSession: Sendable, Equatable {
     // MARK: - Project metadata
 
     func loadProjectMetadata() -> RecordingProjectMetadata? {
-        decodeSidecar(RecordingProjectMetadata.self, at: projectMetadataURL)
+        decodeSidecar(RecordingProjectMetadata.self, from: .project)
     }
 
     func writeProjectMetadata(_ metadata: RecordingProjectMetadata) throws {
-        try quarantineIfUnreadable(RecordingProjectMetadata.self, at: projectMetadataURL)
+        try quarantineIfUnreadable(RecordingProjectMetadata.self, .project)
         let data = try CaptureManifest.encoder.encode(metadata)
         try data.write(to: projectMetadataURL, options: .atomic)
     }
@@ -549,16 +554,8 @@ nonisolated struct RecordingSession: Sendable, Equatable {
     /// Read-modify-write so touching one field never drops the others.
     func updateProjectMetadata(_ mutate: (inout RecordingProjectMetadata) -> Void) throws {
         var metadata = RecordingProjectMetadata()
-        if let resolved = try RecordingPackageMedia.resolveOptionalPackageFile(named: Self.projectMetadataFileName, in: directoryURL) {
-            let data = try Data(contentsOf: resolved)
-            do {
-                metadata = try CaptureManifest.decoder.decode(RecordingProjectMetadata.self, from: data)
-            } catch {
-                if !Self.isNewerFormatHeader(RecordingProjectMetadata.self, in: data) {
-                    _ = try? RecordingSidecarQuarantine.preserve(at: resolved)
-                }
-                throw error
-            }
+        if let data = try Sidecar.project.read(in: directoryURL) {
+            metadata = try decodeSidecar(RecordingProjectMetadata.self, from: data, at: projectMetadataURL)
         }
         metadata.version = RecordingProjectMetadata.currentVersion
         mutate(&metadata)
@@ -574,7 +571,7 @@ nonisolated struct RecordingSession: Sendable, Equatable {
     }
 
     func loadRenderStamp() -> RecordingEditDocument? {
-        guard let data = try? Data(contentsOf: renderStampURL) else { return nil }
+        guard let data = try? Sidecar.render.read(in: directoryURL) else { return nil }
         if let stamp = try? CaptureManifest.decoder.decode(RenderStamp.self, from: data) {
             return stamp.document
         }
@@ -597,8 +594,7 @@ nonisolated struct RecordingSession: Sendable, Equatable {
         // Older renders could include cut caption wording or omit replacement audio.
         guard let existing = existingFinalURL,
               let safeFinal = RecordingPackageMedia.resolvePackageFile(named: existing.lastPathComponent, in: directoryURL),
-              let safeStamp = try? RecordingPackageMedia.resolveOptionalPackageFile(named: Self.renderStampFileName, in: directoryURL),
-              let data = try? Data(contentsOf: safeStamp),
+              let data = try? Sidecar.render.read(in: directoryURL),
               let renderStamp = try? CaptureManifest.decoder.decode(RenderStamp.self, from: data),
               renderStamp.layoutVersion == RenderStamp.currentLayoutVersion else { return nil }
         let stamp = renderStamp.document?.withoutRevision
@@ -610,18 +606,32 @@ nonisolated struct RecordingSession: Sendable, Equatable {
     }
 }
 
-extension RecordingPackageMedia {
-    static func activeEditSidecar(draftURL: URL?, editURL: URL?) throws -> URL? {
-        try activeEditSidecar(draftURL: draftURL, editURL: editURL, comparingEdits: decodedEditsMatch)
+extension RecordingSession {
+    /// Old Library recordings stored an absolute wallpaper URL. Studio packs
+    /// a verified image into `media/` the next time it writes the edit.
+    @MainActor func legacyWallpaper(for style: StoredRecordingStudioStyle) -> URL? {
+        guard case .customWallpaper(let path) = style.background, path.hasPrefix("/"), !path.contains("\0"),
+              RecordingSessionStore.ownsRecording(at: directoryURL) else { return nil }
+        let url = URL(fileURLWithPath: ScreendropStorage.remapLegacyPath(path))
+        return RecordingOverlayMedia.readImageBytes(at: url) == nil ? nil : url
     }
+}
 
+extension RecordingPackageMedia {
     @discardableResult
     static func validateRenderInputs(in directory: URL) throws -> ResolvedRenderInputs {
-        try validateRenderInputs(in: directory, comparingEdits: decodedEditsMatch)
+        try validateRenderInputs(in: directory,
+            ownedRecordingsDirectory: RecordingSessionStore.recordingsDirectory, comparingEdits: decodedEditsMatch)
     }
 
     static func validateRawImportInputs(in directory: URL) throws -> ResolvedRawImport {
-        try validateRawImportInputs(in: directory, comparingEdits: decodedEditsMatch)
+        let session = RecordingSession(directoryURL: directory)
+        return try validateRawImportInputs(in: directory, comparingEdits: decodedEditsMatch) { draft, saved, active in
+            // Even an inactive unreadable edit previously blocked Raw import.
+            let inactive = active.url == draft?.url ? saved : draft
+            if let inactive { _ = try session.decodeEdit(inactive) }
+            return try session.decodeEdit(active).redactions
+        }
     }
 
     private static func decodedEditsMatch(_ lhs: Data, _ rhs: Data) throws -> Bool {
@@ -687,6 +697,10 @@ nonisolated enum RecordingSessionStore {
     static var recordingsDirectory: URL {
         return ScreendropStorage.applicationSupportDirectory
             .appendingPathComponent("Recordings", isDirectory: true)
+    }
+
+    static func ownsRecording(at directory: URL) -> Bool {
+        RecordingPackageMedia.isOwnedPackage(directory, in: recordingsDirectory)
     }
 
     static func createSession() throws -> RecordingSession {

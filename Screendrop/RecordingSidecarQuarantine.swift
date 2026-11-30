@@ -25,7 +25,7 @@ nonisolated enum RecordingSidecarQuarantine {
             case .unsafeSourceFile(let name):
                 "The sidecar file \"\(name)\" is not a regular file inside the package."
             case .oversizedSourceFile(let name):
-                "The sidecar file \"\(name)\" exceeds the maximum quarantine size."
+                "The sidecar file \"\(name)\" exceeds the maximum supported size."
             case .preservationFailed(let name, let code):
                 "Could not preserve unreadable sidecar \"\(name)\" (errno \(code))."
             case .alteredCopy(let name):
@@ -42,13 +42,31 @@ nonisolated enum RecordingSidecarQuarantine {
     }
 
     /// Reads an existing regular file at `url` relative to a verified package directory
-    /// descriptor, bounding the read to `maxBytes`. Throws `.missingSourceFile` on `ENOENT`.
-    static func readBounded(at url: URL) throws -> Data {
+    /// descriptor. Throws `.missingSourceFile` on `ENOENT`.
+    static func readBounded(at url: URL, limit: Int = maxBytes) throws -> Data {
         let (dirFD, leaf) = try openVerifiedParent(for: url)
         defer { close(dirFD) }
         let sourceFD = try openSource(leaf: leaf, inDirFD: dirFD)
         defer { close(sourceFD) }
-        return try readBounded(fd: sourceFD, name: leaf, limit: maxBytes)
+        return try readBounded(fd: sourceFD, name: leaf, limit: limit)
+    }
+
+    /// Preflights an optional sidecar without materializing its contents.
+    /// Its eventual reader still enforces the limit if the file has changed.
+    static func checkSize(at url: URL, limit: Int) throws {
+        let (dirFD, leaf) = try openVerifiedParent(for: url)
+        defer { close(dirFD) }
+        let sourceFD = try openSource(leaf: leaf, inDirFD: dirFD)
+        defer { close(sourceFD) }
+        _ = try checkedSize(fd: sourceFD, name: leaf, limit: limit)
+    }
+
+    /// Preserves the same bytes that failed decoding, without reopening the source.
+    static func preserve(_ data: Data, at url: URL, as kind: String = "unreadable") throws {
+        let (dirFD, leaf) = try openVerifiedParent(for: url)
+        defer { close(dirFD) }
+        guard data.count <= maxBytes else { throw QuarantineError.oversizedSourceFile(leaf) }
+        _ = try preserve(data: data, leaf: leaf, kind: kind, inDirFD: dirFD, directoryURL: url.deletingLastPathComponent())
     }
 
     /// Preserves the regular file at `url` to `<name>.<kind>-<12hex>`: `unreadable` for a sidecar that failed
@@ -72,7 +90,7 @@ nonisolated enum RecordingSidecarQuarantine {
     /// Returns immediately if `url` is absent (`ENOENT`) or passes `validate`.
     /// Otherwise preserves the exact bytes read and throws if preservation fails
     /// (so callers abort overwriting the original).
-    static func preserveIfInvalid(at url: URL, validate: (Data) throws -> Void) throws {
+    static func preserveIfInvalid(at url: URL, limit: Int = maxBytes, validate: (Data) throws -> Void) throws {
         let (dirFD, leaf) = try openVerifiedParent(for: url)
         defer { close(dirFD) }
         let sourceFD: Int32
@@ -82,7 +100,7 @@ nonisolated enum RecordingSidecarQuarantine {
             return
         }
         defer { close(sourceFD) }
-        let data = try readBounded(fd: sourceFD, name: leaf, limit: maxBytes)
+        let data = try readBounded(fd: sourceFD, name: leaf, limit: limit)
         do {
             try validate(data)
         } catch {
@@ -112,7 +130,7 @@ nonisolated enum RecordingSidecarQuarantine {
         return fd
     }
 
-    private static func readBounded(fd: Int32, name: String, limit: Int) throws -> Data {
+    private static func checkedSize(fd: Int32, name: String, limit: Int) throws -> Int {
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
             throw QuarantineError.unsafeSourceFile(name)
@@ -120,8 +138,13 @@ nonisolated enum RecordingSidecarQuarantine {
         guard info.st_size >= 0, info.st_size <= off_t(limit) else {
             throw QuarantineError.oversizedSourceFile(name)
         }
+        return Int(info.st_size)
+    }
+
+    private static func readBounded(fd: Int32, name: String, limit: Int) throws -> Data {
+        let size = try checkedSize(fd: fd, name: name, limit: limit)
         var data = Data()
-        data.reserveCapacity(min(Int(info.st_size), 1024 * 1024))
+        data.reserveCapacity(min(size, 1024 * 1024))
         var buffer = [UInt8](repeating: 0, count: 65_536)
         while true {
             let count = Darwin.read(fd, &buffer, buffer.count)
@@ -130,7 +153,7 @@ nonisolated enum RecordingSidecarQuarantine {
                 throw QuarantineError.unsafeSourceFile(name)
             }
             if count == 0 { break }
-            if data.count + count > limit {
+            if count > limit - data.count {
                 throw QuarantineError.oversizedSourceFile(name)
             }
             data.append(buffer, count: count)

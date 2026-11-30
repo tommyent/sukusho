@@ -142,10 +142,10 @@ enum RecordingLibraryMark {
         var original: stat?
         var originalData: Data?
         do {
-            let data = try RecordingSidecarQuarantine.readBounded(at: url)
+            let data = try RecordingSidecarQuarantine.readBounded(at: url, limit: RecordingPackageMedia.Sidecar.project.byteLimit)
             originalData = data
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                _ = try? RecordingSidecarQuarantine.preserve(at: url)
+                try? RecordingSidecarQuarantine.preserve(data, at: url)
                 throw CocoaError(.fileReadCorruptFile)
             }
             project = object
@@ -160,7 +160,7 @@ enum RecordingLibraryMark {
         // Studio writes whole seconds. An explicitly different project mark belongs to another save.
         if let value = project["librarySavedAt"] {
             guard let stamp = value as? String else {
-                _ = try? RecordingSidecarQuarantine.preserve(at: url)
+                if let originalData { try? RecordingSidecarQuarantine.preserve(originalData, at: url) }
                 throw CocoaError(.fileReadCorruptFile)
             }
             guard let expected, stamp == formatter.string(from: expected) else { return false }
@@ -168,11 +168,13 @@ enum RecordingLibraryMark {
         project["librarySavedAt"] = newDate.map { formatter.string(from: $0) }
         // Quarantine before modifying if the typed RecordingProjectMetadata decoder rejects the file;
         // abort the write if preservation cannot be verified.
-        if originalData != nil {
-            try RecordingSidecarQuarantine.preserveIfInvalid(at: url) { data in
+        if let originalData {
+            do {
                 let decoder = JSONDecoder()
                 decoder.dateDecodingStrategy = .iso8601
-                _ = try decoder.decode(RecordingProjectMetadata.self, from: data)
+                _ = try decoder.decode(RecordingProjectMetadata.self, from: originalData)
+            } catch {
+                try RecordingSidecarQuarantine.preserve(originalData, at: url)
             }
         }
         if removeWhenEmpty && project.isEmpty {

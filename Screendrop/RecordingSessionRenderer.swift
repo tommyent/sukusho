@@ -47,14 +47,8 @@ enum RecordingSessionRenderer {
     /// unreadable or future-format edit is refused before copying raw.
     @discardableResult
     static func validateRawImport(in packageURL: URL) throws -> RecordingPackageMedia.ResolvedRawImport {
-        try RecordingPackageMedia.validateRawScreenInput(in: packageURL)
-        let document = try documentForDelivery(for: RecordingSession(directoryURL: packageURL))
-        let resolved = try RecordingPackageMedia.validateRawImportInputs(in: packageURL)
-        return RecordingPackageMedia.ResolvedRawImport(
-            screenURL: resolved.screenURL,
-            activeEditURL: resolved.activeEditURL,
-            redactions: document?.redactions ?? []
-        )
+        try StudioProjectRegistry.shared.flushDraft(for: packageURL)
+        return try RecordingPackageMedia.validateRawImportInputs(in: packageURL)
     }
 
     /// Shared Raw-recording import resolver used by both the sequence lane and
@@ -358,7 +352,9 @@ enum RecordingSessionRenderer {
             )
         ).sanitizedCapture
         let document = editDocument
-        var style = document?.style.value(in: resolvedInputs.mediaDirectory) ?? RecordingStudioStyle()
+        var style = document.map {
+            $0.style.value(in: resolvedInputs.mediaDirectory, legacyWallpaper: session.legacyWallpaper(for: $0.style))
+        } ?? RecordingStudioStyle()
         // Selecting a camera means the default delivered recording includes
         // it; a saved Studio project that explicitly hid the bubble wins.
         style.camera.isVisible = resolvedInputs.cameraURL != nil && style.camera.isVisible
