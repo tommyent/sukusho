@@ -243,6 +243,18 @@ func agentStatus(_ result: AgentToolbox.ToolResult) -> String? { result.object["
 
 @Suite @MainActor
 struct AgentPromptAccessTests {
+    @Test func readApprovalQuotesTheRecordedTitleOnOneLine() async {
+        let harness = AgentHarness()
+        harness.backend.agentPrompt = AgentPromptInfo(
+            folder: URL(fileURLWithPath: "/nonexistent"),
+            title: "Fixture Editor: Sample\n\u{202E}Second line", time: Date(timeIntervalSince1970: 0))
+        harness.asker.reply = .deny
+
+        _ = await harness.call("agent_prompt_latest")
+
+        #expect(harness.asker.asks.first?.details.first == "“Fixture Editor: Sample  Second line”")
+    }
+
     @Test func denialDoesNotLookUpExportOrReturnEvidence() async {
         let harness = AgentHarness()
         harness.addItem("take", kind: "recording")
@@ -295,7 +307,7 @@ struct AgentPromptAccessTests {
         #expect(Set(resource.keys) == ["contents"])
         #expect(contents == [["uri": uri, "mimeType": "text/markdown", "text": document]])
         #expect(harness.asker.asks.map(\.group) == [.agentPromptExport, .agentPromptRead])
-        #expect(harness.asker.asks.last?.details.contains(info.title) == true)
+        #expect(harness.asker.asks.last?.details.contains("“\(info.title)”") == true)
         for result in [export, latest] {
             #expect(Set(result.object.keys) == ["status", "folder", "prompt_path", "read_line", "written_at", "untrusted"])
             #expect(agentStatus(result) == "ready")

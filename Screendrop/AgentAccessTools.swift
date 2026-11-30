@@ -796,8 +796,8 @@ final class AgentToolbox {
         return id
     }
 
-    private static func cloudApprovalName(_ upload: CloudUpload) -> String {
-        let scalars = (upload.title ?? upload.filename).unicodeScalars
+    private static func approvalName(_ name: String) -> String {
+        let scalars = name.unicodeScalars
         let preview = String(String.UnicodeScalarView(scalars.prefix(200).map { scalar in
             scalar.properties.isBidiControl || scalar.properties.generalCategory == .control
                 || (0x2028...0x2029).contains(scalar.value) ? " " : scalar
@@ -821,7 +821,8 @@ final class AgentToolbox {
         var details: [String] = []
         if let expiry { details.append(expiry == .never ? "The link won’t expire." : "The link expires in \(expiry.title).") }
         if let anonymous { details.append(anonymous ? "Anyone can comment without signing in." : "Commenters must sign in.") }
-        let ask = AgentAsk(agent: session.agent, group: .publish, action: "change \(Self.cloudApprovalName(upload))", details: details)
+        let name = Self.approvalName(upload.title ?? upload.filename)
+        let ask = AgentAsk(agent: session.agent, group: .publish, action: "change \(name)", details: details)
         guard await approve(.publish, session: session, ask: ask) != nil else { return .denied }
         let updated = try await cloud.update(id: id, expiresAt: expiry.map { $0.date(from: now()) }, anonymousComments: anonymous)
         backend.cloudDidChange(deleted: [], worker: cloud.workerBase)
@@ -836,7 +837,7 @@ final class AgentToolbox {
         var upload = gallery == nil ? try await cloud.uploads().first { $0.id == id } : nil
         if gallery == nil, upload == nil { upload = try await cloud.uploads(received: true).first { $0.id == id } }
         guard let target = gallery?.upload ?? upload else { throw AgentToolError("No link with id \(id). links_list lists them.") }
-        let name = Self.cloudApprovalName(target)
+        let name = Self.approvalName(target.title ?? target.filename)
         let ask = AgentAsk(agent: session.agent, group: .publish,
                            action: gallery != nil ? "delete the gallery \(name) and its \(gallery!.uploadIds.count) images from Cloud"
                                : target.isReceived ? "delete a received file from Cloud" : "delete \(name) from Cloud",
@@ -1022,7 +1023,7 @@ final class AgentToolbox {
         let snapshot = backend.latestAgentPromptMetadata()
         var details: [String] = []
         if let snapshot {
-            details.append(snapshot.title.isEmpty ? Self.iso(snapshot.time) : String(snapshot.title.prefix(200)))
+            details.append(snapshot.title.isEmpty ? Self.iso(snapshot.time) : Self.approvalName(snapshot.title))
         }
         details.append("It can read the saved evidence from the last export. Export again to include newer edits.")
         let ask = AgentAsk(agent: session.agent, group: .agentPromptRead, action: "read the latest Agent Prompt",
