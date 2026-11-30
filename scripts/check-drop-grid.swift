@@ -34,8 +34,23 @@ import SwiftUI
             maxWidth: 600
         )
 
+        checkMenuBarDropAnchors()
+
         print(failures == 0 ? "Drop grid check passed" : "Drop grid check FAILED: \(failures)")
         exit(failures == 0 ? 0 : 1)
+    }
+
+    static func checkMenuBarDropAnchors() {
+        let left = CGRect(x: -418, y: 1050, width: 38, height: 30)
+        let right = CGRect(x: 1502, y: 1050, width: 38, height: 30)
+        let frames = [left, right]
+        for frame in frames {
+            let pointer = CGPoint(x: frame.midX, y: frame.minY - 7)
+            expect(MenuBarDropMonitor.dropAnchor(at: pointer, in: frames) == frame,
+                   "menu-bar drag opens under the icon at x=\(Int(frame.midX))")
+        }
+        expect(MenuBarDropMonitor.dropAnchor(at: .zero, in: frames) == nil,
+               "menu-bar drag outside every icon opens no shelf")
     }
 
     static func checkLayout(

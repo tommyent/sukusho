@@ -208,11 +208,23 @@ final class MenuBarDropMonitor {
         monitor = nil
     }
 
-    /// Screen frame of Sukusho's visible `NSStatusBarWindow`, if the menu bar icon is shown.
-    static var statusItemFrame: CGRect? {
-        NSApp.windows.first { window in
+    private static var statusItemWindows: [NSWindow] {
+        NSApp.windows.filter { window in
             window.isVisible && String(describing: type(of: window)).contains("StatusBar")
-        }?.frame
+        }
+    }
+
+    /// Default anchor for a result panel opened without a drag.
+    static var statusItemFrame: CGRect? {
+        statusItemWindows.first?.frame
+    }
+
+    static func dropAnchor(at pointer: CGPoint, in frames: some Sequence<CGRect>) -> CGRect? {
+        frames.first { frame in
+            // Let an upward drag reach the icon from just below the menu bar.
+            CGRect(x: frame.minX - 6, y: frame.minY - 8, width: frame.width + 12, height: frame.height + 10)
+                .contains(pointer)
+        }
     }
 
     private func handle(isPress: Bool) {
@@ -227,16 +239,9 @@ final class MenuBarDropMonitor {
            let types = pasteboard.types, !types.isEmpty {
             pressDragsFiles = types.contains(.fileURL)
         }
-        guard pressDragsFiles == true, let statusFrame = Self.statusItemFrame else { return }
-        // Generous hit area extending 8 pt below the menu bar icon so dragging up to it feels natural.
-        let triggerRect = CGRect(
-            x: statusFrame.minX - 6,
-            y: statusFrame.minY - 8,
-            width: statusFrame.width + 12,
-            height: statusFrame.height + 10
-        )
-        let pointer = ShakeToUpload.currentPointer
-        guard triggerRect.contains(pointer) else { return }
+        guard pressDragsFiles == true,
+              let statusFrame = Self.dropAnchor(at: ShakeToUpload.currentPointer, in: Self.statusItemWindows.lazy.map(\.frame))
+        else { return }
         ShakeToUpload.shared.showShelfUnderMenuBar(anchor: statusFrame)
     }
 }
