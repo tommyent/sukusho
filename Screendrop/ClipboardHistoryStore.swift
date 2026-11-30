@@ -67,13 +67,17 @@ actor ClipboardHistoryStore {
     /// copies on the owner's Air (2026-11-16). The owner's rule: one card, two versions, nothing deleted.
     static let rewriteWindow: TimeInterval = 10
 
-    nonisolated struct StoreError: Error, CustomStringConvertible {
+    nonisolated struct StoreError: LocalizedError, CustomStringConvertible {
         let description: String
+        var errorDescription: String? { description }
     }
 
     let directory: URL
     private let deviceID: String
     private let db: OpaquePointer
+    private var needsHistoryCompaction = false
+    private var needsHistoryCheckpoint = true
+    private var pendingBlobRemovals: Set<String> = []
     private var blobs: URL { directory.appendingPathComponent("Blobs", isDirectory: true) }
 
     init(directory: URL, deviceID: String) throws {
@@ -92,6 +96,7 @@ actor ClipboardHistoryStore {
         try Self.execute(handle, """
             PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
+            PRAGMA secure_delete = ON;
             CREATE TABLE IF NOT EXISTS entries (
                 id TEXT PRIMARY KEY,
                 kind TEXT NOT NULL,
@@ -170,6 +175,7 @@ actor ClipboardHistoryStore {
         let schemaVersion = sqlite3_column_int(version, 0)
         sqlite3_finalize(version)
         guard status == SQLITE_ROW else { throw StoreError(description: String(cString: sqlite3_errmsg(handle))) }
+        needsHistoryCompaction = schemaVersion < 3
         if schemaVersion == 0 {
             try Self.execute(handle, """
                 BEGIN IMMEDIATE;
@@ -391,19 +397,23 @@ actor ClipboardHistoryStore {
                 [date.timeIntervalSince1970, try nextChange(), id])
     }
 
-    /// Everything but snippets, and the images kept for it.
     /// Every copy but the saved ones (pinned_at) and snippets, which belong to the Library.
     func deleteHistory() throws {
         try delete(ids: try query("SELECT id FROM entries WHERE kind != 'snippet' AND pinned_at IS NULL", []) { $0.text(0) ?? "" })
+        try purgeDeletedHistory(compact: true)
     }
 
     func delete(_ id: String) throws {
-        try delete(ids: [id])
+        try delete([id])
+    }
+
+    func delete(_ ids: [String]) throws {
+        try delete(ids: ids)
+        try purgeDeletedHistory()
     }
 
     /// Drops unpinned copies older than `retention` (nil keeps them), then the
-    /// oldest unpinned copies until the total is under `maxBytes`, then copies
-    /// whose Sukusho capture is gone. Snippets and pins are never dropped.
+    /// oldest unpinned copies until the total is under `maxBytes`. Snippets and pins are never dropped.
     @discardableResult
     func sweep(now: Date = .now, retention: TimeInterval?, maxBytes: Int64) throws -> Int {
         var doomed: [String] = []
@@ -414,17 +424,18 @@ actor ClipboardHistoryStore {
         try delete(ids: doomed)
         // Measured again after each eviction: cards can share an image file, so what a card frees depends on what's left
         // (Astra L2: counting a shared file twice evicted a stack while the files were within the cap).
-        var evicted: [String] = []
+        var evicted = 0
         if try totalBytes() > maxBytes {
             let oldest = try query(
                 "SELECT id FROM entries WHERE kind != 'snippet' AND pinned_at IS NULL ORDER BY last_copied_at", []) { $0.text(0) ?? "" }
             for id in oldest {
                 guard try totalBytes() > maxBytes else { break }
                 try delete(ids: [id])
-                evicted.append(id)
+                evicted += 1
             }
         }
-        return doomed.count + evicted.count
+        try purgeDeletedHistory()
+        return doomed.count + evicted
     }
 
     // MARK: - Reading
@@ -590,19 +601,50 @@ actor ClipboardHistoryStore {
     /// by content, so a version and a later copy of the same picture share one.
     private func delete(ids: [String]) throws {
         guard !ids.isEmpty else { return }
-        for id in ids {
-            let files = try query("""
-                SELECT blob FROM entries WHERE id = ? AND blob IS NOT NULL
-                UNION SELECT blob FROM versions WHERE entry_id = ? AND blob IS NOT NULL
-                """, [id, id]) { $0.text(0) ?? "" }
-            try run("DELETE FROM versions WHERE entry_id = ?", [id])
-            try run("DELETE FROM entries WHERE id = ?", [id])
-            for file in files {
-                let uses = try query("""
-                    SELECT (SELECT COUNT(*) FROM entries WHERE blob = ?) + (SELECT COUNT(*) FROM versions WHERE blob = ?)
-                    """, [file, file]) { $0.int(0) }.first ?? 0
-                if uses == 0 { try? FileManager.default.removeItem(at: blobs.appendingPathComponent(file)) }
+        let files = try transaction {
+            var files: Set<String> = []
+            for id in ids {
+                files.formUnion(try query("""
+                    SELECT blob FROM entries WHERE id = ? AND blob IS NOT NULL
+                    UNION SELECT blob FROM versions WHERE entry_id = ? AND blob IS NOT NULL
+                    """, [id, id]) { $0.text(0) ?? "" })
+                try run("DELETE FROM versions WHERE entry_id = ?", [id])
+                try run("DELETE FROM entries WHERE id = ?", [id])
             }
+            return files
+        }
+        pendingBlobRemovals.formUnion(files)
+        needsHistoryCheckpoint = true
+    }
+
+    private func purgeDeletedHistory(compact: Bool = false) throws {
+        // Full secure deletion covers future writes. Rebuild once for pages freed by older builds.
+        if compact { needsHistoryCompaction = true }
+        if needsHistoryCompaction {
+            needsHistoryCheckpoint = true
+            try Self.execute(db, "VACUUM")
+            let schemaVersion = try query("PRAGMA user_version", []) { $0.int(0) }.first ?? 0
+            if schemaVersion < 3 {
+                try Self.execute(db, "PRAGMA user_version = 3")
+            }
+            needsHistoryCompaction = false
+        }
+        if needsHistoryCheckpoint {
+            let status = sqlite3_wal_checkpoint_v2(db, "main", SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+            guard status == SQLITE_OK else {
+                throw StoreError(description: "Couldn't truncate the clipboard history log: \(String(cString: sqlite3_errstr(status))).")
+            }
+            needsHistoryCheckpoint = false
+        }
+        for file in pendingBlobRemovals {
+            let uses = try query("""
+                SELECT (SELECT COUNT(*) FROM entries WHERE blob = ?) + (SELECT COUNT(*) FROM versions WHERE blob = ?)
+                """, [file, file]) { $0.int(0) }.first ?? 0
+            if uses == 0 {
+                do { try FileManager.default.removeItem(at: blobs.appendingPathComponent(file)) }
+                catch let error as CocoaError where error.code == .fileNoSuchFile { }
+            }
+            pendingBlobRemovals.remove(file)
         }
     }
 

@@ -17,6 +17,7 @@ final class ClipboardMonitor {
 
     private var pollTimer: Timer?
     private var sweepTimer: Timer?
+    private var reportedSweepFailure = false
     private var lastChangeCount = 0
     /// How many times in a row the pasteboard was read empty; see `finish`.
     private var emptyRereads = 0
@@ -83,6 +84,7 @@ final class ClipboardMonitor {
         sweepTimer?.invalidate()
         pollTimer = nil
         sweepTimer = nil
+        reportedSweepFailure = false
         store = nil
         isRunning = false
         isReading = false
@@ -169,10 +171,22 @@ final class ClipboardMonitor {
         Task {
             do {
                 // Quick Look's copies of what the sweep dropped go too (Astra, 2026-11-16).
-                if try await store.sweep(retention: retention, maxBytes: maxBytes) > 0 { ClipboardHistoryModel.clearQuickLookFiles() }
+                let dropped = try await store.sweep(retention: retention, maxBytes: maxBytes)
+                guard self.store === store else { return }
+                if dropped > 0 {
+                    ClipboardHistoryModel.clearQuickLookFiles()
+                    ClipboardHistoryModel.shared.refresh()
+                }
                 ClipboardHistoryModel.clearEditCopies()
+                reportedSweepFailure = false
             } catch {
                 logger.error("Clipboard history cleanup failed: \(String(describing: error), privacy: .public)")
+                guard self.store === store else { return }
+                ClipboardHistoryModel.clearQuickLookFiles()
+                ClipboardHistoryModel.shared.refresh()
+                guard !reportedSweepFailure else { return }
+                reportedSweepFailure = true
+                FailureAlert.present(message: "Couldn't finish cleaning up clipboard history", error: error)
             }
         }
     }

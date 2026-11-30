@@ -352,10 +352,9 @@ final class ClipboardHistoryModel {
         Self.clearEditCopies()
         Task {
             do {
-                for entry in entries {
-                    try await store.delete(entry.id)
-                    librarySelectionIDs.remove(entry.id)
-                }
+                let ids = entries.map(\.id)
+                try await store.delete(ids)
+                librarySelectionIDs.subtract(ids)
             } catch { CaptureLibraryModel.shared.errorMessage = error.localizedDescription }
             refresh()
         }
@@ -365,7 +364,12 @@ final class ClipboardHistoryModel {
         Self.clearQuickLookFiles()
         Self.clearEditCopies()
         Task {
-            try? await store?.deleteHistory()
+            do {
+                guard let store else { throw ClipboardHistoryStore.StoreError(description: "Clipboard history is unavailable.") }
+                try await store.deleteHistory()
+            } catch {
+                FailureAlert.present(message: "Couldn't finish deleting clipboard history", error: error)
+            }
             librarySelection = nil
             refresh()
         }

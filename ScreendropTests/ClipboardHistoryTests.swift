@@ -373,6 +373,85 @@ struct ClipboardHistoryStoreTests {
         #expect(Set(try await store.entries().compactMap(\.text)) == ["old pinned", "Steps:", "recent"])
     }
 
+    @Test(arguments: [false, true])
+    func deletingHistoryPurgesSQLiteFiles(andSweeps: Bool) async throws {
+        let marker = "clipboard-purge-\(UUID().uuidString)"
+        let bytes = Data(marker.utf8)
+        let database = directory.appendingPathComponent("clipboard.sqlite")
+        let wal = directory.appendingPathComponent("clipboard.sqlite-wal")
+        let store = try store()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await store.sweep(retention: nil, maxBytes: .max)
+        let pinned = try await store.record(text("saved"), at: start)
+        guard case .inserted(let id) = pinned else { throw CocoaError(.fileWriteUnknown) }
+        try await store.moveToSaved(ids: [id])
+        try await store.addSnippet(title: "Kept", text: "snippet", at: start)
+        try await store.record(text(String(repeating: marker, count: 150)), at: start)
+        try executeLegacySQL("PRAGMA wal_checkpoint(TRUNCATE)")
+        #expect(try Data(contentsOf: database).range(of: bytes) != nil)
+        let entry = try #require(try await store.entries().first { $0.text?.hasPrefix(marker) == true })
+        try await store.touch(entry.id, at: start + 1)
+        #expect(try Data(contentsOf: wal).range(of: bytes) != nil)
+
+        if andSweeps {
+            #expect(try await store.sweep(now: start + 2 * day, retention: day, maxBytes: .max) == 1)
+        } else {
+            try await store.deleteHistory()
+        }
+
+        #expect(try Data(contentsOf: database).range(of: bytes) == nil)
+        #expect(try Data(contentsOf: wal).isEmpty)
+        #expect(Set(try await store.entries().compactMap(\.text)) == ["saved", "snippet"])
+    }
+
+    @Test func firstSweepPurgesLegacyPagesAndLaterNoOpSweepsLeaveTheWALAlone() async throws {
+        let database = directory.appendingPathComponent("clipboard.sqlite")
+        let wal = directory.appendingPathComponent("clipboard.sqlite-wal")
+        let marker = "legacy-clipboard-\(UUID().uuidString)"
+        let bytes = Data(marker.utf8)
+        let old = try store()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await old.addSnippet(title: "Kept", text: "snippet")
+        try await old.record(text(String(repeating: marker, count: 150)))
+        try executeLegacySQL("PRAGMA secure_delete = OFF; DELETE FROM entries WHERE kind = 'text'; PRAGMA wal_checkpoint(TRUNCATE)")
+        #expect(try Data(contentsOf: database).range(of: bytes) != nil)
+
+        let upgraded = try store()
+        #expect(try await upgraded.sweep(retention: nil, maxBytes: .max) == 0)
+        #expect(try Data(contentsOf: database).range(of: bytes) == nil)
+        #expect(try Data(contentsOf: wal).isEmpty)
+        #expect(try await upgraded.entries().map(\.text) == ["snippet"])
+
+        try await upgraded.record(text("keep me"))
+        let before = try Data(contentsOf: wal)
+        #expect(!before.isEmpty)
+        #expect(try await upgraded.sweep(retention: nil, maxBytes: .max) == 0)
+        #expect(try Data(contentsOf: wal) == before)
+    }
+
+    @Test func blockedCheckpointReportsFailureAndTheNextSweepRetriesIt() async throws {
+        let database = directory.appendingPathComponent("clipboard.sqlite")
+        let wal = directory.appendingPathComponent("clipboard.sqlite-wal")
+        let store = try store()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await store.sweep(retention: nil, maxBytes: .max)
+        try await store.record(text("expired"), at: start)
+        var reader: OpaquePointer?
+        try #require(sqlite3_open_v2(database.path, &reader, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
+        defer { sqlite3_close(reader) }
+        try #require(sqlite3_exec(reader, "BEGIN; SELECT count(*) FROM entries", nil, nil, nil) == SQLITE_OK)
+
+        await #expect(throws: ClipboardHistoryStore.StoreError.self) {
+            try await store.sweep(now: start + day, retention: 1, maxBytes: .max)
+        }
+        #expect(try await store.entries().isEmpty)
+        #expect(try !Data(contentsOf: wal).isEmpty)
+        try #require(sqlite3_exec(reader, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
+
+        #expect(try await store.sweep(now: start + day, retention: 1, maxBytes: .max) == 0)
+        #expect(try Data(contentsOf: wal).isEmpty)
+    }
+
     @Test func sizeCapDropsTheOldestUnpinnedFirst() async throws {
         let store = try store()
         // Different sizes, so none of them counts as a rewrite of the one before.
