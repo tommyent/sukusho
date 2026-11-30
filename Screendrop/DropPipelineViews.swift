@@ -420,43 +420,62 @@ struct DropPipelineRunCard: View {
                     in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    private func resultActions(_ summary: DropPipelineRun.Summary) -> some View {
-        HStack(spacing: DS.Space.s) {
-            if !summary.savedURLs.isEmpty {
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting(summary.savedURLs)
-                } label: {
-                    Label("Reveal in Finder", systemImage: "folder")
-                        .frame(maxWidth: compact ? .infinity : nil)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            }
-            if !summary.savedURLs.isEmpty || run.rows.contains(where: { $0.primaryResult != nil }) {
-                Button {
-                    let urls = !summary.savedURLs.isEmpty
-                        ? summary.savedURLs
-                        : run.rows.compactMap { $0.primaryResult?.url ?? $0.source }
-                    try? VideoFileActions.copyFilesToClipboard(from: urls)
-                    CaptureTextFeedbackPresenter.shared.showDone(
-                        urls.count == 1 ? "File Copied" : "\(urls.count) Files Copied",
-                        detail: "Ready to paste",
-                        displayID: ActiveDisplayResolver.activeDisplayID(preferPointer: true)
-                    )
-                } label: {
-                    Label("Copy Files", systemImage: "doc.on.doc")
-                }
-                .controlSize(.small)
-            }
-            if let onRunAgain {
-                Button("Run Again", action: onRunAgain)
-                    .controlSize(.small)
-            }
+    @ViewBuilder private func resultActions(_ summary: DropPipelineRun.Summary) -> some View {
+        let row = HStack(spacing: DS.Space.s) {
+            runActions(summary)
             Spacer(minLength: 0)
-            if let onDismiss {
-                Button("Done", action: onDismiss)
-                    .controlSize(.small)
+            doneAction
+        }
+        if compact {
+            row
+        } else {
+            ViewThatFits(in: .horizontal) {
+                row
+                FlowLayout(spacing: DS.Space.s) {
+                    runActions(summary)
+                    doneAction
+                }
             }
+        }
+    }
+
+    @ViewBuilder private func runActions(_ summary: DropPipelineRun.Summary) -> some View {
+        if !summary.savedURLs.isEmpty {
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting(summary.savedURLs)
+            } label: {
+                Label("Reveal in Finder", systemImage: "folder")
+                    .frame(maxWidth: compact ? .infinity : nil)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        if !summary.savedURLs.isEmpty || run.rows.contains(where: { $0.primaryResult != nil }) {
+            Button {
+                let urls = !summary.savedURLs.isEmpty
+                    ? summary.savedURLs
+                    : run.rows.compactMap { $0.primaryResult?.url ?? $0.source }
+                try? VideoFileActions.copyFilesToClipboard(from: urls)
+                CaptureTextFeedbackPresenter.shared.showDone(
+                    urls.count == 1 ? "File Copied" : "\(urls.count) Files Copied",
+                    detail: "Ready to paste",
+                    displayID: ActiveDisplayResolver.activeDisplayID(preferPointer: true)
+                )
+            } label: {
+                Label("Copy Files", systemImage: "doc.on.doc")
+            }
+            .controlSize(.small)
+        }
+        if let onRunAgain {
+            Button("Run Again", action: onRunAgain)
+                .controlSize(.small)
+        }
+    }
+
+    @ViewBuilder private var doneAction: some View {
+        if let onDismiss {
+            Button("Done", action: onDismiss)
+                .controlSize(.small)
         }
     }
 

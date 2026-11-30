@@ -499,13 +499,18 @@ struct CaptureLibraryView: View {
 
     private func detailColumn(cardWidth: Binding<Double>) -> some View {
         VStack(spacing: 0) {
-            // Empty pages are only as tall as their message; fill the column anyway.
-            browser(cardWidth: cardWidth.wrappedValue)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .modifier(LibraryBrowserSurface(showsWorkspace: true))
-                .overlay(alignment: .bottom) {
-                    if floatingChrome { glassFooter(cardWidth: cardWidth) }
+            VStack(spacing: 0) {
+                // Empty pages are only as tall as their message; fill the column anyway.
+                browser(cardWidth: cardWidth.wrappedValue)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if floatingChrome && dropZone.isShown {
+                    glassFooter(cardWidth: cardWidth)
                 }
+            }
+            .modifier(LibraryBrowserSurface(showsWorkspace: true))
+            .overlay(alignment: .bottom) {
+                if floatingChrome && !dropZone.isShown { glassFooter(cardWidth: cardWidth) }
+            }
             if !floatingChrome {
                 Divider()
                 statusBar(cardWidth: cardWidth)

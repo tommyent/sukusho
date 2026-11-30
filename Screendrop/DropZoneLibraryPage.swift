@@ -72,7 +72,7 @@ struct DropZoneLibraryPage: View {
             }
             .padding(.horizontal, DS.Space.xxl)
             .padding(.top, floatingChrome ? 58 : DS.Space.xl)
-            .padding(.bottom, floatingChrome ? 56 : DS.Space.xxl)
+            .padding(.bottom, DS.Space.xxl)
             .frame(maxWidth: 960, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
         }
