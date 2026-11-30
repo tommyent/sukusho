@@ -364,6 +364,86 @@ struct DropPipelineRunnerTests {
     }
 
     @MainActor
+    @Test(arguments: [DropPipelineFinish.uploadNow, .copyFiles, .shareOptions, .gallery])
+    func handoffSkipsSourcesChangedAfterConversion(_ finish: DropPipelineFinish) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineHandoff-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let edited = try makeTempFile(named: "edited.png", byteCount: 4_000, in: dir)
+        let stable = try makeTempFile(named: "stable.png", byteCount: 4_000, in: dir)
+        let larger = try makeTempFile(named: "keep-original.png", byteCount: 4_000, in: dir)
+        let pending = try makeTempFile(named: "pending.png", byteCount: 4_000, in: dir)
+        let editedOutput = try makeTempFile(named: "edited.webp", byteCount: 1_000, in: dir)
+        let stableOutput = try makeTempFile(named: "stable.webp", byteCount: 1_000, in: dir)
+        let largerOutput = try makeTempFile(named: "larger.webp", byteCount: 6_000, in: dir)
+        let pendingOutput = try makeTempFile(named: "pending.webp", byteCount: 1_000, in: dir)
+        let outputs = [edited: editedOutput, stable: stableOutput, larger: largerOutput, pending: pendingOutput]
+        let recorder = Recorder()
+        let recordFiles: @Sendable ([URL]) -> Void = { files in
+            for file in files { recorder.log(file.lastPathComponent) }
+        }
+        let executor = DropPipelineExecutor(
+            defaultWebPLossless: { false },
+            webPQuality: { 75 },
+            jpegQuality: { 75 },
+            effort: { .balanced },
+            defaultExportFolder: { dir },
+            resizeImage: { _, _ in nil },
+            optimizeFile: { url, _, _ in
+                let output = try #require(outputs[url])
+                let result = ImageOptimizationResult.synthetic(
+                    url: output, outcome: .converted, originalByteCount: 4_000,
+                    resultByteCount: url == larger ? 6_000 : 1_000,
+                    source: FileIdentity(url), output: FileIdentity(output)
+                )
+                if url == edited {
+                    try Data(repeating: 0x6B, count: 4_000).write(to: edited)
+                }
+                return result
+            },
+            optimizeImage: { _, _, _, _ in nil },
+            recognizeText: { _ in nil },
+            saveFile: { result, _, _, _, _, _ in .saved(result) },
+            copyFiles: recordFiles,
+            copyText: { _ in },
+            uploadFiles: { files, _, _ in
+                recordFiles(files)
+                return (files.count, false)
+            },
+            canShareGallery: { $0.count >= 2 }
+        )
+        let run = DropPipelineRun(
+            files: [edited, stable, larger, pending],
+            pipeline: DropPipeline(name: "WebP handoff", format: .webP, finish: finish),
+            executor: executor
+        )
+        run.start()
+        await waitUntilSettled(run)
+
+        let needsConfirmation = finish == .shareOptions || finish == .gallery
+        if needsConfirmation {
+            guard case .needsShareOptions(let files, let gallery) = run.phase else {
+                Issue.record("Expected Share Options")
+                return
+            }
+            #expect(files == [stableOutput, larger, pendingOutput])
+            try Data(repeating: 0x6B, count: 4_000).write(to: pending)
+            run.resumeShare(files: files, gallery: gallery) { approvedFiles, _ in
+                recordFiles(approvedFiles)
+                return (approvedFiles.count, false)
+            }
+            await waitUntilSettled(run)
+            #expect(String(describing: run.rows[3].status).contains("Changed while processing"))
+        }
+
+        let expected = needsConfirmation ? [stableOutput, larger] : [stableOutput, larger, pendingOutput]
+        #expect(recorder.events == expected.map(\.lastPathComponent))
+        #expect(String(describing: run.rows[0].status).contains("Changed while processing"))
+        #expect(run.rows[2].status == .keptOriginal("Kept original · WebP was larger"))
+    }
+
+    @MainActor
     @Test func saveToFolderCreatesMissingDestinationDirectory() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineFolder-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

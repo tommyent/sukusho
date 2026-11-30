@@ -450,17 +450,18 @@ struct DropPipelineRunCard: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
         }
-        if !summary.savedURLs.isEmpty || run.rows.contains(where: { $0.primaryResult != nil }) {
+        if !summary.savedURLs.isEmpty || run.rows.contains(where: { $0.primaryResult != nil && !$0.status.isSkipped }) {
             Button {
-                let urls = !summary.savedURLs.isEmpty
-                    ? summary.savedURLs
-                    : run.rows.compactMap { $0.primaryResult?.url ?? $0.source }
-                try? VideoFileActions.copyFilesToClipboard(from: urls)
-                CaptureTextFeedbackPresenter.shared.showDone(
-                    urls.count == 1 ? "File Copied" : "\(urls.count) Files Copied",
-                    detail: "Ready to paste",
-                    displayID: ActiveDisplayResolver.activeDisplayID(preferPointer: true)
-                )
+                Task {
+                    let urls = await run.filesForResultCopy()
+                    guard !urls.isEmpty else { return }
+                    try? VideoFileActions.copyFilesToClipboard(from: urls)
+                    CaptureTextFeedbackPresenter.shared.showDone(
+                        urls.count == 1 ? "File Copied" : "\(urls.count) Files Copied",
+                        detail: "Ready to paste",
+                        displayID: ActiveDisplayResolver.activeDisplayID(preferPointer: true)
+                    )
+                }
             } label: {
                 Label("Copy Files", systemImage: "doc.on.doc")
             }
@@ -547,7 +548,7 @@ private struct DropPipelineFileRowView: View {
                 return "\(DropPipelineRunCard.size(row.originalBytes)) → \(DropPipelineRunCard.size(row.displayResultBytes))"
             }
             return row.originalBytes > 0 ? DropPipelineRunCard.size(row.originalBytes) : "Done"
-        case .keptOriginal(let reason):
+        case .keptOriginal(let reason), .skipped(let reason):
             return reason
         case .stopped:
             return "Stopped"
@@ -585,6 +586,10 @@ private struct DropPipelineFileRowView: View {
                 .font(DS.TypeScale.caption)
                 .foregroundStyle(Palette.secondaryLabel)
                 .monospacedDigit()
+        case .skipped:
+            Text("Skipped")
+                .font(DS.TypeScale.caption)
+                .foregroundStyle(Palette.secondaryLabel)
         case .stopped:
             Text("Stopped")
                 .font(DS.TypeScale.caption)

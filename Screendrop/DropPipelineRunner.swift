@@ -154,20 +154,27 @@ final class DropPipelineRun: Identifiable {
         case running(StepKind)
         case done
         case keptOriginal(String)
+        case skipped(String)
         case stopped
         case failed(String)
 
         var isSettled: Bool {
             switch self {
             case .waiting, .running: false
-            case .done, .keptOriginal, .stopped, .failed: true
+            case .done, .keptOriginal, .skipped, .stopped, .failed: true
             }
+        }
+
+        var isSkipped: Bool {
+            if case .skipped = self { return true }
+            return false
         }
     }
 
     nonisolated struct FileRow: Identifiable, Sendable {
         let id = UUID()
         let source: URL
+        var sourceIdentity: FileIdentity?
         var originalBytes: Int64 = 0
         var activeStep: StepKind?
         var completedSteps: [StepKind] = []
@@ -186,7 +193,7 @@ final class DropPipelineRun: Identifiable {
         }
 
         var hasNewPrimaryFile: Bool {
-            guard let primaryResult else { return false }
+            guard !status.isSkipped, let primaryResult else { return false }
             return ShelfOptimization.Row.canSave(outcome: primaryResult.outcome)
         }
 
@@ -200,7 +207,7 @@ final class DropPipelineRun: Identifiable {
         }
 
         var hasNewSecondaryFile: Bool {
-            guard let secondaryResult else { return false }
+            guard !status.isSkipped, let secondaryResult else { return false }
             return ShelfOptimization.Row.canSave(outcome: secondaryResult.outcome)
         }
 
@@ -211,14 +218,28 @@ final class DropPipelineRun: Identifiable {
             return originalBytes
         }
 
-        /// URL handed onward to Copy / Upload / Share / Gallery: primary output if readable & valid, else source.
-        var handoverURL: URL? {
-            guard !isUnreadable else { return nil }
-            if let primaryResult, hasNewPrimaryFile,
-               let sourceID = primaryResult.source, sourceID == FileIdentity(source) {
-                return primaryResult.url
+        func checkedHandover(includingSecondary: Bool) -> (files: [URL], skipReason: String?) {
+            guard !status.isSkipped else { return ([], nil) }
+            guard let original = sourceIdentity else {
+                return ([], isUnreadable ? nil : "Couldn’t verify the original")
             }
-            return source
+            let encodedSources = [primaryResult?.source, secondaryResult?.source].compactMap { $0 }
+            guard original == FileIdentity(source), encodedSources.allSatisfy({ $0 == original }) else {
+                return ([], "Changed while processing")
+            }
+
+            var files: [URL] = []
+            if !isUnreadable {
+                if let primaryResult, hasNewPrimaryFile, primaryResult.source == original {
+                    files.append(primaryResult.url)
+                } else {
+                    files.append(source)
+                }
+            }
+            if includingSecondary, let secondaryResult, hasNewSecondaryFile, secondaryResult.source == original {
+                files.append(secondaryResult.url)
+            }
+            return (files, nil)
         }
     }
 
@@ -374,7 +395,7 @@ final class DropPipelineRun: Identifiable {
         let finishedCount = rows.count { row in
             switch row.status {
             case .done, .keptOriginal: true
-            case .waiting, .running, .stopped, .failed: false
+            case .waiting, .running, .skipped, .stopped, .failed: false
             }
         }
         let savedURLs = rows.flatMap(\.savedURLs)
@@ -408,12 +429,18 @@ final class DropPipelineRun: Identifiable {
     func resumeShare(files: [URL], gallery: Bool, uploadAction: @escaping @Sendable ([URL], Bool) async -> (copied: Int, failed: Bool)) {
         guard case .needsShareOptions = phase else { return }
         phase = .finishing
-        retainedForUpload = true
         task = Task { [weak self] in
             guard let self else { return }
+            defer { task = nil }
+            let approvedFiles = Set(files)
+            let files = await handoverFiles().filter { approvedFiles.contains($0) }
+            guard !Task.isCancelled,
+                  canHandOverToCloud(files, gallery: gallery, extractedTextCount: extractedTextCount) else { return }
+            retainedForUpload = true
             let outcome = await uploadAction(files, gallery)
             guard !Task.isCancelled else { return }
-            for index in rows.indices where rows[index].status == .done || rows[index].largerFormat != nil {
+            for index in rows.indices where !rows[index].status.isSkipped
+                && (rows[index].status == .done || rows[index].largerFormat != nil) {
                 if !rows[index].completedSteps.contains(.finish) {
                     rows[index].completedSteps.append(.finish)
                 }
@@ -429,12 +456,16 @@ final class DropPipelineRun: Identifiable {
                 savedURLs: rows.flatMap(\.savedURLs),
                 copiedLinkCount: outcome.copied,
                 copiedFilesCount: 0,
-                extractedTextCount: rows.count { $0.extractedText?.isEmpty == false },
+                extractedTextCount: extractedTextCount,
                 recoveryURLs: []
             )
             phase = .completed(summary)
-            task = nil
         }
+    }
+
+    func filesForResultCopy() async -> [URL] {
+        if let files = summary?.savedURLs, !files.isEmpty { return files }
+        return await handoverFiles()
     }
 
     /// Deletes owned temporary encoder directories unless handed off to a background upload.
@@ -449,14 +480,21 @@ final class DropPipelineRun: Identifiable {
     // MARK: - Execution
 
     private func execute() async {
-        // Read file sizes off the main actor first so headers and savings are accurate immediately.
+        // Record the files before any step can suspend or another row starts processing.
         let urls = rows.map(\.source)
-        let sizes = await Task.detached(priority: .utility) {
-            urls.map { (try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? NSNumber)?.int64Value ?? 0 }
+        let inputs = await Task.detached(priority: .utility) {
+            urls.map { url in
+                let identity = FileIdentity(url)
+                let bytes = identity?.byteCount
+                    ?? (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
+                    ?? 0
+                return (identity, bytes)
+            }
         }.value
         guard !Task.isCancelled else { return }
-        for (idx, size) in sizes.enumerated() where idx < rows.count {
-            rows[idx].originalBytes = size
+        for (idx, (identity, bytes)) in inputs.enumerated() where idx < rows.count {
+            rows[idx].sourceIdentity = identity
+            rows[idx].originalBytes = bytes
         }
 
         let effort = executor.effort()
@@ -800,8 +838,29 @@ final class DropPipelineRun: Identifiable {
 
     // MARK: - Finish Phase
 
+    private var extractedTextCount: Int {
+        rows.count { $0.extractedText?.isEmpty == false }
+    }
+
+    private func handoverFiles(includingSecondary: Bool = false) async -> [URL] {
+        let snapshot = rows
+        let handovers = await Task.detached(priority: .utility) {
+            snapshot.map { $0.checkedHandover(includingSecondary: includingSecondary) }
+        }.value
+        guard !Task.isCancelled else { return [] }
+        for (index, handover) in handovers.enumerated() {
+            if let reason = handover.skipReason {
+                rows[index].status = .skipped(reason)
+                rows[index].extractedText = nil
+            }
+        }
+        return handovers.flatMap { $0.files }
+    }
+
     private func finishBatch() async {
         phase = .finishing
+        let files = isSaveFinish ? [] : await handoverFiles(includingSecondary: pipeline.finish == .copyFiles)
+        guard !Task.isCancelled else { return }
 
         // Copy OCR text if extracted and finish isn't copying files to clipboard.
         let texts = rows.compactMap { row -> String? in
@@ -817,10 +876,10 @@ final class DropPipelineRun: Identifiable {
             await finishBySaving()
 
         case .copyFiles:
-            await finishByCopying(extractedTextCount: texts.count)
+            finishByCopying(files, extractedTextCount: texts.count)
 
         case .uploadNow, .shareOptions, .gallery:
-            await finishByCloud(extractedTextCount: texts.count)
+            await finishByCloud(files, extractedTextCount: texts.count)
         }
     }
 
@@ -828,7 +887,7 @@ final class DropPipelineRun: Identifiable {
         let replacing = pipeline.finish == .replaceOriginals
         let destinationFolder = pipeline.finish.resolvedFolder(defaultFolder: executor.defaultExportFolder())
         let saveSummary = ShelfFileSave.summary(of: savedOutcomes, replacing: replacing, folder: destinationFolder)
-        let extractedCount = rows.count { $0.extractedText?.isEmpty == false }
+        let extractedCount = extractedTextCount
         let skippedTransparent = rows.count { $0.skippedForTransparency }
         let title: String
         var detail: String
@@ -858,21 +917,7 @@ final class DropPipelineRun: Identifiable {
         ))
     }
 
-    private func finishByCopying(extractedTextCount: Int) async {
-        let snapshot = rows
-        let files: [URL] = await Task.detached(priority: .utility) {
-            var urls: [URL] = []
-            for row in snapshot {
-                if let url = row.handoverURL { urls.append(url) }
-                if row.hasNewSecondaryFile, let sec = row.secondaryResult,
-                   let sid = sec.source, sid == FileIdentity(row.source) {
-                    urls.append(sec.url)
-                }
-            }
-            return urls
-        }.value
-        guard !Task.isCancelled else { return }
-
+    private func finishByCopying(_ files: [URL], extractedTextCount: Int) {
         guard !files.isEmpty else {
             phase = .completed(Summary(
                 title: "Nothing to Copy",
@@ -889,7 +934,7 @@ final class DropPipelineRun: Identifiable {
 
         do {
             try executor.copyFiles(files)
-            for idx in rows.indices { rows[idx].completedSteps.append(.finish) }
+            for idx in rows.indices where !rows[idx].status.isSkipped { rows[idx].completedSteps.append(.finish) }
             phase = .completed(Summary(
                 title: files.count == 1 ? "File Copied" : "\(files.count) Files Copied",
                 detail: files.count == 1 ? files[0].lastPathComponent : "Ready to paste",
@@ -914,41 +959,35 @@ final class DropPipelineRun: Identifiable {
         }
     }
 
-    private func finishByCloud(extractedTextCount: Int) async {
+    private func canHandOverToCloud(_ files: [URL], gallery: Bool, extractedTextCount: Int) -> Bool {
+        let title: String
+        let detail: String
+        if files.isEmpty {
+            title = "Nothing to Upload"
+            detail = "No readable files remained."
+        } else if gallery && !executor.canShareGallery(files) {
+            title = "Galleries Need 2 or More Images"
+            detail = "Too few readable images remained for a gallery."
+        } else {
+            return true
+        }
+
+        phase = .completed(Summary(
+            title: title,
+            detail: detail,
+            isFailure: true,
+            savedURLs: [],
+            copiedLinkCount: 0,
+            copiedFilesCount: 0,
+            extractedTextCount: extractedTextCount,
+            recoveryURLs: []
+        ))
+        return false
+    }
+
+    private func finishByCloud(_ files: [URL], extractedTextCount: Int) async {
         let isGallery = pipeline.finish == .gallery
-        let snapshot = rows
-        let files: [URL] = await Task.detached(priority: .utility) {
-            snapshot.compactMap(\.handoverURL)
-        }.value
-        guard !Task.isCancelled else { return }
-
-        guard !files.isEmpty else {
-            phase = .completed(Summary(
-                title: "Nothing to Upload",
-                detail: "No readable files remained.",
-                isFailure: true,
-                savedURLs: [],
-                copiedLinkCount: 0,
-                copiedFilesCount: 0,
-                extractedTextCount: extractedTextCount,
-                recoveryURLs: []
-            ))
-            return
-        }
-
-        if isGallery && !executor.canShareGallery(files) {
-            phase = .completed(Summary(
-                title: "Galleries Need 2 or More Images",
-                detail: "Too few readable images remained for a gallery.",
-                isFailure: true,
-                savedURLs: [],
-                copiedLinkCount: 0,
-                copiedFilesCount: 0,
-                extractedTextCount: extractedTextCount,
-                recoveryURLs: []
-            ))
-            return
-        }
+        guard canHandOverToCloud(files, gallery: isGallery, extractedTextCount: extractedTextCount) else { return }
 
         // If Share Options are requested (explicit Share… / Gallery… or ⌥-drop on Upload Now),
         // pause so the shelf or Library can present `CloudUploadOptionsPopover`.
@@ -960,7 +999,7 @@ final class DropPipelineRun: Identifiable {
         retainedForUpload = true
         let outcome = await executor.uploadFiles(files, isGallery, nil)
         guard !Task.isCancelled else { return }
-        for idx in rows.indices { rows[idx].completedSteps.append(.finish) }
+        for idx in rows.indices where !rows[idx].status.isSkipped { rows[idx].completedSteps.append(.finish) }
 
         phase = .completed(Summary(
             title: outcome.copied > 0
