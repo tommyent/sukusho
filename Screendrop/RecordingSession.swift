@@ -569,9 +569,14 @@ nonisolated struct RecordingSession: Sendable, Equatable {
     // MARK: - Render stamp
 
     private struct RenderStamp: Codable {
-        static let currentLayoutVersion = 3
+        static let currentLayoutVersion = 4
         var layoutVersion = currentLayoutVersion
         var document: RecordingEditDocument?
+
+        var usesCurrentLayout: Bool {
+            layoutVersion == Self.currentLayoutVersion
+                || (layoutVersion == 3 && document?.redactions.isEmpty != false)
+        }
     }
 
     func loadRenderStamp() -> RecordingEditDocument? {
@@ -596,12 +601,13 @@ nonisolated struct RecordingSession: Sendable, Equatable {
     /// so a GIF or HEVC export never gets it.
     func freshFinalURL(matching document: RecordingEditDocument?, forLocalExport: Bool = false) -> URL? {
         let document = forLocalExport ? document?.withoutRevision : document?.forVideoRendering
-        // Older renders could include cut caption wording or omit replacement audio.
+        // Older renders could include cut caption wording, omit replacement
+        // audio, or keep a redaction on past its end.
         guard let existing = existingFinalURL,
               let safeFinal = RecordingPackageMedia.resolvePackageFile(named: existing.lastPathComponent, in: directoryURL),
               let data = try? Sidecar.render.read(in: directoryURL),
               let renderStamp = try? CaptureManifest.decoder.decode(RenderStamp.self, from: data),
-              renderStamp.layoutVersion == RenderStamp.currentLayoutVersion else { return nil }
+              renderStamp.usesCurrentLayout else { return nil }
         let stamp = renderStamp.document?.withoutRevision
         if stamp == document { return safeFinal }
         // Swapping only the container leaves every encoded sample intact, so

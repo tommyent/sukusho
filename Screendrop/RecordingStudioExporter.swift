@@ -709,24 +709,21 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
 
             let provenance = selectedSample.entry
             let sourceTime = tickEntry.sourceTime(at: editorCMTime)
-            let sampleSourceInterval = provenance.sourceInterval(
-                at: selectedSample.pts,
-                frameDuration: timing.frameInterval
-            )
             let redactionInterval: (start: TimeInterval, end: TimeInterval)
             if tickEntry.hasVideo && provenance.editorRange == tickEntry.editorRange {
-                let tickSourceInterval = tickEntry.sourceInterval(
+                // A sparse sample can back many output frames. Time the mask
+                // on the playback clock, as Studio's preview does.
+                redactionInterval = tickEntry.sourceInterval(
                     at: editorCMTime,
                     frameDuration: timing.frameInterval
-                )
-                redactionInterval = (
-                    start: min(tickSourceInterval.start, sampleSourceInterval.start),
-                    end: max(tickSourceInterval.end, sampleSourceInterval.end)
                 )
             } else {
                 // Held frame during an uncovered empty video gap: mask based on
                 // the actual source moment of the pixels being displayed.
-                redactionInterval = sampleSourceInterval
+                redactionInterval = provenance.sourceInterval(
+                    at: selectedSample.pts,
+                    frameDuration: timing.frameInterval
+                )
             }
 
             if cachedPool == nil { cachedPool = adaptor.pixelBufferPool }

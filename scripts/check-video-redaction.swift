@@ -189,6 +189,19 @@ struct VideoRedactionChecks {
         document = RecordingEditDocument(style: .init(), zoomEnabled: false, zoomCues: [], clipTimeline: cut, exportSettings: .init())
         try session.writeRenderStamp(document)
         try await movie(at: session.finalURL, duration: cut.duration)
+        let previousStamp = try Data(contentsOf: session.renderStampURL)
+        var stamp = try JSONSerialization.jsonObject(with: previousStamp) as! [String: Any]
+        stamp["layoutVersion"] = 3
+        try JSONSerialization.data(withJSONObject: stamp).write(to: session.renderStampURL)
+        try check(session.freshFinalURL(matching: document) != nil, "Unmasked version 3 render should remain usable")
+        var maskedDocument = document
+        maskedDocument.redactions = [.init(start: 0, end: 1)]
+        try session.writeRenderStamp(maskedDocument)
+        stamp = try JSONSerialization.jsonObject(with: Data(contentsOf: session.renderStampURL)) as! [String: Any]
+        stamp["layoutVersion"] = 3
+        try JSONSerialization.data(withJSONObject: stamp).write(to: session.renderStampURL)
+        try check(session.freshFinalURL(matching: maskedDocument) == nil, "Version 3 render reused obsolete mask timing")
+        try previousStamp.write(to: session.renderStampURL)
         // A newer draft must not change the cut whose movie is being uploaded.
         try session.writeDraftDocument(RecordingEditDocument(style: .init(), zoomEnabled: false, zoomCues: [],
             clipTimeline: .full(sourceDuration: 3), exportSettings: .init()))
@@ -318,7 +331,7 @@ struct VideoRedactionChecks {
             document.redactions = [region]
             try session.writeEditDocument(document); session.removeDraftDocument()
             let composition = try await RecordingRedactionFilter.composition(asset: AVURLAsset(url: session.screenURL), redactions: [region])
-            for time in [0.0, 0.5, 1.0, 1.5, 2.0] {
+            for time in [0, 29.0 / 60, 0.5, 1, 89.0 / 60, 1.5, 2] {
                 let frame = try await image(session.screenURL, time: time, composition: composition)
                 let actual = detail(frame, rect: interior)
                 try check(time >= 0.5 && time < 1.5 ? actual < originalDetail * 0.4 : actual > originalDetail * 0.8,
@@ -333,7 +346,7 @@ struct VideoRedactionChecks {
                 setenv("SCREENDROP_EXPORT_RENDERER", renderer, 1)
                 configuration.exportSettings.container = renderer == "cpu" ? .mov : .mp4
                 let output = try await RecordingStudioExporter().export(configuration) { _ in }
-                for time in [0.0, 0.5, 1.0, 1.5, 2.0] {
+                for time in [0, 14.0 / 30, 0.5, 1, 44.0 / 30, 1.5, 2] {
                     let frame = try await image(output, time: time)
                     let actual = detail(frame, rect: interior)
                     try check(time >= 0.5 && time < 1.5 ? actual < originalDetail * 0.4 : actual > originalDetail * 0.7,
@@ -343,8 +356,12 @@ struct VideoRedactionChecks {
                 let gif = root.appendingPathComponent("\(mode)-\(renderer).gif")
                 try await RecordingGIFExport.write(movie: output, to: gif, frameRate: .fps10, width: .original)
                 let gifSource = CGImageSourceCreateWithURL(gif as CFURL, nil)!
-                let gifFrame = CGImageSourceCreateImageAtIndex(gifSource, 10, nil)!
-                try check(detail(gifFrame, rect: interior) < originalDetail * 0.4, "GIF mask")
+                for index in [4, 5, 14, 15] {
+                    let gifFrame = CGImageSourceCreateImageAtIndex(gifSource, index, nil)!
+                    let actual = detail(gifFrame, rect: interior)
+                    try check((5..<15).contains(index) ? actual < originalDetail * 0.4 : actual > originalDetail * 0.7,
+                              "GIF \(renderer) \(mode) frame \(index): detail \(actual), raw \(originalDetail)")
+                }
                 print("PASS \(renderer) \(mode) MOV/MP4/GIF pixels and static cache boundaries")
             }
         }
