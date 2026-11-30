@@ -36,7 +36,7 @@ import SwiftUI
     }
 }
 
-/// Every chrome colour Classic holds, the workspace ground, list rows, borders, marks and raised text. The card
+/// Every chrome colour Classic holds, the workspace ground, list rows, borders, marks and caption text. The card
 /// previews draw the rest: faces, lips, shadows, picture and text wells, pills and badges.
 private struct ChromeFixture: View {
     let scheme: ColorScheme
@@ -51,7 +51,10 @@ private struct ChromeFixture: View {
             HStack(spacing: 10) {
                 AnnotationEditorWorkspaceBackground().frame(width: 180, height: 80)
                 Rectangle().fill(WorkspaceChrome.background).frame(width: 80, height: 80)
-                Text("Raised title").font(.system(size: 14, weight: .medium)).libraryRaisedText()
+                LibraryGridCaption(date: Date(timeIntervalSinceReferenceDate: 816_000_000)) {
+                    Text("Card title")
+                }
+                .frame(width: 120)
                 Image(systemName: "star").libraryRaisedIcon()
             }
             HStack(spacing: 10) {
