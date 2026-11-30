@@ -12,6 +12,7 @@ import SwiftUI
 struct AnnotationBackgroundSettings: Equatable {
     var style: AnnotationBackgroundStyle = .none
     var padding: CGFloat = 0.08
+    var transparentCanvasPadding: CGFloat?
     var cornerRadius: CGFloat = 0.018
     var shadow: CGFloat = 0.36
     var shadowStyle: AnnotationShadowStyle = .soft
@@ -45,7 +46,33 @@ struct AnnotationBackgroundSettings: Equatable {
     var minimumCanvasPadding: CGFloat { isEnabled ? 0 : 0.18 }
 
     var effectiveCanvasPadding: CGFloat {
-        usesCanvasLayout ? max(padding, minimumCanvasPadding) : 0
+        guard usesCanvasLayout else { return 0 }
+        return isEnabled ? max(0, padding) : max(transparentCanvasPadding ?? padding, minimumCanvasPadding)
+    }
+
+    var editableCanvasPadding: CGFloat {
+        get { effectiveCanvasPadding }
+        set {
+            guard usesCanvasLayout, newValue != effectiveCanvasPadding else { return }
+            if isEnabled {
+                padding = newValue
+            } else {
+                transparentCanvasPadding = newValue
+            }
+        }
+    }
+
+    var usesDefaultCanvasPadding: Bool {
+        isEnabled ? padding == Self().padding : effectiveCanvasPadding == minimumCanvasPadding
+    }
+
+    mutating func resetCanvasPadding() {
+        if isEnabled {
+            padding = Self().padding
+        } else {
+            // Leave the saved background padding alone, even in older documents that shared it.
+            transparentCanvasPadding = padding > minimumCanvasPadding ? minimumCanvasPadding : nil
+        }
     }
 
     var castsCanvasShadow: Bool { isEnabled || camera.hasEffect }

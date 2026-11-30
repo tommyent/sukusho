@@ -68,6 +68,34 @@ struct EditorInspectorTests {
         check(settings, alignment: .available)
     }
 
+    @Test static func adjustingTransparentCanvasPaddingPreservesBackgroundPadding() throws {
+        var settings = AnnotationBackgroundSettings()
+        settings.camera = .gentleTilt
+        settings.editableCanvasPadding = 0.18
+        #expect(settings.transparentCanvasPadding == nil)
+        settings.editableCanvasPadding = 0.27
+        let encoded = try JSONEncoder().encode(StoredBackground(settings))
+        settings = try JSONDecoder().decode(StoredBackground.self, from: encoded).settings
+        #expect(settings.effectiveCanvasPadding == 0.27)
+        settings.style = .solid(.blue)
+        #expect(settings.effectiveCanvasPadding == 0.08)
+        settings.editableCanvasPadding = 0.14
+        settings.style = .none
+        #expect(settings.effectiveCanvasPadding == 0.27)
+        #expect(settings.padding == 0.14)
+
+        // A project saved before the override existed still renders its old padding.
+        settings.transparentCanvasPadding = nil
+        settings.padding = 0.3
+        #expect(settings.effectiveCanvasPadding == 0.3)
+        #expect(!settings.usesDefaultCanvasPadding)
+        settings.resetCanvasPadding()
+        #expect(settings.effectiveCanvasPadding == 0.18)
+        #expect(settings.usesDefaultCanvasPadding)
+        settings.style = .solid(.blue)
+        #expect(settings.effectiveCanvasPadding == 0.3)
+    }
+
     /// Crop, Pick Color and Measure take precedence over the dock's selected tool.
     @Test static func toolSlotFollowsTheDock() {
         func slot(_ tool: AnnotationTool?, _ count: Int = 0, crop: Bool = false, pick: Bool = false, measure: Bool = false) -> AnnotationToolSlot {

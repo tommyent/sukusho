@@ -44,7 +44,7 @@ struct AnnotationCanvasPlacementInspector: View {
 
             InspectorSlider(
                 "Padding",
-                value: Binding(get: { settings.effectiveCanvasPadding }, set: { settings.padding = $0 }),
+                value: $settings.editableCanvasPadding,
                 range: max(0.04, settings.minimumCanvasPadding)...0.45,
                 format: .percent()
             )

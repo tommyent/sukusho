@@ -221,9 +221,8 @@ struct AnnotationEditorInspector: View {
             InspectorSection("Canvas", accessory: {
                 if !usesDefaultPlacement {
                     sectionResetButton("Reset padding and alignment") {
-                        let defaults = AnnotationBackgroundSettings()
-                        model.backgroundSettings.padding = defaults.padding
-                        model.backgroundSettings.alignment = defaults.alignment
+                        model.backgroundSettings.resetCanvasPadding()
+                        model.backgroundSettings.alignment = AnnotationBackgroundSettings().alignment
                     }
                 }
             }) {
@@ -249,7 +248,7 @@ struct AnnotationEditorInspector: View {
     private var usesDefaultPlacement: Bool {
         let settings = model.backgroundSettings
         let defaults = AnnotationBackgroundSettings()
-        return settings.padding == defaults.padding && settings.alignment == defaults.alignment
+        return settings.usesDefaultCanvasPadding && settings.alignment == defaults.alignment
     }
 
     private var usesDefaultEdge: Bool {

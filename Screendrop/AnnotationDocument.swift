@@ -104,6 +104,7 @@ enum AnnotationDocumentReadError: LocalizedError {
 struct StoredBackground: Codable, Equatable {
     var style: StoredBackgroundStyle
     var padding: Double
+    var transparentCanvasPadding: Double?
     var cornerRadius: Double
     var shadow: Double
     var shadowStyle: String?
@@ -128,6 +129,7 @@ struct StoredBackground: Codable, Equatable {
         }
 
         padding = Double(settings.padding)
+        transparentCanvasPadding = settings.transparentCanvasPadding.map { Double($0) }
         cornerRadius = Double(settings.cornerRadius)
         shadow = Double(settings.shadow)
         shadowStyle = settings.shadowStyle.rawValue
@@ -155,6 +157,7 @@ struct StoredBackground: Codable, Equatable {
         }
 
         output.padding = CGFloat(padding)
+        output.transparentCanvasPadding = transparentCanvasPadding.map { CGFloat($0) }
         output.cornerRadius = CGFloat(cornerRadius)
         output.shadow = CGFloat(shadow)
         output.shadowStyle = shadowStyle.flatMap(AnnotationShadowStyle.init(rawValue:)) ?? .soft

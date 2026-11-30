@@ -132,6 +132,7 @@ struct AnnotationBackgroundPresetTransferFile: Codable {
 struct PortableBackgroundSettings: Codable {
     var style: PortableBackgroundStyle
     var padding: Double
+    var transparentCanvasPadding: Double?
     var cornerRadius: Double
     var shadow: Double
     var shadowStyle: String?
@@ -147,6 +148,7 @@ struct PortableBackgroundSettings: Codable {
     private enum CodingKeys: String, CodingKey {
         case style
         case padding
+        case transparentCanvasPadding
         case cornerRadius
         case shadow
         case shadowStyle
@@ -167,6 +169,7 @@ struct PortableBackgroundSettings: Codable {
         }
 
         padding = Double(settings.padding)
+        transparentCanvasPadding = settings.transparentCanvasPadding.map { Double($0) }
         cornerRadius = Double(settings.cornerRadius)
         shadow = Double(settings.shadow)
         shadowStyle = settings.shadowStyle.rawValue
@@ -183,6 +186,7 @@ struct PortableBackgroundSettings: Codable {
         output.style = style.backgroundStyle
 
         output.padding = CGFloat(Self.clamp(padding, to: 0.04...0.45))
+        output.transparentCanvasPadding = transparentCanvasPadding.map { CGFloat(Self.clamp($0, to: 0.18...0.45)) }
         output.cornerRadius = CGFloat(Self.clamp(cornerRadius, to: 0...0.12))
         output.shadow = CGFloat(Self.clamp(shadow, to: 0...1))
         output.shadowStyle = shadowStyle.flatMap(AnnotationShadowStyle.init(rawValue:)) ?? .soft
