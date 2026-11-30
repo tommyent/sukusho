@@ -194,7 +194,7 @@ final class ShakeToUpload {
     /// Opens (or refreshes) the floating progress/result panel for the active or last chained drop run.
     func showActivePipelineRun() {
         guard let run = DropZoneCoordinator.shared.activeRun else { return }
-        let anchor = MenuBarDropMonitor.statusItemFrame
+        let anchor = MenuBarDropMonitor.resultAnchor
         let targetPanel: NSPanel
         if let existing = panel {
             targetPanel = existing

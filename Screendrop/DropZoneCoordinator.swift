@@ -214,9 +214,27 @@ final class MenuBarDropMonitor {
         }
     }
 
-    /// Default anchor for a result panel opened without a drag.
-    static var statusItemFrame: CGRect? {
-        statusItemWindows.first?.frame
+    static var resultAnchor: CGRect? {
+        let screens = NSScreen.screens
+        // The menu action follows the click. Keyboard and accessibility activation use the main display.
+        let usedDisplay: CGRect?
+        switch NSApp.currentEvent?.type {
+        case .leftMouseDown, .leftMouseUp:
+            let pointer = NSEvent.mouseLocation
+            usedDisplay = screens.first { $0.frame.contains(pointer) }?.frame
+        default:
+            usedDisplay = nil
+        }
+        return resultAnchor(usedDisplay: usedDisplay, mainDisplay: screens.first?.frame, in: statusItemWindows.map(\.frame))
+    }
+
+    static func resultAnchor(usedDisplay: CGRect?, mainDisplay: CGRect?, in frames: [CGRect]) -> CGRect? {
+        for display in [usedDisplay, mainDisplay].compactMap({ $0 }) {
+            if let frame = frames.first(where: { display.contains(CGPoint(x: $0.midX, y: $0.midY)) }) {
+                return frame
+            }
+        }
+        return nil
     }
 
     static func dropAnchor(at pointer: CGPoint, in frames: some Sequence<CGRect>) -> CGRect? {

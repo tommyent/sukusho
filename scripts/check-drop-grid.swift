@@ -51,6 +51,15 @@ import SwiftUI
         }
         expect(MenuBarDropMonitor.dropAnchor(at: .zero, in: frames) == nil,
                "menu-bar drag outside every icon opens no shelf")
+
+        let secondary = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+        let main = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        expect(MenuBarDropMonitor.resultAnchor(usedDisplay: secondary, mainDisplay: main, in: frames) == left,
+               "clicking the secondary menu bar anchors results under its icon")
+        expect(MenuBarDropMonitor.resultAnchor(usedDisplay: nil, mainDisplay: main, in: frames) == right,
+               "opening results without a pointer event uses the main display's icon")
+        expect(MenuBarDropMonitor.resultAnchor(usedDisplay: secondary, mainDisplay: main, in: [right]) == right,
+               "results fall back to the main display if the used display no longer has an icon")
     }
 
     static func checkLayout(
