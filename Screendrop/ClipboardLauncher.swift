@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import os
@@ -873,8 +874,34 @@ nonisolated enum Zoxide {
         candidates + [home + "/.local/bin/zoxide", home + "/.cargo/bin/zoxide"]
     }
 
-    static func binary(in candidates: [String] = candidates) -> String? {
-        candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    struct Identity: Equatable, Sendable {
+        let path: String
+        fileprivate let digest: Data
+    }
+
+    struct Binary: Sendable {
+        let identity: Identity
+        fileprivate let bytes: Data
+    }
+
+    static func binary(in candidates: [String] = candidates) -> Binary? {
+        for candidate in candidates {
+            let path = URL(fileURLWithPath: candidate).resolvingSymlinksInPath().path
+            if let binary = readBinary(at: path) { return binary }
+        }
+        return nil
+    }
+
+    private static func readBinary(at path: String) -> Binary? {
+        guard access(path, X_OK) == 0 else { return nil }
+        let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o111 != 0,
+              info.st_size > 0, info.st_size <= 32 * 1024 * 1024,
+              let bytes = try? handle.read(upToCount: Int(info.st_size) + 1), bytes.count == info.st_size else { return nil }
+        return Binary(identity: Identity(path: path, digest: Data(SHA256.hash(data: bytes))), bytes: bytes)
     }
 
     /// Lines like `  96.0 /Users/me/My Folder`: a right-aligned score, one space, the path (which
@@ -891,6 +918,7 @@ nonisolated enum Zoxide {
 
     enum FetchResult: Equatable, Sendable {
         case success([Folder])
+        case needsApproval(Identity)
         case failed
         case cancelled
     }
@@ -901,19 +929,36 @@ nonisolated enum Zoxide {
     /// `--all` so zoxide never prunes its database or probes protected folders on listing; Finder
     /// resolves the chosen folder when the user explicitly opens it.
     static func fetch(
-        binary: String,
+        binary: Binary,
+        approved: Identity?,
         timeout: TimeInterval = 3.0,
         maxBytes: Int = 4 * 1024 * 1024,
-        isCancelled: @escaping @Sendable () -> Bool = { false }
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        launch: (Process) throws -> Void = { try $0.run() }
     ) -> FetchResult {
         if isCancelled() { return .cancelled }
+        guard binary.identity == approved else { return .needsApproval(binary.identity) }
+
+        // Run the bytes we hashed so an install or symlink replacement can't swap the checked file before launch.
+        let files = FileManager.default
+        let staging = files.temporaryDirectory.appendingPathComponent("Sukusho-zoxide-\(UUID().uuidString)", isDirectory: true)
+        do { try files.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+        catch { return .failed }
+        defer { try? files.removeItem(at: staging) }
+        let executable = staging.appendingPathComponent("zoxide")
+        do {
+            try binary.bytes.write(to: executable, options: .withoutOverwriting)
+            try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: executable.path)
+        } catch { return .failed }
+
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: binary)
+        process.executableURL = executable
         process.arguments = ["query", "--list", "--score", "--all"]
         let out = Pipe()
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return .failed }
+        if isCancelled() { return .cancelled }
+        do { try launch(process) } catch { return .failed }
 
         try? out.fileHandleForWriting.close()
         let reader = out.fileHandleForReading
@@ -1013,11 +1058,6 @@ nonisolated enum Zoxide {
             kill(pid, SIGKILL)
         }
         process.waitUntilExit()
-    }
-
-    static func folders(binary: String, timeout: TimeInterval = 3.0) -> [Folder]? {
-        if case .success(let folders) = fetch(binary: binary, timeout: timeout) { return folders }
-        return nil
     }
 
     /// As list rows: named after the folder, kept in zoxide's order. Folders inside app bundles are

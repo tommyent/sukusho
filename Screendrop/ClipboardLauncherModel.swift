@@ -14,6 +14,7 @@ final class ClipboardLauncherModel {
 
     enum ZoxideStatus: Equatable {
         case idle, loading, ready, notInstalled, failed
+        case needsApproval(Zoxide.Identity)
     }
 
     private(set) var catalog = LauncherCatalog.empty
@@ -33,6 +34,7 @@ final class ClipboardLauncherModel {
     @ObservationIgnored private var watcher: AppDirectoryWatcher?
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var zoxideTask: Task<Void, Never>?
+    @ObservationIgnored private var approvedZoxide: Zoxide.Identity?
     @ObservationIgnored private let iconCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 128
@@ -100,6 +102,7 @@ final class ClipboardLauncherModel {
         folderCatalog = .empty
         hasLoadedApps = false
         zoxideStatus = .idle
+        approvedZoxide = nil
         favoritesLoaded = false
     }
 
@@ -205,19 +208,25 @@ final class ClipboardLauncherModel {
         }
     }
 
+    func approveZoxide(_ identity: Zoxide.Identity) {
+        guard ScreendropPreferences.clipboardLauncherEnabled, zoxideStatus == .needsApproval(identity),
+              let token = session.currentToken else { return }
+        approvedZoxide = identity
+        refreshZoxide(token: token)
+    }
+
     private func refreshZoxide(token: UInt64) {
         guard !loadingZoxide, session.isCurrent(token) else { return }
-        guard let binary = Zoxide.binary(in: Zoxide.defaultCandidates()) else {
-            zoxideStatus = .notInstalled
-            if folderCatalog.count > 0 { folderCatalog = .empty }
-            return
-        }
         if zoxideStatus != .ready { zoxideStatus = .loading }
         loadingZoxide = true
         let session = self.session
+        let approval = approvedZoxide
         zoxideTask?.cancel()
         zoxideTask = Task.detached(priority: .userInitiated) {
-            let result = Zoxide.fetch(binary: binary, isCancelled: { !session.isCurrent(token) || Task.isCancelled })
+            let result = Zoxide.binary(in: Zoxide.defaultCandidates()).map { binary in
+                Zoxide.fetch(binary: binary, approved: approval,
+                             isCancelled: { !session.isCurrent(token) || Task.isCancelled })
+            }
             await MainActor.run {
                 let model = ClipboardLauncherModel.shared
                 guard model.session.isCurrent(token) else { return }
@@ -232,9 +241,15 @@ final class ClipboardLauncherModel {
                     }
                 case .failed:
                     model.zoxideStatus = .failed
-                    if model.folderCatalog.count > 0 { model.folderCatalog = .empty }
+                    model.folderCatalog = .empty
+                case .needsApproval(let identity):
+                    model.zoxideStatus = .needsApproval(identity)
+                    model.folderCatalog = .empty
                 case .cancelled:
                     break
+                case nil:
+                    model.zoxideStatus = .notInstalled
+                    model.folderCatalog = .empty
                 }
             }
         }

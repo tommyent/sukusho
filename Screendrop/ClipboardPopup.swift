@@ -684,7 +684,16 @@ struct ClipboardPopupView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
-                    if sections.isEmpty {
+                    if case .needsApproval(let identity) = launcher.zoxideStatus, isZQuery || showHeaders {
+                        VStack(alignment: .leading, spacing: DS.Space.s) {
+                            Text("Allow Sukusho to run this zoxide installation to find your folders.")
+                            Text(verbatim: identity.path)
+                                .foregroundStyle(.secondary)
+                            Button("Allow zoxide") { launcher.approveZoxide(identity) }
+                        }
+                        .font(DS.TypeScale.body)
+                        .padding(DS.Space.ml)
+                    } else if sections.isEmpty {
                         Text(launcherEmptyMessage(isZQuery: isZQuery))
                             .font(DS.TypeScale.body).foregroundStyle(.secondary)
                             .padding(DS.Space.ml)
@@ -714,7 +723,8 @@ struct ClipboardPopupView: View {
         if isZQuery {
             switch launcher.zoxideStatus {
             case .idle, .loading: return "Loading folders…"
-            case .notInstalled: return "zoxide isn’t installed. Install zoxide to jump to folders with z."
+            case .notInstalled: return "No usable zoxide installation found. Install zoxide to jump to folders with z."
+            case .needsApproval: return "Allow zoxide to jump to folders."
             case .failed: return "Couldn’t read folders from zoxide."
             case .ready: return "No matching folders."
             }

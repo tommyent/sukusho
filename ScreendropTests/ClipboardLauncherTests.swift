@@ -477,6 +477,57 @@ struct ClipboardLauncherSearchTests {
 
 @Suite
 struct ClipboardLauncherZoxideTests {
+    @Test func discoveryRefusesNonregularExecutableCandidates() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(Zoxide.binary(in: [directory.path]) == nil)
+    }
+
+    @Test func zoxideRefusesUnapprovedBytesAndNewSymlinkTargetsBeforeLaunch() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        let source = root.appendingPathComponent("first")
+        let next = root.appendingPathComponent("second")
+        let link = root.appendingPathComponent("zoxide")
+        let original = Data("original fixture".utf8)
+        #expect(Zoxide.binary(in: [link.path]) == nil)
+        #expect(files.createFile(atPath: source.path, contents: original, attributes: [.posixPermissions: 0o700]))
+        #expect(files.createFile(atPath: next.path, contents: original, attributes: [.posixPermissions: 0o700]))
+        try files.createSymbolicLink(at: link, withDestinationURL: source)
+        let approvedBinary = try #require(Zoxide.binary(in: [link.path]))
+        #expect(approvedBinary.identity.path == source.resolvingSymlinksInPath().path)
+
+        var starts = 0
+        func rejectLaunch(_ process: Process) throws {
+            starts += 1
+            throw CocoaError(.executableLoad)
+        }
+        #expect(Zoxide.fetch(binary: approvedBinary, approved: nil, launch: rejectLaunch) == .needsApproval(approvedBinary.identity))
+
+        try Data("changed fixture".utf8).write(to: source)
+        let changed = try #require(Zoxide.binary(in: [link.path]))
+        #expect(Zoxide.fetch(binary: changed, approved: approvedBinary.identity, launch: rejectLaunch) == .needsApproval(changed.identity))
+
+        try files.removeItem(at: link)
+        try files.createSymbolicLink(at: link, withDestinationURL: next)
+        let retargeted = try #require(Zoxide.binary(in: [link.path]))
+        #expect(Zoxide.fetch(binary: retargeted, approved: approvedBinary.identity, launch: rejectLaunch) == .needsApproval(retargeted.identity))
+        #expect(starts == 0)
+
+        // The caller receives the approved snapshot even if the original path has since been replaced.
+        let result = Zoxide.fetch(binary: approvedBinary, approved: approvedBinary.identity) { process in
+            starts += 1
+            let executable = try #require(process.executableURL)
+            #expect(try Data(contentsOf: executable) == original)
+            throw CocoaError(.executableLoad)
+        }
+        #expect(result == .failed)
+        #expect(starts == 1)
+    }
+
     @Test func parsesOutputAndRunsStubBinary() throws {
         let output = "  96.0 /Users/me/Projects\n   9.5 /Users/me/My Folder\n12345.6 /tmp/a  b \n"
             + "garbage\n  1.0 relative/path\n   0.3 /\n"
@@ -493,42 +544,44 @@ struct ClipboardLauncherZoxideTests {
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: dir) }
 
-        func stub(_ name: String, _ script: String) -> String {
+        func stub(_ name: String, _ script: String) throws -> Zoxide.Binary {
             let path = dir.appendingPathComponent(name).path
             fm.createFile(atPath: path, contents: Data(script.utf8), attributes: [.posixPermissions: 0o755])
-            return path
+            return try #require(Zoxide.binary(in: [path]))
         }
-        let good = stub("zoxide", """
+        let good = try stub("zoxide", """
             #!/bin/sh
             [ "$*" = "query --list --score --all" ] || exit 3
             printf '  42.0 /tmp/with space\\n   1.5 /tmp/b\\n'
             """)
-        #expect(Zoxide.folders(binary: good) == [
+        #expect(Zoxide.fetch(binary: good, approved: good.identity) == .success([
             Zoxide.Folder(path: "/tmp/with space", score: 42),
             Zoxide.Folder(path: "/tmp/b", score: 1.5),
-        ])
-        #expect(Zoxide.folders(binary: stub("failing", "#!/bin/sh\nexit 1\n")) == nil)
-        #expect(Zoxide.fetch(binary: stub("failing2", "#!/bin/sh\nexit 2\n")) == .failed)
-        #expect(Zoxide.folders(binary: dir.appendingPathComponent("missing").path) == nil)
-        #expect(Zoxide.binary(in: [dir.appendingPathComponent("missing").path, good]) == good)
+        ]))
+        let failing = try stub("failing", "#!/bin/sh\nexit 1\n")
+        #expect(Zoxide.fetch(binary: failing, approved: failing.identity) == .failed)
+        #expect(Zoxide.binary(in: [dir.appendingPathComponent("missing").path, good.identity.path])?.identity == good.identity)
         #expect(Zoxide.binary(in: [dir.appendingPathComponent("missing").path]) == nil)
+        let native = try #require(Zoxide.binary(in: ["/usr/bin/true"]))
+        #expect(Zoxide.fetch(binary: native, approved: native.identity) == .success([]))
 
         // Hanging binary is terminated on timeout and on cancellation.
-        let hanging = stub("hanging", "#!/bin/sh\nexec sleep 30\n")
+        let hanging = try stub("hanging", "#!/bin/sh\nexec sleep 30\n")
         let timeoutStart = Date()
-        #expect(Zoxide.fetch(binary: hanging, timeout: 0.2) == .failed)
+        #expect(Zoxide.fetch(binary: hanging, approved: hanging.identity, timeout: 0.2) == .failed)
         #expect(Date().timeIntervalSince(timeoutStart) < 2.0)
 
         let cancelStart = Date()
         let session = LauncherSession()
         let tok = session.begin()
         DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(80)) { session.invalidate() }
-        #expect(Zoxide.fetch(binary: hanging, timeout: 5.0, isCancelled: { !session.isCurrent(tok) }) == .cancelled)
+        #expect(Zoxide.fetch(binary: hanging, approved: hanging.identity, timeout: 5.0,
+                             isCancelled: { !session.isCurrent(tok) }) == .cancelled)
         #expect(Date().timeIntervalSince(cancelStart) < 2.0)
 
         // Output exceeding maxBytes is rejected instead of growing unbounded.
-        let noisy = stub("noisy", "#!/bin/sh\nhead -c 2048 /dev/zero | tr '\\0' 'a'\n")
-        #expect(Zoxide.fetch(binary: noisy, timeout: 2.0, maxBytes: 512) == .failed)
+        let noisy = try stub("noisy", "#!/bin/sh\nhead -c 2048 /dev/zero | tr '\\0' 'a'\n")
+        #expect(Zoxide.fetch(binary: noisy, approved: noisy.identity, timeout: 2.0, maxBytes: 512) == .failed)
 
         // Direct child exits immediately while a background descendant keeps stdout open:
         // pipe read still hits its own monotonic deadline and cancellation instead of wedging.
@@ -542,17 +595,17 @@ struct ClipboardLauncherZoxideTests {
                 }
             }
         }
-        let descendantTimeout = stub("descendant-timeout", """
+        let descendantTimeout = try stub("descendant-timeout", """
             #!/bin/sh
             sleep 30 &
             echo $! > "\(pidFile1)"
             exit 0
             """)
         let descTimeoutStart = Date()
-        #expect(Zoxide.fetch(binary: descendantTimeout, timeout: 0.2) == .failed)
+        #expect(Zoxide.fetch(binary: descendantTimeout, approved: descendantTimeout.identity, timeout: 0.2) == .failed)
         #expect(Date().timeIntervalSince(descTimeoutStart) < 2.0)
 
-        let descendantCancel = stub("descendant-cancel", """
+        let descendantCancel = try stub("descendant-cancel", """
             #!/bin/sh
             sleep 30 &
             echo $! > "\(pidFile2)"
@@ -562,7 +615,8 @@ struct ClipboardLauncherZoxideTests {
         let descSession = LauncherSession()
         let descTok = descSession.begin()
         DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(80)) { descSession.invalidate() }
-        #expect(Zoxide.fetch(binary: descendantCancel, timeout: 5.0, isCancelled: { !descSession.isCurrent(descTok) }) == .cancelled)
+        #expect(Zoxide.fetch(binary: descendantCancel, approved: descendantCancel.identity, timeout: 5.0,
+                             isCancelled: { !descSession.isCurrent(descTok) }) == .cancelled)
         #expect(Date().timeIntervalSince(descCancelStart) < 2.0)
     }
 
