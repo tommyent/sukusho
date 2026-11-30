@@ -24,7 +24,7 @@ final class AgentAccessServer {
     /// Every open connection, so turning agent access off ends them too.
     @ObservationIgnored private var connections: [ObjectIdentifier: AgentSocketConnection] = [:]
     /// How the program behind a helper is named; tests swap it.
-    @ObservationIgnored var signer: (pid_t) -> (signer: String, name: String) = { AgentPeerCheck.agentSigner(helperPID: $0) }
+    @ObservationIgnored var signer: (pid_t) -> String = { AgentPeerCheck.agentSigner(helperPID: $0) }
     @ObservationIgnored var onRefusal: (String) -> Void = { _ in }
 
     init(toolbox: AgentToolbox) { self.toolbox = toolbox }
@@ -36,10 +36,10 @@ final class AgentAccessServer {
         let id = UUID()
         let server = AgentSocketServer(path: path, policy: policy, onRefusal: { [weak self] refusal in
             Task { @MainActor [weak self] in self?.onRefusal(AgentSocketServer.message(for: refusal)) }
-        }, onConnection: { [weak self] connection, pid, principal in
+        }, onConnection: { [weak self] connection, pid in
             Task { @MainActor [weak self] in
                 guard let self, self.listenerID == id else { return connection.close() }
-                self.accept(connection, pid: pid, principal: principal)
+                self.accept(connection, pid: pid)
             }
         })
         try server.start()
@@ -62,7 +62,7 @@ final class AgentAccessServer {
         var session: AgentSession?
     }
 
-    private func accept(_ connection: AgentSocketConnection, pid: pid_t, principal: AgentPrincipal?) {
+    private func accept(_ connection: AgentSocketConnection, pid: pid_t) {
         let key = ObjectIdentifier(connection)
         connections[key] = connection
         let state = Connection()
@@ -75,11 +75,8 @@ final class AgentAccessServer {
                     self.respond(to: line, session: session, connection: connection)
                 } else if let hello = line.hello {
                     let name = (hello["name"] as? String).map { String($0.prefix(100)) } ?? ""
-                    let agent = AgentIdentity(signer: principal?.key ?? signer.signer,
-                                              signerName: principal.map { "\($0.identifier) (\($0.team))" } ?? signer.name,
-                                              clientName: name,
-                                              clientVersion: (hello["version"] as? String).map { String($0.prefix(40)) },
-                                              principal: principal)
+                    let agent = AgentIdentity(signerName: signer, clientName: name,
+                                              clientVersion: (hello["version"] as? String).map { String($0.prefix(40)) })
                     let session = AgentSession(agent: agent)
                     state.session = session
                     self.sessions.append(session)

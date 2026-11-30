@@ -2,9 +2,8 @@
 //  SettingsAgentsPane.swift
 //  Screendrop
 //
-//  Settings › Apps & Agents: the switch that lets other apps (coding agents,
-//  Unleash) use Sukusho through its MCP helper, how to add it, who is
-//  connected, what each app may do without asking, and every call they made.
+//  Settings › Apps & Agents: the switch that lets other apps use Sukusho through
+//  its MCP helper, how to add it, who is connected, and the activity log.
 //
 
 import AppKit
@@ -51,7 +50,7 @@ struct AgentsSettingsPane: View {
                         .buttonStyle(.borderless)
                         .actionFeedback(commandCopied, label: "Copy Command")
                     }
-                    Text("Codex can use sukusho-mcp-codex in Contents/MacOS. Other apps can use sukusho-mcp in Contents/Helpers for access that ends when they disconnect.")
+                    Text("Use the same helper in Contents/Helpers for Codex and other MCP apps. Session approvals end when the app disconnects.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -61,40 +60,17 @@ struct AgentsSettingsPane: View {
                         Text("No app is connected.").foregroundStyle(.secondary)
                     }
                     ForEach(access.server.sessions) { session in
-                        AgentRow(agent: session.agent, detail: access.grants.connectedDetail(
-                            agent: session.agent, helperGrants: access.server.toolbox.helperGrants(for: session)))
-                    }
-                }
-
-                if !access.grants.sessions.isEmpty {
-                    // Kept after a helper ends, so an app that isn’t connected now still has one (Astra #3).
-                    Section("Allowed until Sukusho quits") {
-                        ForEach(access.grants.sessions) { grant in
-                            HStack {
-                                AgentRow(agent: grant.agent, detail: grant.groups.map(\.title).sorted().joined(separator: ", "))
+                        let groups = access.server.toolbox.helperGrants(for: session)
+                        HStack {
+                            let detail = groups.isEmpty ? "No session approvals"
+                                : "Allowed for this session: " + groups.map(\.title).sorted().joined(separator: ", ")
+                            AgentRow(agent: session.agent, detail: detail)
+                            if !groups.isEmpty {
                                 Spacer()
-                                Button("Revoke") { access.grants.revokeSession(grant.agent.key) }
+                                Button("Revoke") { access.server.toolbox.revoke(session) }
                             }
                         }
                     }
-                }
-
-                Section {
-                    if access.grants.grants.isEmpty {
-                        Text("No app is always allowed anything.").foregroundStyle(.secondary)
-                    }
-                    ForEach(access.grants.grants) { grant in
-                        HStack {
-                            AgentRow(agent: grant.agent, detail: grant.groups.map(\.title).sorted().joined(separator: ", ")
-                                        + " · since " + grant.granted.formatted(date: .abbreviated, time: .omitted))
-                            Spacer()
-                            Button("Revoke") { access.grants.revoke(grant.agent.key) }
-                        }
-                    }
-                } header: {
-                    Text("Always allowed")
-                } footer: {
-                    Text("For sharing and deleting, “Always” covers only what that app added or created; anything else from the Library still asks. For the clipboard, it covers the whole history.")
                 }
 
                 Section {

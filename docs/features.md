@@ -144,7 +144,7 @@ Shortcuts, Siri and Spotlight can take a full-screen, window or area screenshot,
 
 **Apps & Agents** (**Settings → Apps & Agents**, off by default) lets other apps, such as the coding agents Claude Code or Codex, use Sukusho through a local MCP server inside the app (`Sukusho.app/Contents/Helpers/sukusho-mcp`). Agents can add and find captures, share one or a gallery, make file requests, list what clients sent, and read comments. Sukusho asks you in its own window before anything is shared, deleted or captured, and a share's password is typed by you in Share Options, never by the agent.
 
-Claude Code and Codex can use `Sukusho.app/Contents/MacOS/sukusho-mcp-claude` and `Sukusho.app/Contents/MacOS/sukusho-mcp-codex` respectively. macOS verifies which app starts each dedicated helper. These connections can offer **Always for this app**. With the general helper, **For this session** lasts until the helper disconnects.
+All MCP clients use the same helper. You can approve a request **Just this once** or **For this session**. Session approvals end when the helper disconnects. You can revoke them in **Connected now**.
 
 ## About this project
 

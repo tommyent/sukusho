@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import Testing
 
-/// The clipboard tools Unleash lists and pastes through: the popup's order and filters, short previews, the owner's
+/// The clipboard tools expose the popup's order and filters, short previews, the owner's
 /// consent per agent, and the popup's own write back to the pasteboard.
 @Suite @MainActor
 struct AgentClipboardTests {
@@ -198,72 +198,32 @@ struct AgentClipboardTests {
 
     // MARK: Consent
 
-    @Test func itAsksOnceAndAlwaysCoversOnlyThisAgentAndOnlyTheClipboard() async throws {
+    @Test func aClipboardSessionGrantCoversOnlyThatHelperAndGroup() async throws {
         let harness = try clipHarness()
         defer { harness.backend.clipPasteboard.releaseGlobally() }
-        let id = try await record(harness, text("secret-ish"), at: start)
-        harness.asker.reply = .allow(.always)
-        #expect(previews(await harness.call("clipboard_list")) == ["secret-ish"])
-        #expect(harness.asker.asks.count == 1)
+        let id = try await record(harness, text("example clip"), at: start)
+        #expect(previews(await harness.call("clipboard_list")) == ["example clip"])
         let ask = try #require(harness.asker.asks.first)
         #expect(ask.group == .clipboard && ask.grantable && ask.deadline != nil)
         #expect(AgentGroup.clipboard.title == "Read my clipboard history")
-        // No more asks, for any clipboard tool, in this helper or the next.
-        harness.asker.reply = .deny
-        #expect(previews(await harness.call("clipboard_list")) == ["secret-ish"])
-        #expect(agentStatus(await harness.call("clipboard_get", ["id": id])) != "denied")
-        let next = AgentSession(agent: AgentHarness.agent)
-        #expect(clips(await harness.toolbox.call("clipboard_list", [:], session: next)).count == 1)
-        #expect(harness.asker.asks.count == 1)
-        #expect(AgentGrantStore(storage: harness.persistent.storage).hasAlways(.clipboard, for: AgentHarness.agent))
-        // It isn't Library sharing or capturing.
-        #expect(!harness.grants.hasAlways(.publish, for: AgentHarness.agent))
-        #expect(!harness.grants.hasAlways(.capture, for: AgentHarness.agent))
-        #expect(agentStatus(await harness.call("capture", ["mode": "full"])) == "denied")
+        #expect(harness.toolbox.helperGrants(for: harness.session) == [.clipboard])
 
-        // Another agent (Claude Code, say) is asked for itself, and a no gives it nothing.
-        let other = AgentIdentity(signer: "team:Q6L2SF6YDW:com.anthropic.claude-code", signerName: "Anthropic (Q6L2SF6YDW)",
-                                  clientName: "claude-code")
-        let asksBefore = harness.asker.asks.count
-        let denied = await harness.toolbox.call("clipboard_list", [:], session: AgentSession(agent: other))
+        harness.asker.reply = .deny
+        #expect(previews(await harness.call("clipboard_list")) == ["example clip"])
+        #expect(agentStatus(await harness.call("clipboard_get", ["id": id])) != "denied")
+        #expect(harness.asker.asks.count == 1)
+        #expect(agentStatus(await harness.call("capture", ["mode": "full"])) == "denied")
+        #expect(harness.backend.captures == 0)
+
+        harness.toolbox.end(harness.session)
+        let next = AgentSession(agent: AgentHarness.agent)
+        let reads = harness.backend.clipboardReads
+        let denied = await harness.toolbox.call("clipboard_list", [:], session: next)
         #expect(agentStatus(denied) == "denied")
         #expect(clips(denied).isEmpty)
-        #expect(harness.asker.asks.count == asksBefore + 1)
-        #expect(agentStatus(await harness.toolbox.call("clipboard_restore", ["id": id], session: AgentSession(agent: other))) == "denied")
+        #expect(harness.backend.clipboardReads == reads)
+        #expect(agentStatus(await harness.toolbox.call("clipboard_restore", ["id": id], session: next)) == "denied")
         #expect(harness.backend.clipPasteboard.string(forType: .string) == nil)
-        // The same name from another program is another agent too.
-        let impostor = AgentIdentity(signer: "path:/tmp/Unleash", signerName: "Unleash, unsigned", clientName: AgentHarness.agent.clientName)
-        #expect(agentStatus(await harness.toolbox.call("clipboard_list", [:], session: AgentSession(agent: impostor))) == "denied")
-    }
-
-    /// A verified client can reopen its clipboard helper until Sukusho quits.
-    @Test func forThisSessionOutlivesTheHelperUntilSukushoQuits() async throws {
-        let harness = try clipHarness()
-        try await record(harness, text("x"), at: start)
-        harness.asker.reply = .allow(.session)
-        #expect(clips(await harness.call("clipboard_list")).count == 1)
-        harness.asker.reply = .deny
-        // The next panel is a new helper: no ask.
-        let next = AgentSession(agent: AgentHarness.agent)
-        #expect(clips(await harness.toolbox.call("clipboard_list", [:], session: next)).count == 1)
-        #expect(harness.asker.asks.count == 1)
-        // Never saved, and never an Always: a restarted Sukusho asks again.
-        #expect(harness.grants.hasSession(.clipboard, for: AgentHarness.agent))
-        #expect(!AgentGrantStore(storage: harness.persistent.storage).hasSession(.clipboard, for: AgentHarness.agent))
-        #expect(harness.grants.grants.isEmpty)
-        // Another agent still asks.
-        let other = AgentIdentity(signer: "path:/tmp/other", signerName: "other", clientName: "other")
-        #expect(agentStatus(await harness.toolbox.call("clipboard_list", [:], session: AgentSession(agent: other))) == "denied")
-        // Settings' revoke ends it, and so does turning agent access off.
-        harness.grants.revoke(AgentHarness.agent.key)
-        #expect(agentStatus(await harness.toolbox.call("clipboard_list", [:], session: next)) == "denied")
-        harness.asker.reply = .allow(.session)
-        _ = await harness.call("clipboard_list")
-        harness.grants.endSessions()
-        harness.asker.reply = .deny
-        #expect(agentStatus(await harness.toolbox.call("clipboard_list", [:], session: AgentSession(agent: AgentHarness.agent))) == "denied")
-        // Sharing's session grant still ends with its helper (AgentGrantTests.sessionAsksOnceForTheRestOfTheHelper).
-        #expect(!AgentGroup.publish.sessionOutlivesHelper && !AgentGroup.capture.sessionOutlivesHelper)
     }
 
     @Test func closingTheLastAskGivesTheKeyboardBackOnlyWhenSukushoShowsNoWindow() {
@@ -400,22 +360,19 @@ struct AgentClipboardTests {
         #expect(agentStatus(await restore.value) == "denied")
         #expect(harness.asker.closed == 1)
         #expect(harness.backend.clipPasteboard.string(forType: .string) == nil)
-        #expect(!harness.grants.hasSession(.clipboard, for: AgentHarness.agent))
+        #expect(harness.toolbox.helperGrants(for: harness.session).isEmpty)
     }
 
-    /// #3: Settings lists clipboard session grants, also of agents no longer connected, and revokes them alone.
-    @Test func sessionGrantsAreListedForSettingsAndRevokedAlone() async throws {
+    @Test func turningAgentAccessOffClearsClipboardApprovals() async throws {
         let harness = try clipHarness()
         try await record(harness, text("x"), at: start)
-        harness.asker.reply = .allow(.session)
-        _ = await harness.call("clipboard_list")
-        harness.grants.grantAlways(.capture, to: AgentHarness.agent)
-        #expect(harness.grants.sessions.map(\.agent.key) == [AgentHarness.agent.key])
-        #expect(harness.grants.sessions.first?.groups == [.clipboard])
-        harness.grants.revokeSession(AgentHarness.agent.key)
-        #expect(harness.grants.sessions.isEmpty)
-        #expect(!harness.grants.hasSession(.clipboard, for: AgentHarness.agent))
-        #expect(harness.grants.hasAlways(.capture, for: AgentHarness.agent))
+        #expect(clips(await harness.call("clipboard_list")).count == 1)
+        #expect(harness.toolbox.helperGrants(for: harness.session) == [.clipboard])
+        harness.grants.setEnabled(false)
+        harness.grants.setEnabled(true)
+        harness.asker.reply = .deny
+        #expect(harness.toolbox.helperGrants(for: harness.session).isEmpty)
+        #expect(agentStatus(await harness.call("clipboard_list")) == "denied")
     }
 
     /// #4: the row's title and domain come only from the first 200 characters.
@@ -430,25 +387,6 @@ struct AgentClipboardTests {
         #expect(clips(result).count == 3)
         let json = try #require(result.mcp["content"] as? [[String: Any]]).first?["text"] as? String ?? ""
         #expect(!json.contains("SECRET"))
-    }
-
-    /// #5: a program Sukusho can't name never keeps a grant for the next one that can't be named either.
-    @Test func anUnresolvedProgramNeverReusesAGrant() async throws {
-        for signer in ["unknown", "path:unknown"] {
-            let unknown = AgentIdentity(signer: signer, signerName: "Unknown program", clientName: "unleash")
-            // A fresh harness per decision, so the second can't ride on the first one's grant (Astra, round 2).
-            for decision in [AgentDecision.always, .session] {
-                let harness = try clipHarness(agent: unknown)
-                try await record(harness, text("x"), at: start)
-                harness.asker.reply = .allow(decision)
-                #expect(clips(await harness.call("clipboard_list")).count == 1)
-                harness.asker.reply = .deny
-                #expect(agentStatus(await harness.toolbox.call("clipboard_list", [:], session: AgentSession(agent: unknown))) == "denied")
-                #expect(harness.grants.grants.isEmpty && harness.grants.sessions.isEmpty)
-            }
-            #expect(unknown.principal == nil)
-        }
-        #expect(AgentHarness.agent.principal != nil)
     }
 
     /// #6: a failed call logs its status, never what the caller sent.
@@ -599,30 +537,6 @@ struct AgentClipboardTests {
 
     // MARK: Review fixes, round 2 (Astra, 2026-11-20)
 
-    /// An unresolved launcher isn't offered Always, and an Always that comes anyway is this once: a helper-wide grant
-    /// would skip Always's rule that the owner's own Library items still ask.
-    @Test func anUnresolvedLaunchersAlwaysNeverCoversTheOwnersItems() async throws {
-        let unknown = AgentIdentity(signer: "path:unknown", signerName: "Unknown program", clientName: "unleash")
-        #expect(AgentDecision.choices(for: unknown) == [.once, .session])
-        #expect(AgentDecision.choices(for: AgentHarness.agent) == AgentDecision.allCases)
-        let harness = try clipHarness(agent: unknown)
-        harness.addItem("a")
-        harness.addItem("b")
-        harness.asker.reply = .allow(.always)
-        #expect(agentStatus(await harness.call("share", ["ids": ["a"]])) == "shared")
-        harness.asker.reply = .never
-        #expect(agentStatus(await harness.call("share", ["ids": ["b"]])) == "denied")
-        #expect(harness.asker.asks.count == 2)
-        #expect(harness.backend.shared.map { $0.ids } == [["a"]])
-        // The clipboard too: its next call asks again.
-        try await record(harness, text("x"), at: start)
-        harness.asker.reply = .allow(.always)
-        #expect(clips(await harness.call("clipboard_list")).count == 1)
-        harness.asker.reply = .deny
-        #expect(agentStatus(await harness.call("clipboard_list")) == "denied")
-        #expect(harness.asker.asks.count == 4)
-    }
-
     /// History turned off while the history is read, or while a clip's picture is made: nothing comes out.
     @Test func historyTurnedOffDuringTheReadOrThePictureReturnsNothing() async throws {
         let harness = try clipHarness()
@@ -663,9 +577,9 @@ struct AgentClipboardTests {
     }
 
     /// A Revoke in Settings after the owner's click, before the call has read it, wins: no grant is kept and the call is
-    /// denied, for Always and Just this once alike (Astra, round 4).
+    /// denied for both approval choices.
     @Test func aRevokeAfterTheClickWins() async throws {
-        for decision in [AgentDecision.always, .once] {
+        for decision in AgentDecision.allCases {
             let harness = try clipHarness()
             harness.toolbox.askTimeout = .seconds(3600)
             try await record(harness, text("x"), at: start)
@@ -673,9 +587,9 @@ struct AgentClipboardTests {
             let list = Task { await harness.call("clipboard_list") }
             await waitUntil { harness.asker.laterDecisions.count == 1 }
             harness.asker.laterDecisions[0](decision)
-            harness.grants.revoke(AgentHarness.agent.key)
+            harness.toolbox.revoke(harness.session)
             #expect(agentStatus(await list.value) == "denied", "\(decision)")
-            #expect(!harness.grants.hasAlways(.clipboard, for: AgentHarness.agent), "\(decision)")
+            #expect(harness.toolbox.helperGrants(for: harness.session).isEmpty, "\(decision)")
         }
     }
 
@@ -683,13 +597,11 @@ struct AgentClipboardTests {
     @Test func aClosedHelperNeverOpensAWindow() async throws {
         let harness = try clipHarness()
         try await record(harness, text("x"), at: start)
+        #expect(clips(await harness.call("clipboard_list")).count == 1)
         harness.toolbox.end(harness.session)
         harness.asker.reply = .allow(.once)
         #expect(agentStatus(await harness.call("clipboard_list")) == "denied")
-        #expect(harness.asker.asks.isEmpty)
-        harness.grants.grantAlways(.clipboard, to: AgentHarness.agent)
-        #expect(agentStatus(await harness.call("clipboard_list")) == "denied")
-        #expect(harness.asker.asks.isEmpty)
+        #expect(harness.asker.asks.count == 1)
     }
 
     /// The owner's no holds for the calls waiting on it even when the asking helper goes before it reads the answer.
@@ -698,10 +610,9 @@ struct AgentClipboardTests {
         harness.toolbox.askTimeout = .seconds(3600)
         try await record(harness, text("x"), at: start)
         harness.asker.reply = .never
-        let other = AgentSession(agent: AgentHarness.agent)
         let first = Task { await harness.call("clipboard_list") }
         await waitUntil { harness.asker.laterDecisions.count == 1 }
-        let second = Task { await harness.toolbox.call("clipboard_list", [:], session: other) }
+        let second = Task { await harness.call("clipboard_list") }
         for _ in 0..<50 { await Task.yield() }
         harness.asker.laterDecisions[0](nil)
         harness.toolbox.end(harness.session)
@@ -710,17 +621,15 @@ struct AgentClipboardTests {
         #expect(harness.asker.asks.count == 1)
     }
 
-    /// Helpers of programs Sukusho can't name keep their grants to themselves, so they don't wait on, or share a no
-    /// with, each other's asks either (Astra, round 3).
-    @Test func unresolvedHelpersAskForThemselves() async throws {
-        let unknown = AgentIdentity(signer: "unknown", signerName: "Unknown program", clientName: "unleash")
-        let harness = try clipHarness(agent: unknown)
+    /// Two helpers with the same display label answer their own approvals.
+    @Test func helpersWithMatchingLabelsAskForThemselves() async throws {
+        let harness = try clipHarness()
         harness.toolbox.askTimeout = .seconds(3600)
         try await record(harness, text("x"), at: start)
         harness.asker.reply = .never
         let first = Task { await harness.call("clipboard_list") }
         await waitUntil { harness.asker.laterDecisions.count == 1 }
-        let second = Task { await harness.toolbox.call("clipboard_list", [:], session: AgentSession(agent: unknown)) }
+        let second = Task { await harness.toolbox.call("clipboard_list", [:], session: AgentSession(agent: AgentHarness.agent)) }
         await waitUntil { harness.asker.laterDecisions.count == 2 }
         #expect(harness.asker.asks.count == 2)
         harness.asker.laterDecisions[0](nil)
@@ -732,7 +641,7 @@ struct AgentClipboardTests {
     /// A restore whose helper goes away, whose grant is revoked, or whose history is turned off after the ask and
     /// before its write (while the clip's formats are read) writes nothing.
     @Test func aRestoreWritesNothingOnceAccessEndsBeforeTheWrite() async throws {
-        enum End: CaseIterable { case helper, revoke, revokeAndGrantAgain, historyOff, historyReopened }
+        enum End: CaseIterable { case helper, revoke, disableAndEnable, historyOff, historyReopened }
         for end in End.allCases {
             let harness = try clipHarness()
             defer { harness.backend.clipPasteboard.releaseGlobally() }
@@ -745,11 +654,10 @@ struct AgentClipboardTests {
             harness.backend.beforeClipWrite = {
                 switch end {
                 case .helper: harness.toolbox.end(harness.session)
-                case .revoke: harness.grants.revoke(AgentHarness.agent.key)
-                // A grant given again isn't the one this call was let through on (Astra, round 3).
-                case .revokeAndGrantAgain:
-                    harness.grants.revoke(AgentHarness.agent.key)
-                    harness.grants.grantSession(.clipboard, to: AgentHarness.agent)
+                case .revoke: harness.toolbox.revoke(harness.session)
+                case .disableAndEnable:
+                    harness.grants.setEnabled(false)
+                    harness.grants.setEnabled(true)
                 case .historyOff: harness.backend.clipStore = nil
                 case .historyReopened: harness.backend.clipStore = replacement
                 }
@@ -769,22 +677,6 @@ struct AgentClipboardTests {
         #expect(!wrote)
         #expect(harness.backend.clipPasteboard.pasteboardItems?.isEmpty ?? true)
         #expect(try await harness.backend.clipStore?.agentEntries().first { $0.id == id }?.timesCopied == 1)
-    }
-
-    /// Settings' "Connected now" counts Always grants, not only this session's (Astra #3, round 2).
-    @Test func connectedNowCountsAlwaysGrants() {
-        let grants = AgentHarness().grants
-        let agent = AgentHarness.agent
-        #expect(grants.connectedDetail(agent: agent, helperGrants: []) == "Asks for everything")
-        grants.grantAlways(.clipboard, to: agent)
-        #expect(grants.connectedDetail(agent: agent, helperGrants: []) == "Always allowed: Read my clipboard history")
-        grants.grantSession(.clipboard, to: agent)
-        #expect(grants.connectedDetail(agent: agent, helperGrants: [.capture])
-            == "Allowed for this session: Capture the screen, Read my clipboard history")
-        // A program Sukusho can't name gets nothing kept, so the row says only what its helper has.
-        let unknown = AgentIdentity(signer: "unknown", signerName: "Unknown program", clientName: agent.clientName)
-        grants.grantAlways(.publish, to: unknown)
-        #expect(grants.connectedDetail(agent: unknown, helperGrants: []) == "Asks for everything")
     }
 
     /// A colour, a content type or a domain is worked out from the first 200 characters only (Astra #4, round 2).

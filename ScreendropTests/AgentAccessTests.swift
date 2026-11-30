@@ -68,13 +68,13 @@ final class AgentFakeBackend: AgentBackend {
         return AgentShareResult(id: "up\(shared.count)", url: "https://share.example/v/up\(shared.count)", title: settings.title ?? item.title,
                                 expiresAt: settings.expiry.date(from: Date(timeIntervalSince1970: 0)), hasPassword: settings.password != nil,
                                 thumbnailURL: settings.password == nil ? "https://share.example/api/image/up\(shared.count)" : nil,
-                                isGallery: false, uploadIDs: [])
+                                isGallery: false)
     }
 
     func shareGallery(_ items: [AgentItem], settings: AgentShareSettings) async throws -> AgentShareResult {
         shared.append((items.map(\.id), settings))
         return AgentShareResult(id: "g1", url: "https://share.example/g/g1", title: settings.title ?? "Gallery", expiresAt: nil,
-                                hasPassword: settings.password != nil, thumbnailURL: nil, isGallery: true, uploadIDs: ["a", "b"])
+                                hasPassword: settings.password != nil, thumbnailURL: nil, isGallery: true)
     }
 
     func createFileRequest(_ draft: CloudFileRequestDraft) async throws -> CloudFileRequest {
@@ -187,14 +187,13 @@ struct AgentHarness {
     let grants: AgentGrantStore
     let toolbox: AgentToolbox
     let session: AgentSession
-    let defaults: UserDefaults
     let persistent: AgentTestStorage
 
-    init(agent: AgentIdentity = AgentHarness.agent, persistent: AgentTestStorage? = nil, enable: Bool = true) {
-        defaults = UserDefaults(suiteName: "AgentAccessTests-\(UUID().uuidString)")!
+    init(agent: AgentIdentity = AgentHarness.agent, persistent: AgentTestStorage? = nil,
+         enable: Bool = true, legacyDefaults: UserDefaults? = nil) {
         let persistent = persistent ?? AgentTestStorage()
         self.persistent = persistent
-        grants = AgentGrantStore(storage: persistent.storage)
+        grants = AgentGrantStore(storage: persistent.storage, legacyDefaults: legacyDefaults)
         if enable { grants.setEnabled(true) }
         toolbox = AgentToolbox(backend: backend, asker: asker, grants: grants, log: AgentActivityLog(fileURL: nil))
         // Waits pass at once: an ask that's never answered times out without real time.
@@ -202,9 +201,7 @@ struct AgentHarness {
         session = AgentSession(agent: agent)
     }
 
-    nonisolated static let agent = AgentIdentity(signer: "team:TEAMID1234:com.example.agent", signerName: "com.example.agent (TEAMID1234)",
-                                     clientName: "example-agent",
-                                     principal: AgentPrincipal(team: "TEAMID1234", identifier: "com.example.agent"))
+    nonisolated static let agent = AgentIdentity(signerName: "com.example.agent (TEAMID1234)", clientName: "example-agent")
 
     func call(_ name: String, _ arguments: [String: Any] = [:]) async -> AgentToolbox.ToolResult {
         await toolbox.call(name, arguments, session: session)
@@ -309,7 +306,6 @@ struct AgentToolArgumentTests {
         #expect(named.object["untrusted"] == nil)
 
         // A link named after the model's title carries it as outside text too; the owner's stays plain.
-        harness.session.grants = [.publish]
         let shared = await harness.call("share", ["ids": ["model"]])
         #expect(agentStatus(shared) == "shared")
         #expect(shared.object["title"] == nil)
@@ -373,7 +369,6 @@ struct AgentToolArgumentTests {
     @Test func shareResultCarriesTheLinkAndAnEmailBlock() async throws {
         let harness = AgentHarness()
         harness.addItem("a", title: "Bug <3>")
-        harness.session.grants = [.publish]
         let result = await harness.call("share", ["ids": ["a"], "expires_in_days": 7])
         #expect(agentStatus(result) == "shared")
         #expect(result.object["url"] as? String == "https://share.example/v/up1")
@@ -416,50 +411,58 @@ struct AgentToolArgumentTests {
 
 @Suite @MainActor
 struct AgentGrantTests {
-    @Test func pathOnlyClientsAreOfferedOnlyHelperLifetimeAccess() {
-        let agent = AgentIdentity(signer: "path:/Applications/Example.app", signerName: "Example", clientName: "Example")
-        #expect(AgentDecision.choices(for: agent) == [.once, .session])
+    @Test func onlyOneTimeAndSessionApprovalsAreOffered() {
+        #expect(AgentDecision.allCases == [.once, .session])
     }
 
-    @Test func unverifiedHelpersNeverReuseClipboardAccessOrOwnership() async throws {
-        for signer in ["path:/Applications/Example.app", "team:TEAMID1234:com.example.host"] {
-            let agent = AgentIdentity(signer: signer, signerName: "Example", clientName: AgentHarness.agent.clientName)
-            let harness = AgentHarness(agent: agent)
-            harness.backend.clipStore = try ClipboardHistoryStore(
-                directory: harness.backend.clipHistoryDirectory, deviceID: "test")
-            defer { try? FileManager.default.removeItem(at: harness.backend.clipHistoryDirectory) }
-            harness.asker.reply = .allow(.session)
-            _ = await harness.call("clipboard_list")
-            _ = await harness.call("capture")
-            #expect(harness.backend.clipboardReads == 1)
-            #expect(harness.grants.owned(by: agent).isEmpty)
-            harness.asker.reply = .deny
-            let replacement = AgentSession(agent: agent)
-            #expect(agentStatus(await harness.toolbox.call("clipboard_list", [:], session: replacement)) == "denied")
-            #expect(agentStatus(await harness.toolbox.call("capture", [:], session: replacement)) == "denied")
-            #expect(harness.backend.clipboardReads == 1)
-            #expect(harness.backend.captures == 1)
-        }
-    }
-
-    @Test func ownerEnrollmentKeepsGrantsAndOwnershipOutOfPreferences() async {
+    @Test func matchingClientLabelsCannotReuseCaptureApproval() async {
         let harness = AgentHarness()
-        harness.asker.reply = .allow(.always)
+        harness.asker.reply = .allow(.session)
         #expect(agentStatus(await harness.call("capture")) == "captured")
-        #expect(harness.grants.hasAlways(.capture, for: AgentHarness.agent))
-        #expect(harness.defaults.object(forKey: "agentAccessGrants") == nil)
-        #expect(harness.defaults.object(forKey: "agentAccessOwned") == nil)
-        let restarted = AgentGrantStore(storage: harness.persistent.storage)
-        #expect(restarted.isEnabled)
-        #expect(restarted.hasAlways(.capture, for: AgentHarness.agent))
-        #expect(restarted.owned(by: AgentHarness.agent) == [.library("cap1")])
+        #expect(agentStatus(await harness.call("capture")) == "captured")
+        #expect(harness.asker.asks.count == 1)
+        harness.toolbox.end(harness.session)
+
+        harness.asker.reply = .deny
+        let replacement = AgentSession(agent: AgentHarness.agent)
+        #expect(agentStatus(await harness.toolbox.call("capture", [:], session: replacement)) == "denied")
+        #expect(harness.backend.captures == 2)
     }
 
-    @Test(arguments: [false, true]) func missingOrUnreadableProtectedStorageDeniesBeforeBackends(unreadable: Bool) async {
+    @Test func successfulEnrollmentClearsOnlyLegacyAgentPreferences() throws {
+        let suite = "AgentAccessTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let keys = ["agentAccessEnabled", "agentAccessGrants", "agentAccessOwned"]
+        for key in keys { defaults.set(true, forKey: key) }
+        defaults.set(true, forKey: "unrelated")
+
+        let persistent = AgentTestStorage()
+        let store = AgentGrantStore(storage: persistent.storage, legacyDefaults: defaults)
+        #expect(store.needsReapproval)
+        persistent.canWrite = false
+        store.setEnabled(true)
+        #expect(!store.isEnabled && store.storageFailed && store.needsReapproval)
+        #expect(keys.allSatisfy { defaults.object(forKey: $0) != nil })
+
+        persistent.canWrite = true
+        store.setEnabled(true)
+        #expect(keys.allSatisfy { defaults.object(forKey: $0) == nil })
+        #expect(defaults.bool(forKey: "unrelated"))
+        let restarted = AgentGrantStore(storage: persistent.storage, legacyDefaults: defaults)
+        #expect(restarted.checkAccess())
+        restarted.setEnabled(false)
+        #expect(!restarted.isEnabled && !restarted.needsReapproval)
+    }
+
+    @Test(arguments: [false, true]) func missingOrUnreadableProtectedStorageDeniesBeforeBackends(unreadable: Bool) async throws {
+        let suite = "AgentAccessTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "agentAccessEnabled")
         let persistent = AgentTestStorage()
         if unreadable { persistent.data = Data("unreadable".utf8) }
-        let harness = AgentHarness(persistent: persistent, enable: false)
-        harness.defaults.set(true, forKey: "agentAccessEnabled")
+        let harness = AgentHarness(persistent: persistent, enable: false, legacyDefaults: defaults)
         harness.addItem("a")
         #expect(!harness.grants.isEnabled)
         #expect(harness.grants.storageFailed == unreadable)
@@ -472,41 +475,17 @@ struct AgentGrantTests {
         #expect(harness.asker.asks.isEmpty)
     }
 
-    @Test func failedApprovalWriteStopsRatherThanAuthorizes() async {
-        let harness = AgentHarness()
-        harness.persistent.canWrite = false
-        harness.asker.reply = .allow(.always)
-        #expect(agentStatus(await harness.call("capture")) == "denied")
-        #expect(!harness.grants.isEnabled && harness.grants.storageFailed)
-        #expect(harness.grants.grants.isEmpty && harness.backend.captures == 0)
-    }
-
     @Test func aMissingLiveRecordStopsAnAlreadyEnrolledClient() async {
         let harness = AgentHarness()
-        harness.grants.grantAlways(.capture, to: AgentHarness.agent)
+        harness.asker.reply = .allow(.session)
+        #expect(agentStatus(await harness.call("capture")) == "captured")
         harness.persistent.data = nil
         #expect(agentStatus(await harness.call("capture")) == "denied")
-        #expect(harness.backend.captures == 0)
+        #expect(harness.backend.captures == 1)
         #expect(harness.grants.storageFailed)
     }
 
-    @Test func ownershipDoesNotCrossResourceKindsOrCloudAccounts() {
-        let harness = AgentHarness()
-        let cloud = AgentCloud(workerBase: "https://share.example", token: "owner-a")
-        let other = AgentCloud(workerBase: cloud.workerBase, token: "owner-b")
-        let upload = AgentOwnedItem.upload(worker: cloud.ownershipScope, id: "same")
-        harness.grants.recordOwned([upload], by: AgentHarness.agent)
-        let owned = harness.grants.owned(by: AgentHarness.agent)
-        #expect(AgentPolicy.allowed(.publish, session: [], always: true, items: [upload], owned: owned))
-        let unrelated: [AgentOwnedItem] = [
-            .library("same"), .request(worker: cloud.ownershipScope, id: "same"), .upload(worker: other.ownershipScope, id: "same"),
-        ]
-        for item in unrelated {
-            #expect(!AgentPolicy.allowed(.publish, session: [], always: true, items: [item], owned: owned))
-        }
-    }
-
-    enum End: CaseIterable { case disconnect, disable, revokeBeforeAnswer, revokeAfterAnswer }
+    enum End: CaseIterable { case disconnect, disable, disableAndEnable, storageLost, revokeBeforeAnswer, revokeAfterAnswer }
 
     @Test(arguments: [false, true], End.allCases)
     func invalidatedOrdinaryPanelCannotGrantOrStartCloudWork(fileRequest: Bool, end: End) async {
@@ -522,15 +501,19 @@ struct AgentGrantTests {
         switch end {
         case .disconnect: harness.toolbox.end(harness.session)
         case .disable: harness.grants.setEnabled(false)
-        case .revokeBeforeAnswer: harness.grants.revoke(harness.session.agent.key)
+        case .disableAndEnable:
+            harness.grants.setEnabled(false)
+            harness.grants.setEnabled(true)
+        case .storageLost: harness.persistent.data = nil
+        case .revokeBeforeAnswer: harness.toolbox.revoke(harness.session)
         case .revokeAfterAnswer: break
         }
-        harness.asker.laterShare?((.always, harness.backend.defaultShare))
-        harness.asker.laterRequest?((.always, CloudFileRequestDraft()))
-        if end == .revokeAfterAnswer { harness.grants.revoke(harness.session.agent.key) }
+        harness.asker.laterShare?((.session, harness.backend.defaultShare))
+        harness.asker.laterRequest?((.session, CloudFileRequestDraft()))
+        if end == .revokeAfterAnswer { harness.toolbox.revoke(harness.session) }
         #expect(agentStatus(await call.value) == "denied")
         #expect(harness.asker.closed == 1)
-        #expect(harness.grants.grants.isEmpty)
+        #expect(harness.toolbox.helperGrants(for: harness.session).isEmpty)
         #expect(harness.backend.shared.isEmpty)
         #expect(harness.backend.requestsCreated == 0)
     }
@@ -555,68 +538,20 @@ struct AgentGrantTests {
         // A new helper is a new session, and asks again.
         let next = AgentSession(agent: AgentHarness.agent)
         #expect(agentStatus(await harness.toolbox.call("share", ["ids": ["a"]], session: next)) == "denied")
-        #expect(harness.grants.grants.isEmpty)
+        #expect(harness.toolbox.helperGrants(for: next).isEmpty)
     }
 
-    @Test func alwaysCoversOnlyWhatTheAgentAddedOrCreated() async throws {
+    @Test func revokingASessionAsksAgainWithoutAffectingAnotherConnection() async {
         let harness = AgentHarness()
-        harness.addItem("old")
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("agent-own-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appendingPathComponent("mine.png")
-        try Data([0x89, 0x50]).write(to: file)
-        let added = await harness.call("library_add", ["paths": [file.path]])
-        let mine = try #require((added.object["items"] as? [[String: Any]])?.first?["id"] as? String)
-
-        harness.asker.reply = .allow(.always)
-        _ = await harness.call("share", ["ids": [mine]])
-        #expect(harness.grants.hasAlways(.publish, for: AgentHarness.agent))
-        harness.asker.reply = .never
-        // Its own image: no ask.
-        #expect(agentStatus(await harness.call("share", ["ids": [mine]])) == "shared")
-        #expect(harness.asker.asks.count == 1)
-        // The owner's older capture still asks, and no answer is a no.
-        #expect(agentStatus(await harness.call("share", ["ids": ["old"]])) == "denied")
-        #expect(harness.asker.asks.count == 2)
-        // The links it made are its own too.
-        let worker = try #require(harness.backend.cloud).ownershipScope
-        #expect(harness.grants.owned(by: AgentHarness.agent).isSuperset(of: [
-            .library(mine), .upload(worker: worker, id: "up1"), .upload(worker: worker, id: "up2"),
-        ]))
-    }
-
-    @Test func signedClientUpdateKeepsGrantAcrossDisplayNameChanges() async {
-        let harness = AgentHarness()
-        harness.asker.reply = .allow(.always)
-        _ = await harness.call("capture", ["mode": "full"])
-        let reloaded = AgentGrantStore(storage: harness.persistent.storage)
-        let updated = AgentIdentity(signer: AgentHarness.agent.signer, signerName: "Updated signed app",
-                                    clientName: "Updated display label", clientVersion: "2",
-                                    principal: AgentHarness.agent.principal)
-        #expect(reloaded.hasAlways(.capture, for: updated))
-        // The same name from another program is another agent.
-        let impostor = AgentIdentity(signer: "path:/tmp/fake", signerName: "fake, unsigned", clientName: AgentHarness.agent.clientName)
-        #expect(!reloaded.hasAlways(.capture, for: impostor))
-        #expect(!reloaded.hasAlways(.publish, for: AgentHarness.agent))
-    }
-
-    @Test func aReportedSignerAndNameDoNotConferAStoredGrant() {
-        let harness = AgentHarness()
-        let verified = AgentHarness.agent
-        harness.grants.grantAlways(.clipboard, to: verified)
-        let unknown = AgentIdentity(signer: verified.signer, signerName: verified.signerName, clientName: verified.clientName)
-        #expect(!harness.grants.hasAlways(.clipboard, for: unknown))
-    }
-
-    @Test func revokeEndsAnAlways() async {
-        let harness = AgentHarness()
-        harness.asker.reply = .allow(.always)
-        _ = await harness.call("capture", ["mode": "full"])
-        harness.grants.revoke(AgentHarness.agent.key)
+        let other = AgentSession(agent: AgentHarness.agent)
+        harness.asker.reply = .allow(.session)
+        #expect(agentStatus(await harness.call("capture")) == "captured")
+        #expect(agentStatus(await harness.toolbox.call("capture", [:], session: other)) == "captured")
+        harness.toolbox.revoke(harness.session)
         harness.asker.reply = .deny
-        #expect(agentStatus(await harness.call("capture", ["mode": "full"])) == "denied")
-        #expect(AgentGrantStore(storage: harness.persistent.storage).grants.isEmpty)
+        #expect(agentStatus(await harness.call("capture")) == "denied")
+        #expect(agentStatus(await harness.toolbox.call("capture", [:], session: other)) == "captured")
+        #expect(harness.backend.captures == 3)
     }
 
     @Test func denyReturnsDeniedAndDoesNothing() async {
@@ -635,10 +570,10 @@ struct AgentGrantTests {
     @Test func revokingDuringSharePreparationStopsBeforeUpload() async {
         let harness = AgentHarness()
         harness.addItem("a")
-        harness.asker.reply = .allow(.always)
-        harness.backend.beforeShare = { harness.grants.revoke(harness.session.agent.key) }
+        harness.asker.reply = .allow(.session)
+        harness.backend.beforeShare = { harness.toolbox.revoke(harness.session) }
         #expect(agentStatus(await harness.call("share", ["ids": ["a"]])) == "denied")
-        #expect(harness.grants.grants.isEmpty && harness.backend.shared.isEmpty)
+        #expect(harness.toolbox.helperGrants(for: harness.session).isEmpty && harness.backend.shared.isEmpty)
     }
 
     @Test func noAnswerInSixtySecondsIsADenyAndClosesTheWindow() async {
@@ -659,17 +594,18 @@ struct AgentGrantTests {
     @Test func passwordHandOffNeverShowsTheAgentThePassword() async throws {
         let harness = AgentHarness()
         harness.addItem("a")
-        harness.asker.reply = .password("hunter2")
         // Even with a session grant, a password share goes through the owner.
-        harness.session.grants = [.publish]
+        harness.asker.reply = .allow(.session)
+        #expect(agentStatus(await harness.call("share", ["ids": ["a"]])) == "shared")
+        harness.asker.reply = .password("hunter2")
         let result = await harness.call("share", ["ids": ["a"], "password": true])
         #expect(agentStatus(result) == "shared")
         #expect(result.object["has_password"] as? Bool == true)
-        #expect(harness.backend.shared.first?.settings.password == "hunter2")
+        #expect(harness.backend.shared.last?.settings.password == "hunter2")
         let text = try #require((result.mcp["content"] as? [[String: Any]])?.first?["text"] as? String)
         #expect(!text.contains("hunter2"))
-        #expect(harness.asker.asks.first?.grantable == false)
-        #expect(harness.asker.asks.first?.deadline == nil)
+        #expect(harness.asker.asks.last?.grantable == false)
+        #expect(harness.asker.asks.last?.deadline == nil)
     }
 
     @Test(arguments: [false, true]) func aLateHandOffIsPendingThenShareStatusHasTheLink(fileRequest: Bool) async throws {
@@ -722,21 +658,20 @@ struct AgentGrantTests {
         } else {
             harness.asker.later?("owner-only")
         }
-        harness.grants.revoke(harness.session.agent.key)
+        harness.toolbox.revoke(harness.session)
         for _ in 0..<100 where agentStatus(await harness.call("share_status", ["id": id])) != "cancelled" { await Task.yield() }
         #expect(agentStatus(await harness.call("share_status", ["id": id])) == "cancelled")
         #expect(harness.backend.shared.isEmpty && harness.backend.requestsCreated == 0)
     }
 
-    @Test func fileRequestsAskAndRecordTheirLink() async throws {
+    @Test func fileRequestsAskAndReturnTheirLink() async {
         let harness = AgentHarness()
         let result = await harness.call("file_request_create", ["message": "Logos", "expires_in_days": 30, "max_files": 5])
         #expect(agentStatus(result) == "created")
         #expect(result.object["url"] as? String == "https://share.example/r/secret")
         #expect((result.object["email"] as? [String: String])?["html"]?.contains("https://share.example/r/secret") == true)
         #expect(harness.asker.asks.count == 1)
-        let worker = try #require(harness.backend.cloud).ownershipScope
-        #expect(harness.grants.owned(by: AgentHarness.agent).contains(.request(worker: worker, id: "req1")))
+        #expect(harness.backend.requestsCreated == 1)
     }
 
     @Test func theLogRecordsEveryCall() async {

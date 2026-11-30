@@ -4,9 +4,9 @@
 //
 //  Sukusho's MCP server for coding agents, over stdio. It ships inside the app
 //  (Sukusho.app/Contents/Helpers/sukusho-mcp) and only relays: the running app
-//  checks this helper's signature, asks its owner before anything is shared,
-//  deleted or captured, and does the work. Add it to Claude Code with
-//    claude mcp add sukusho -- /Applications/Sukusho.app/Contents/Helpers/sukusho-mcp
+//  checks this helper's signature, asks its owner when approval is needed,
+//  and does the work. All MCP clients use this helper. Add it to Claude Code with
+//    claude mcp add sukusho -- '/Applications/Sukusho.app/Contents/Helpers/sukusho-mcp'
 //
 
 import AppKit

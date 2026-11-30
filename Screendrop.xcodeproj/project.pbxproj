@@ -764,7 +764,6 @@
 				3163891A2F9DC05A002A7AF3 /* Frameworks */,
 				3163891B2F9DC05A002A7AF3 /* Resources */,
 				AB0C0000000000000000000D /* Embed Helpers */,
-				AB0C00000000000000000031 /* Sign Dedicated Agent Helpers */,
 			);
 			buildRules = (
 			);
@@ -876,26 +875,6 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		AB0C00000000000000000031 /* Sign Dedicated Agent Helpers */ = {
-			isa = PBXShellScriptBuildPhase;
-			buildActionMask = 2147483647;
-			files = ();
-			inputPaths = (
-				"$(SRCROOT)/SukushoMCP/sign-dedicated-helpers.sh",
-				"$(SRCROOT)/SukushoMCP/claude.coderequirement",
-				"$(SRCROOT)/SukushoMCP/codex.coderequirement",
-				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/sukusho-mcp",
-			);
-			name = "Sign Dedicated Agent Helpers";
-			outputPaths = (
-				"$(DERIVED_FILE_DIR)/AgentHelpers",
-				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/sukusho-mcp-claude",
-				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/sukusho-mcp-codex",
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"$SRCROOT/SukushoMCP/sign-dedicated-helpers.sh\"";
-		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */

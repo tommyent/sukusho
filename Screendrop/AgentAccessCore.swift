@@ -4,14 +4,14 @@
 //
 //  Coding agents use Sukusho through its MCP helper (Contents/Helpers/sukusho-mcp),
 //  which talks to the running app over a Unix socket. This file holds what that
-//  needs apart from the app: who an agent is, what the owner allowed it, what it
-//  added, and the activity log. Off by default (Settings › Apps & Agents).
+//  needs apart from the app: who is connected, what the owner allowed, and the
+//  activity log. Off by default (Settings › Apps & Agents).
 //
 
 import Foundation
 
 /// What a tool needs the owner's yes for. Reading never asks.
-nonisolated enum AgentGroup: String, Codable, Sendable, CaseIterable {
+nonisolated enum AgentGroup: String, Sendable {
     /// Share, gallery, file request, delete, link changes, closing a request.
     case publish
     /// Taking a screenshot or reading the screen's text.
@@ -28,13 +28,8 @@ nonisolated enum AgentGroup: String, Codable, Sendable, CaseIterable {
     }
 }
 
-extension AgentGroup {
-    /// A verified client can reopen its clipboard helper until Sukusho quits.
-    var sessionOutlivesHelper: Bool { self == .clipboard }
-}
-
-/// An ask takes the keyboard from the app in front. When the last one closes and Sukusho shows no window of its own,
-/// that app gets it back, so a launcher's paste lands at once (desk-lead for Unleash, 2026-11-20).
+/// An ask takes the keyboard from the app in front. The last ask gives it back
+/// when Sukusho has no window of its own.
 nonisolated enum AgentFocus {
     struct Window: Sendable {
         let visible: Bool
@@ -57,70 +52,26 @@ nonisolated enum AgentFocus {
     }
 }
 
-/// The client identity established by a signed helper's launch constraint.
-nonisolated struct AgentPrincipal: Hashable, Codable, Sendable {
-    let team: String
-    let identifier: String
-
-    var key: String { "team:\(team):\(identifier)" }
-}
-
-/// The runtime name and ancestry are display information. The socket supplies
-/// a principal only for helpers macOS restricts to a dedicated signed client.
-nonisolated struct AgentIdentity: Hashable, Codable, Sendable {
-    let signer: String
-    /// The signer as people read it: "Anthropic (Q6L2SF6YDW)", or a file name and how it is signed ("Unleash, self-signed").
+/// The client name and its launcher signature are display information.
+nonisolated struct AgentIdentity: Sendable {
     let signerName: String
     let clientName: String
     var clientVersion: String? = nil
-    var principal: AgentPrincipal? = nil
 
-    var key: String { principal?.key ?? signer }
     var displayName: String { clientName.isEmpty ? signerName : clientName }
 }
 
 /// The owner's answer to an ask.
-nonisolated enum AgentDecision: String, Codable, Sendable, CaseIterable, Identifiable {
-    case once, session, always
+nonisolated enum AgentDecision: String, Sendable, CaseIterable, Identifiable {
+    case once, session
 
     var id: String { rawValue }
-    static func choices(for agent: AgentIdentity) -> [AgentDecision] { agent.principal == nil ? [.once, .session] : allCases }
     var title: String {
         switch self {
         case .once: "Just this once"
         case .session: "For this session"
-        case .always: "Always for this app"
         }
     }
-}
-
-/// One agent's standing grants, as Settings › Apps & Agents lists them.
-nonisolated struct AgentGrant: Codable, Hashable, Sendable, Identifiable {
-    var agent: AgentIdentity
-    var groups: Set<AgentGroup>
-    var granted: Date
-
-    var id: String { agent.key }
-}
-
-/// Whether a call may go ahead without asking.
-nonisolated enum AgentPolicy {
-    /// A session grant covers the rest of that helper's life. An always grant
-    /// covers only what this agent itself added or created (owner's decision,
-    /// 2026-11-08), so an agent misled by a web page can't publish the owner's
-    /// other captures unasked.
-    static func allowed(_ group: AgentGroup, session: Set<AgentGroup>, always: Bool,
-                        items: [AgentOwnedItem], owned: Set<AgentOwnedItem>) -> Bool {
-        if session.contains(group) { return true }
-        return always && items.allSatisfy(owned.contains)
-    }
-}
-
-nonisolated enum AgentOwnedItem: Hashable, Codable, Sendable {
-    case library(String)
-    case upload(worker: String, id: String)
-    case gallery(worker: String, id: String)
-    case request(worker: String, id: String)
 }
 
 @MainActor
@@ -128,8 +79,13 @@ struct AgentAuthorizationStorage {
     let load: () throws -> Data?
     let save: (Data) throws -> Void
 
-    static func protectedFile(in container: URL?) -> Self {
-        let file = container?.appendingPathComponent("Agent Authorization.json")
+    static var appContainer: URL? {
+        guard let team = AgentPeerPolicy.signingTeam, let id = Bundle.main.bundleIdentifier else { return nil }
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "\(team).\(id).agent-access")
+    }
+
+    static func protectedFile(in container: URL?, named name: String) -> Self {
+        let file = container?.appendingPathComponent(name)
         return Self(load: {
             guard let file else { throw CocoaError(.fileReadNoPermission) }
             do {
@@ -144,33 +100,35 @@ struct AgentAuthorizationStorage {
     }
 }
 
-/// Only the protected store authorizes access. Legacy preferences are never loaded.
+/// Only the protected store authorizes access. Legacy preferences are used for the upgrade notice.
 @MainActor
 @Observable
 final class AgentGrantStore {
     private struct State: Codable {
         var enabled = false
-        var grants: [AgentGrant] = []
-        var owned: [String: Set<AgentOwnedItem>] = [:]
     }
 
-    private var state = State()
+    private static let legacyKeys = ["agentAccessEnabled", "agentAccessGrants", "agentAccessOwned"]
+
+    private(set) var isEnabled = false
     private(set) var storageFailed = false
-    var isEnabled: Bool { state.enabled }
-    var grants: [AgentGrant] { state.grants }
-    /// Session grants that outlive their helper (`AgentGroup.sessionOutlivesHelper`), as Settings › Apps & Agents lists
-    /// them. Never saved: they end when Sukusho quits, when agent access is turned off, or with Revoke.
-    private(set) var sessions: [AgentGrant] = []
+    @ObservationIgnored private(set) var revision = 0
     @ObservationIgnored private let storage: AgentAuthorizationStorage
+    @ObservationIgnored private let legacyDefaults: UserDefaults?
     @ObservationIgnored private var storedData: Data?
-    @ObservationIgnored var onRevocation: ((String?, AgentGroup?) -> Void)?
+    @ObservationIgnored var onAccessEnded: (() -> Void)?
     @ObservationIgnored var onStorageFailure: (() -> Void)?
 
-    init(storage: AgentAuthorizationStorage) {
+    var needsReapproval: Bool {
+        !isEnabled && Self.legacyKeys.contains { legacyDefaults?.object(forKey: $0) != nil }
+    }
+
+    init(storage: AgentAuthorizationStorage, legacyDefaults: UserDefaults? = nil) {
         self.storage = storage
+        self.legacyDefaults = legacyDefaults
         do {
             if let data = try storage.load() {
-                state = try JSONDecoder().decode(State.self, from: data)
+                isEnabled = try JSONDecoder().decode(State.self, from: data).enabled
                 storedData = data
             }
         } catch {
@@ -179,10 +137,20 @@ final class AgentGrantStore {
     }
 
     func setEnabled(_ enabled: Bool) {
-        var next = state
-        next.enabled = enabled
-        save(next)
-        if !isEnabled { endSessions() }
+        do {
+            let data = try JSONEncoder().encode(State(enabled: enabled))
+            try storage.save(data)
+            storedData = data
+            isEnabled = enabled
+            storageFailed = false
+            if enabled {
+                for key in Self.legacyKeys { legacyDefaults?.removeObject(forKey: key) }
+            } else {
+                endAccess()
+            }
+        } catch {
+            failClosed()
+        }
     }
 
     /// If the protected record disappeared or changed outside this store,
@@ -196,137 +164,16 @@ final class AgentGrantStore {
         return true
     }
 
-    func hasAlways(_ group: AgentGroup, for agent: AgentIdentity) -> Bool {
-        guard let principal = agent.principal else { return false }
-        return grants.contains { $0.agent.principal == principal && $0.groups.contains(group) }
-    }
-
-    func grantAlways(_ group: AgentGroup, to agent: AgentIdentity, now: Date = .now) {
-        guard isEnabled, let principal = agent.principal else { return }
-        var next = state
-        if let index = grants.firstIndex(where: { $0.agent.principal == principal }) {
-            next.grants[index].groups.insert(group)
-            next.grants[index].agent = agent
-        } else {
-            next.grants.append(AgentGrant(agent: agent, groups: [group], granted: now))
-        }
-        save(next)
-    }
-
-    /// Counts every revoke and every end of the session grants, so a call let through on a grant can tell it was
-    /// taken back even when another has been given since (Astra, round 3).
-    @ObservationIgnored private var revocations = 0
-    @ObservationIgnored private var globalRevision = 0
-    @ObservationIgnored private var revisions: [String: [AgentGroup: Int]] = [:]
-
-    func revision(for key: String, group: AgentGroup) -> Int {
-        max(globalRevision, revisions[key]?[group] ?? 0)
-    }
-
-    private func invalidate(_ key: String?, group: AgentGroup? = nil) {
-        revocations += 1
-        if let key {
-            for group in group.map({ [$0] }) ?? AgentGroup.allCases {
-                revisions[key, default: [:]][group] = revocations
-            }
-        } else {
-            globalRevision = revocations
-            revisions = [:]
-        }
-        onRevocation?(key, group)
-    }
-
-    /// Takes back one group, or every group when `group` is nil.
-    func revoke(_ key: String, group: AgentGroup? = nil) {
-        invalidate(key, group: group)
-        if let group, let index = sessions.firstIndex(where: { $0.agent.key == key }) {
-            sessions[index].groups.remove(group)
-            if sessions[index].groups.isEmpty { sessions.remove(at: index) }
-        } else if group == nil {
-            sessions.removeAll { $0.agent.key == key }
-        }
-        var next = state
-        if let group {
-            guard let index = grants.firstIndex(where: { $0.agent.key == key }) else { return }
-            next.grants[index].groups.remove(group)
-            if next.grants[index].groups.isEmpty { next.grants.remove(at: index) }
-        } else {
-            next.grants.removeAll { $0.agent.key == key }
-        }
-        save(next)
-    }
-
-    func hasSession(_ group: AgentGroup, for agent: AgentIdentity) -> Bool {
-        guard let principal = agent.principal else { return false }
-        return sessions.contains { $0.agent.principal == principal && $0.groups.contains(group) }
-    }
-
-    func grantSession(_ group: AgentGroup, to agent: AgentIdentity, now: Date = .now) {
-        guard isEnabled, let principal = agent.principal else { return }
-        if let index = sessions.firstIndex(where: { $0.agent.principal == principal }) {
-            sessions[index].groups.insert(group)
-        } else {
-            sessions.append(AgentGrant(agent: agent, groups: [group], granted: now))
-        }
-    }
-
-    func endSessions() {
-        sessions = []
-        invalidate(nil)
-    }
-
-    /// Settings' "Connected now" line for one helper: what it may do unasked, as `AgentToolbox.isAllowed` decides.
-    func connectedDetail(agent: AgentIdentity, helperGrants: Set<AgentGroup>) -> String {
-        let session = helperGrants.union(AgentGroup.allCases.filter { hasSession($0, for: agent) })
-        let always = AgentGroup.allCases.filter { hasAlways($0, for: agent) && !session.contains($0) }
-        let parts = [("Allowed for this session: ", Array(session)), ("Always allowed: ", always)].compactMap { label, groups in
-            groups.isEmpty ? nil : label + groups.map(\.title).sorted().joined(separator: ", ")
-        }
-        return parts.isEmpty ? "Asks for everything" : parts.joined(separator: " · ")
-    }
-
-    /// Settings' Revoke on a session row: its kept-for-the-session grants only.
-    func revokeSession(_ key: String) {
-        invalidate(key, group: .clipboard)
-        sessions.removeAll { $0.agent.key == key }
-    }
-
-    func owned(by agent: AgentIdentity) -> Set<AgentOwnedItem> {
-        guard let principal = agent.principal else { return [] }
-        return state.owned[principal.key] ?? []
-    }
-
-    func recordOwned(_ items: [AgentOwnedItem], by agent: AgentIdentity) {
-        guard isEnabled, let principal = agent.principal, !items.isEmpty else { return }
-        var next = state
-        next.owned[principal.key, default: []].formUnion(items)
-        save(next)
-    }
-
-    func forget(_ items: Set<AgentOwnedItem>) {
-        guard isEnabled, !items.isEmpty else { return }
-        var next = state
-        next.owned = next.owned.mapValues { $0.subtracting(items) }.filter { !$0.value.isEmpty }
-        save(next)
-    }
-
-    private func save(_ next: State) {
-        do {
-            let data = try JSONEncoder().encode(next)
-            try storage.save(data)
-            storedData = data
-            state = next
-            storageFailed = false
-        } catch {
-            failClosed()
-        }
+    private func endAccess() {
+        revision += 1
+        onAccessEnded?()
     }
 
     private func failClosed() {
         storedData = nil
-        state = State()
+        isEnabled = false
         storageFailed = true
-        endSessions()
+        endAccess()
         onStorageFailure?()
     }
 }

@@ -32,25 +32,20 @@ final class AgentAccess {
         }
     }
 
-    var needsReapproval: Bool {
-        !isEnabled && (UserDefaults.standard.bool(forKey: "agentAccessEnabled")
-                       || UserDefaults.standard.object(forKey: "agentAccessGrants") != nil)
-    }
+    var needsReapproval: Bool { grants.needsReapproval }
 
     static var socketPath: String {
         ScreendropStorage.applicationSupportDirectory.appendingPathComponent("mcp.sock").path
     }
 
     /// What Claude Code needs to add Sukusho.
-    var addCommand: String { "claude mcp add sukusho -- '\(AgentPeerPolicy.trustedHelperURL("claude").path)'" }
+    var addCommand: String { "claude mcp add sukusho -- '\(AgentPeerPolicy.helperURL.path.replacingOccurrences(of: "'", with: "'\\''"))'" }
 
     private init() {
-        let container = AgentPeerPolicy.signingTeam.flatMap { team in
-            Bundle.main.bundleIdentifier.flatMap { id in
-                FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "\(team).\(id).agent-access")
-            }
-        }
-        grants = AgentGrantStore(storage: .protectedFile(in: container))
+        grants = AgentGrantStore(
+            storage: .protectedFile(in: AgentAuthorizationStorage.appContainer, named: "Agent Authorization.json"),
+            legacyDefaults: .standard
+        )
         let toolbox = AgentToolbox(backend: AgentLiveBackend(), asker: AgentApprovalPresenter(), grants: grants, log: log)
         server = AgentAccessServer(toolbox: toolbox)
         server.onRefusal = { [weak self] reason in self?.lastRefusal = reason }
@@ -166,7 +161,7 @@ final class AgentLiveBackend: AgentBackend {
         return AgentShareResult(id: result.id, url: result.url, title: settings.title ?? item.shownTitle,
                                 expiresAt: result.expiryIgnored ? nil : settings.expiry.date(), hasPassword: settings.password != nil,
                                 thumbnailURL: image ? cloud.map { $0.workerBase + "/api/image/" + result.id } : nil,
-                                isGallery: false, uploadIDs: [])
+                                isGallery: false)
     }
 
     /// The Library's gallery path.
@@ -183,8 +178,7 @@ final class AgentLiveBackend: AgentBackend {
         CaptureLibraryModel.shared.refresh()
         return AgentShareResult(id: shared.gallery.id, url: shared.gallery.url, title: shared.gallery.title ?? settings.title ?? "Gallery",
                                 expiresAt: shared.gallery.expiresAt, hasPassword: shared.gallery.hasPassword,
-                                thumbnailURL: shared.gallery.hasPassword ? nil : shared.gallery.coverUrl, isGallery: true,
-                                uploadIDs: shared.items.map(\.id))
+                                thumbnailURL: shared.gallery.hasPassword ? nil : shared.gallery.coverUrl, isGallery: true)
     }
 
     /// The Request Files path: the link is copied and kept for Manage, as from the sheet.
@@ -468,7 +462,7 @@ struct AgentApprovalView<Content: View>: View {
                         Text(ask.agent.signerName)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .help("The program that started Sukusho’s helper. Grants are kept for this program and app name together.")
+                            .help("The program that started Sukusho’s helper.")
                     }
                 }
                 if !ask.thumbnails.isEmpty { AgentThumbnails(urls: ask.thumbnails) }
@@ -483,26 +477,13 @@ struct AgentApprovalView<Content: View>: View {
                 }
                 if ask.grantable {
                     Picker("Allow", selection: $choice.decision) {
-                        ForEach(AgentDecision.choices(for: ask.agent)) { Text($0.title).tag($0) }
+                        ForEach(AgentDecision.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.menu)
                     .fixedSize()
-                    if choice.decision == .always, ask.group == .publish {
-                        Text("Covers only what \(ask.agent.displayName) adds or creates. Anything else from the Library still asks.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if ask.agent.principal == nil {
-                        Text("Access ends when this helper disconnects.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if choice.decision == .session, ask.group.sessionOutlivesHelper {
-                        Text("Until Sukusho quits.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("Session approvals end when this app disconnects.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 } else {
                     Text("Type the password here. \(ask.agent.displayName) never sees it.")
                         .font(.caption)
