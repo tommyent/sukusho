@@ -123,7 +123,7 @@ nonisolated enum AnnotationBackgroundRenderer {
             drawScreenshotFrameBacking(
                 settings,
                 geometry: frameGeometry,
-                castsShadow: true,
+                castsShadow: settings.castsCanvasShadow,
                 context: foregroundContext
             )
             drawImage(displayedImage, in: imageRect, clippedTo: clipPath, context: foregroundContext)
@@ -152,7 +152,7 @@ nonisolated enum AnnotationBackgroundRenderer {
             drawScreenshotFrameBacking(
                 settings,
                 geometry: frameGeometry,
-                castsShadow: settings.isEnabled,
+                castsShadow: settings.castsCanvasShadow,
                 context: context
             )
             drawImage(displayedImage, in: imageRect, clippedTo: clipPath, context: context)

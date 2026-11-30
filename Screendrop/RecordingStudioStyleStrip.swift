@@ -102,7 +102,7 @@ struct StudioStylePreview: View {
                 .frame(width: card.width, height: card.height)
                 .clipShape(RoundedRectangle(cornerRadius: style.frameCornerRadius * short, style: .continuous))
                 .shadow(
-                    color: .black.opacity(style.background == .none ? 0 : 0.5 * style.shadow),
+                    color: .black.opacity(style.usesVideoFrame ? 0.5 * style.shadow : 0),
                     radius: short * 0.05 * style.shadow,
                     y: short * 0.02 * style.shadow
                 )

@@ -1870,7 +1870,7 @@ nonisolated private final class StudioFrameCompositor: @unchecked Sendable {
 
         // Card shadow: static, so it lives in the backdrop. Only the shadow:
         // the card's own shape would show through its antialiased edge.
-        if style.shadow > 0.01, style.background != .none {
+        if style.shadow > 0.01, style.usesVideoFrame {
             let minDimension = min(canvasSize.width, canvasSize.height)
             let blur = minDimension * 0.045 * style.shadow
             let cardRect = CGRect(

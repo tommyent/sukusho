@@ -203,23 +203,6 @@ struct InspectorSection<Content: View, Accessory: View>: View {
 
     private func header(_ title: String) -> some View {
         HStack(spacing: 6) {
-            Group {
-                if isExpanded != nil {
-                    Button(action: toggleExpansion) { headerTitle(title) }
-                        .buttonStyle(.plain)
-                } else {
-                    // Not a disabled button: macOS greys those, which dimmed
-                    // every header that doesn't fold (Background, Border…).
-                    headerTitle(title)
-                        .accessibilityElement(children: .ignore)
-                }
-            }
-            .accessibilityLabel(title)
-            .accessibilityValue(summary ?? "")
-            .accessibilityAddTraits(.isHeader)
-
-            accessory()
-
             if let isOn {
                 InspectorToggle(
                     toggleTitle.isEmpty ? title : toggleTitle,
@@ -229,7 +212,29 @@ struct InspectorSection<Content: View, Accessory: View>: View {
                             withAnimation(.foldIfAllowed) { isOn.wrappedValue = value }
                         }
                     )
-                )
+                ) {
+                    headerTitle(title)
+                }
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityHint(summary ?? "")
+                .overlay(alignment: .trailing) {
+                    accessory()
+                        .padding(.trailing, InspectorToggle<EmptyView>.Size.regular.track.width + 6)
+                }
+            } else {
+                Group {
+                    if isExpanded != nil {
+                        Button(action: toggleExpansion) { headerTitle(title) }
+                            .buttonStyle(.plain)
+                    } else {
+                        headerTitle(title)
+                            .accessibilityElement(children: .ignore)
+                    }
+                }
+                .accessibilityLabel(title)
+                .accessibilityValue(summary ?? "")
+                .accessibilityAddTraits(.isHeader)
+                accessory()
             }
 
             if let isExpanded {
@@ -378,7 +383,7 @@ struct InspectorResetButton: View {
 /// The app's one on/off switch (upstream v0.35's): a track in the system
 /// accent when on, with a knob that springs across. Side panels use the
 /// regular size; `small` is for tight spots.
-struct InspectorToggle: View {
+struct InspectorToggle<Label: View>: View {
     enum Size {
         case small
         case regular
@@ -394,17 +399,17 @@ struct InspectorToggle: View {
     let title: String
     @Binding var isOn: Bool
     var size: Size = .regular
-
-    private static let knobInset: CGFloat = 2
+    @ViewBuilder let label: () -> Label
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var isHovering = false
 
-    init(_ title: String, isOn: Binding<Bool>, size: Size = .regular) {
+    init(_ title: String, isOn: Binding<Bool>, size: Size = .regular, @ViewBuilder label: @escaping () -> Label) {
         self.title = title
         self._isOn = isOn
         self.size = size
+        self.label = label
     }
 
     var body: some View {
@@ -413,23 +418,11 @@ struct InspectorToggle: View {
                 isOn.toggle()
             }
         } label: {
-            Capsule()
-                .fill(trackFill)
-                .overlay {
-                    Capsule().strokeBorder(
-                        isOn ? Color.clear : InspectorControlPalette.border,
-                        lineWidth: 0.5
-                    )
-                }
-                .overlay(alignment: isOn ? .trailing : .leading) {
-                    Circle()
-                        .fill(isOn ? Palette.onAccent : Color.white)
-                        .shadow(color: .black.opacity(isOn ? 0 : 0.2), radius: 1, y: 0.5)
-                        .padding(Self.knobInset)
-                }
-                .frame(width: size.track.width, height: size.track.height)
-                .frame(height: max(24, size.track.height))
-                .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                label()
+                track
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
@@ -441,11 +434,36 @@ struct InspectorToggle: View {
         .accessibilityAddTraits(.isToggle)
     }
 
+    private var track: some View {
+        Capsule()
+            .fill(trackFill)
+            .overlay {
+                Capsule().strokeBorder(
+                    isOn ? Color.clear : InspectorControlPalette.border,
+                    lineWidth: 0.5
+                )
+            }
+            .overlay(alignment: isOn ? .trailing : .leading) {
+                Circle()
+                    .fill(isOn ? Palette.onAccent : Color.white)
+                    .shadow(color: .black.opacity(isOn ? 0 : 0.2), radius: 1, y: 0.5)
+                    .padding(2)
+            }
+            .frame(width: size.track.width, height: size.track.height)
+            .frame(height: max(24, size.track.height))
+    }
+
     private var trackFill: Color {
         if isOn {
             return isHovering && isEnabled ? Palette.accent.opacity(0.82) : Palette.accent
         }
         return Color.primary.opacity(isHovering && isEnabled ? 0.2 : 0.14)
+    }
+}
+
+extension InspectorToggle where Label == EmptyView {
+    init(_ title: String, isOn: Binding<Bool>, size: Size = .regular) {
+        self.init(title, isOn: isOn, size: size) { EmptyView() }
     }
 }
 
@@ -460,14 +478,11 @@ struct InspectorToggleRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        InspectorToggle(title, isOn: $isOn) {
             Text(title)
                 .font(.inspectorLabel)
                 .foregroundStyle(InspectorControlPalette.label)
-
-            Spacer(minLength: 8)
-
-            InspectorToggle(title, isOn: $isOn)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minHeight: InspectorMetrics.controlHeight)
     }
@@ -548,10 +563,11 @@ struct InspectorHint: View {
 struct InspectorIconButton: View {
     let systemName: String
     let help: String
+    var role: ButtonRole? = nil
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button(role: role, action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 9, weight: .bold))
                 .frame(width: 24, height: 24)
@@ -589,7 +605,8 @@ private struct InspectorIconButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(isEnabled && (isHovering || configuration.isPressed) ? Color.primary : Color.secondary)
+            .foregroundStyle(configuration.role == .destructive ? Palette.record
+                             : isEnabled && (isHovering || configuration.isPressed) ? Color.primary : Color.secondary)
             .background {
                 Circle().fill(Color.primary.opacity(
                     isEnabled ? (configuration.isPressed ? 0.12 : isHovering ? 0.08 : 0) : 0
@@ -636,16 +653,6 @@ struct InspectorRow<Content: View>: View {
             content()
                 .frame(maxWidth: .infinity, minHeight: InspectorMetrics.controlHeight, alignment: .leading)
         }
-    }
-}
-
-/// Break between sections. Sections are separated by whitespace rather than
-/// rules, so this only adds a little extra air.
-struct InspectorSectionDivider: View {
-    var body: some View {
-        Color.clear
-            .frame(height: 4)
-            .accessibilityHidden(true)
     }
 }
 

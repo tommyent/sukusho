@@ -20,45 +20,12 @@ private enum AnnotationBackgroundFillLibrary: CaseIterable, Hashable {
     }
 }
 
-/// The Background section (upstream v0.35's Frame): the fill as one row
-/// that opens the full picker beside the inspector, then the canvas shape,
-/// padding and alignment: where the screenshot sits on the background.
-struct AnnotationBackgroundInspector: View {
+struct AnnotationCanvasPlacementInspector: View {
     @Binding var settings: AnnotationBackgroundSettings
-    @Bindable var wallpaperStore: AnnotationWallpaperStore
     let onEditorAction: () -> Void
-    let onPickWallpaper: () -> Void
-    let onPreview: (AnnotationBackgroundStyle, Bool) -> Void
-    let onEndPreview: () -> Void
     let onTurnCameraOff: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: InspectorMetrics.rowSpacing) {
-            InspectorBackgroundRow(
-                style: $settings.style,
-                rememberedWallpaper: settings.customWallpaper,
-                wallpaperStore: wallpaperStore,
-                onEditorAction: onEditorAction,
-                onPickWallpaper: onPickWallpaper,
-                onSelectWallpaper: { settings.customWallpaper = $0 },
-                onPreview: onPreview,
-                onEndPreview: onEndPreview
-            )
-
-            // Without a canvas there is nothing to shape, pad or align: the
-            // rows stay out of the way until a background makes them work.
-            if settings.requiresCanvasLayout {
-                placementControls
-            } else {
-                Text("Choose a background to set padding, corners, shadow and alignment.")
-                    .font(.inspectorLabel)
-                    .foregroundStyle(InspectorControlPalette.label)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var placementControls: some View {
         VStack(alignment: .leading, spacing: InspectorMetrics.rowSpacing) {
             InspectorSegmented(
                 options: AnnotationBackgroundAspectRatio.allCases,
@@ -77,22 +44,20 @@ struct AnnotationBackgroundInspector: View {
 
             InspectorSlider(
                 "Padding",
-                value: $settings.padding,
-                range: 0.04...0.45,
+                value: Binding(get: { settings.effectiveCanvasPadding }, set: { settings.padding = $0 }),
+                range: max(0.04, settings.minimumCanvasPadding)...0.45,
                 format: .percent()
             )
 
-            InspectorRow("Alignment") {
-                AlignmentPositionPicker(
-                    alignment: $settings.alignment,
-                    isEnabled: settings.alignmentAvailability == .available,
-                    onEditorAction: onEditorAction
-                )
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-
-            if settings.alignmentAvailability == .blockedByCamera {
-                // Kept in view with the reason and a way out, not silently greyed.
+            if settings.alignmentAvailability == .available {
+                InspectorRow("Alignment") {
+                    AlignmentPositionPicker(
+                        alignment: $settings.alignment,
+                        onEditorAction: onEditorAction
+                    )
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            } else if settings.alignmentAvailability == .blockedByCamera {
                 Text("Camera sets the position while it’s on. [Turn Camera off](sukusho-inspector:camera-off) to use alignment.")
                     .font(.inspectorLabel)
                     .foregroundStyle(InspectorControlPalette.label)
@@ -107,46 +72,42 @@ struct AnnotationBackgroundInspector: View {
     }
 }
 
-/// The screenshot's own edge on the background: corners and shadow.
-/// Border, which also draws on that edge, follows them in the same section.
+/// The screenshot's corners still shape a border on its own.
 struct AnnotationScreenshotEdgeInspector: View {
     @Binding var settings: AnnotationBackgroundSettings
     let onEditorAction: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: InspectorMetrics.rowSpacing) {
-            InspectorFieldPair {
-                InspectorSlider(
-                    "Corners",
-                    value: $settings.cornerRadius,
-                    range: 0...0.12,
-                    format: .percent()
-                )
-            } trailing: {
-                InspectorSlider(
-                    "Shadow",
-                    value: $settings.shadow,
-                    range: 0...1,
-                    format: .percent()
-                )
-            }
-
-            InspectorSegmented(
-                options: AnnotationShadowStyle.allCases,
-                isSelected: { $0 == settings.shadowStyle },
-                onTap: {
-                    onEditorAction()
-                    settings.shadowStyle = $0
-                },
-                label: { style in
-                    Text(style.title)
-                        .font(.inspectorSegment)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+            if settings.castsCanvasShadow {
+                InspectorFieldPair { corners } trailing: {
+                    InspectorSlider("Shadow", value: $settings.shadow, range: 0...1, format: .percent())
                 }
-            )
-            .opacity(settings.shadow > 0 ? 1 : 0.45)
+
+                if settings.shadow > 0 {
+                    InspectorSegmented(
+                        options: AnnotationShadowStyle.allCases,
+                        isSelected: { $0 == settings.shadowStyle },
+                        onTap: {
+                            onEditorAction()
+                            settings.shadowStyle = $0
+                        },
+                        label: { style in
+                            Text(style.title)
+                                .font(.inspectorSegment)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                    )
+                }
+            } else {
+                corners
+            }
         }
+    }
+
+    private var corners: some View {
+        InspectorSlider("Corners", value: $settings.cornerRadius, range: 0...0.12, format: .percent())
     }
 }
 
@@ -620,7 +581,6 @@ struct AnnotationAddWallpaperTile: View {
 
 private struct AlignmentPositionPicker: View {
     @Binding var alignment: AnnotationBackgroundAlignment
-    let isEnabled: Bool
     let onEditorAction: () -> Void
 
     private let size: CGFloat = 44
@@ -658,13 +618,8 @@ private struct AlignmentPositionPicker: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .disabled(!isEnabled)
                 .help(option.title)
                 .onHover { isHovering in
-                    guard isEnabled else {
-                        hoveredAlignment = nil
-                        return
-                    }
                     if isHovering {
                         hoveredAlignment = option
                     } else if hoveredAlignment == option {
@@ -672,31 +627,21 @@ private struct AlignmentPositionPicker: View {
                     }
                 }
                 .accessibilityLabel("\(option.title) alignment")
-                .accessibilityValue(displayedAlignment == option ? "Selected" : "")
-                .accessibilityAddTraits(displayedAlignment == option ? .isSelected : [])
+                .accessibilityValue(alignment == option ? "Selected" : "")
+                .accessibilityAddTraits(alignment == option ? .isSelected : [])
             }
         }
         .padding(InspectorMetrics.controlInset)
         .frame(width: size, height: size)
         .background(shape.fill(InspectorControlPalette.trackFill(for: colorScheme)))
         .clipShape(shape)
-        .opacity(isEnabled ? 1 : 0.46)
-        .help(isEnabled ? "Image alignment" : "Turn Camera off to use alignment")
-        .onChange(of: isEnabled) { _, enabled in
-            if !enabled {
-                hoveredAlignment = nil
-            }
-        }
+        .help("Image alignment")
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Image alignment")
     }
 
-    private var displayedAlignment: AnnotationBackgroundAlignment {
-        isEnabled ? alignment : .center
-    }
-
     private func markerFill(for option: AnnotationBackgroundAlignment) -> Color {
-        if displayedAlignment == option {
+        if alignment == option {
             return InspectorControlPalette.selectedForeground
         }
         if hoveredAlignment == option {

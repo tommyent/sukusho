@@ -8,9 +8,10 @@ struct StudioBackgroundMusicControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: InspectorMetrics.rowSpacing) {
-            Text("Background music")
+            Text("Background Music")
                 .font(.inspectorSectionHeader)
-                .foregroundStyle(InspectorControlPalette.label)
+                .foregroundStyle(Palette.label)
+                .accessibilityAddTraits(.isHeader)
                 .padding(.top, 6)
 
             if let settings = model.backgroundMusicSettings {
@@ -31,7 +32,7 @@ struct StudioBackgroundMusicControls: View {
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
-                        Button(creditCopied.message ?? "Copy credit") {
+                        Button(creditCopied.message ?? "Copy Credit") {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(credit, forType: .string)
                             creditCopied.show()
@@ -55,9 +56,9 @@ struct StudioBackgroundMusicControls: View {
             if model.isProject {
                 HStack(spacing: InspectorMetrics.rowSpacing) {
                     if let findMusic {
-                        InspectorActionButton("Find music…", systemImage: "magnifyingglass", action: findMusic)
+                    InspectorActionButton("Find Music…", systemImage: "magnifyingglass", action: findMusic)
                     }
-                    InspectorActionButton("Add music…", systemImage: "plus") { pickMusic() }
+                    InspectorActionButton("Add Music…", systemImage: "plus") { pickMusic() }
                 }
                 .disabled(model.hasRunningWork)
             }

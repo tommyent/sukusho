@@ -30,28 +30,42 @@ struct EditorInspectorTests {
         #expect(camera == tilted)
     }
 
-    /// With nothing to place the screenshot on, the placement and edge rows are hidden; a
-    /// background, a border, a camera or scene blur brings them back, and Camera blocks only
-    /// Alignment, which then says why.
     @Test static func placementRowsShowOnlyWhenTheyWork() {
+        let size = CGSize(width: 320, height: 180)
+        func check(_ settings: AnnotationBackgroundSettings, alignment: AnnotationAlignmentAvailability) {
+            var edited = settings
+            edited.padding = 0.3
+            edited.aspectRatio = .square
+            let initial = AnnotationBackgroundLayout.make(contentSize: size, settings: settings)
+            let changed = AnnotationBackgroundLayout.make(contentSize: size, settings: edited)
+            #expect(settings.usesCanvasLayout == (changed.padding > initial.padding))
+            #expect(settings.usesCanvasLayout == (changed.canvasSize.width == changed.canvasSize.height))
+
+            edited.alignment = .topLeading
+            let aligned = AnnotationBackgroundLayout.make(contentSize: size, settings: edited)
+            #expect(settings.alignmentAvailability == alignment)
+            #expect((settings.alignmentAvailability == .available) == (aligned.imageRect.origin != changed.imageRect.origin))
+        }
+
         var settings = AnnotationBackgroundSettings()
-        #expect(!settings.requiresCanvasLayout && settings.alignmentAvailability == .hidden)
-
-        settings.style = .solid(.transparent)
-        #expect(settings.requiresCanvasLayout && settings.alignmentAvailability == .available)
-
-        var cameraSwitch = AnnotationCameraSwitch()
-        cameraSwitch.turn(true, camera: &settings.camera)
-        #expect(settings.alignmentAvailability == .blockedByCamera)
-        cameraSwitch.turn(false, camera: &settings.camera)
-        #expect(settings.alignmentAvailability == .available)
-
-        settings.style = .none
+        check(settings, alignment: .hidden)
         settings.border.isEnabled = true
-        #expect(settings.alignmentAvailability == .available, "a border needs a canvas, so padding works")
+        check(settings, alignment: .hidden)
         settings.border.isEnabled = false
         settings.progressiveBlur.isEnabled = true
-        #expect(settings.alignmentAvailability == .available, "scene blur needs a canvas too")
+        settings.progressiveBlur.edgeMode = .clipped
+        check(settings, alignment: .hidden)
+        settings.progressiveBlur.edgeMode = .bleed
+        check(settings, alignment: .available)
+        settings.progressiveBlur.isEnabled = false
+        settings.camera = .gentleTilt
+        check(settings, alignment: .blockedByCamera)
+        let transparentCamera = AnnotationBackgroundLayout.make(contentSize: size, settings: settings)
+        #expect(settings.effectiveCanvasPadding == 0.18)
+        #expect(transparentCamera.padding == 0.18 * size.height)
+        settings.camera = AnnotationCameraSettings()
+        settings.style = .solid(.transparent)
+        check(settings, alignment: .available)
     }
 
     /// Crop, Pick Color and Measure take precedence over the dock's selected tool.

@@ -42,16 +42,24 @@ struct AnnotationBackgroundSettings: Equatable {
         usesCanvasLayout || border.isVisible
     }
 
+    var minimumCanvasPadding: CGFloat { isEnabled ? 0 : 0.18 }
+
+    var effectiveCanvasPadding: CGFloat {
+        usesCanvasLayout ? max(padding, minimumCanvasPadding) : 0
+    }
+
+    var castsCanvasShadow: Bool { isEnabled || camera.hasEffect }
+
     /// Once the card leaves the flat plane, "stuck" edges no longer describe
     /// the projected geometry. Camera pan replaces alignment for that mode.
     var effectiveCanvasAlignment: AnnotationBackgroundAlignment {
-        camera.hasEffect || !usesCanvasLayout ? .center : alignment
+        alignmentAvailability == .available ? alignment : .center
     }
 
     /// Alignment is the one placement control that something else can block:
     /// a camera transform sets the position itself.
     var alignmentAvailability: AnnotationAlignmentAvailability {
-        if !requiresCanvasLayout { return .hidden }
+        if !usesCanvasLayout { return .hidden }
         return camera.hasEffect ? .blockedByCamera : .available
     }
 
@@ -64,9 +72,7 @@ struct AnnotationBackgroundSettings: Equatable {
     }
 }
 
-/// Whether the inspector shows Alignment, and why it can't be used. Without a
-/// canvas (no background, border, camera or scene blur) the placement and edge
-/// rows do nothing and are hidden, not greyed (sd-g18y).
+/// Whether alignment contributes to layout, and why it can be unavailable.
 enum AnnotationAlignmentAvailability: Equatable {
     case hidden
     case blockedByCamera

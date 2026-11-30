@@ -54,16 +54,6 @@ struct AnnotationEditorInspector: View {
                         InspectorSection(
                             "Background",
                             accessory: {
-                                if !usesDefaultPlacement {
-                                    InspectorResetButton(help: "Reset padding and alignment") {
-                                        onEditorAction()
-                                        withAnimation(canvasResetAnimation) {
-                                            let defaults = AnnotationBackgroundSettings()
-                                            model.backgroundSettings.padding = defaults.padding
-                                            model.backgroundSettings.alignment = defaults.alignment
-                                        }
-                                    }
-                                }
                                 if model.backgroundSettings.style != .none {
                                     InspectorClearButton(help: "Remove background") {
                                         onEditorAction()
@@ -72,68 +62,31 @@ struct AnnotationEditorInspector: View {
                                 }
                             }
                         ) {
-                            AnnotationBackgroundInspector(
-                                settings: backgroundBinding,
+                            InspectorBackgroundRow(
+                                style: backgroundBinding.style,
+                                rememberedWallpaper: model.backgroundSettings.customWallpaper,
                                 wallpaperStore: wallpaperStore,
                                 onEditorAction: onEditorAction,
                                 onPickWallpaper: onPickWallpaper,
+                                onSelectWallpaper: { model.backgroundSettings.customWallpaper = $0 },
                                 onPreview: { model.previewBackground($0, isHovering: $1) },
-                                onEndPreview: { model.previewBackground = nil },
-                                onTurnCameraOff: {
-                                    onEditorAction()
-                                    withAnimation(sectionAnimation) { model.setCameraOn(false) }
-                                }
+                                onEndPreview: { model.previewBackground = nil }
                             )
                         }
 
-                        // The screenshot's edge: corners, shadow and border all draw on it.
                         InspectorSection(
-                            "Screenshot",
-                            accessory: {
-                                if !usesDefaultEdge {
-                                    sectionResetButton("Reset corners, shadow and border") {
-                                        let defaults = AnnotationBackgroundSettings()
-                                        model.backgroundSettings.cornerRadius = defaults.cornerRadius
-                                        model.backgroundSettings.shadow = defaults.shadow
-                                        model.backgroundSettings.shadowStyle = defaults.shadowStyle
-                                        model.backgroundSettings.border = AnnotationScreenshotBorderSettings(
-                                            isEnabled: model.backgroundSettings.border.isEnabled
-                                        )
-                                    }
-                                }
-                            }
+                            "Border",
+                            isOn: featureBinding(\.border.isEnabled),
+                            toggleTitle: "Enable border"
                         ) {
-                            // Corners and shadow need a canvas; Border works without one.
-                            if model.backgroundSettings.requiresCanvasLayout {
-                                AnnotationScreenshotEdgeInspector(
-                                    settings: backgroundBinding,
-                                    onEditorAction: onEditorAction
-                                )
-                            }
-
-                            InspectorToggleRow("Border", isOn: Binding(
-                                get: { model.backgroundSettings.border.isEnabled },
-                                set: { value in
-                                    onEditorAction()
-                                    withAnimation(sectionAnimation) {
-                                        model.backgroundSettings.border.isEnabled = value
-                                    }
-                                }
-                            ))
-
-                            if model.backgroundSettings.border.isEnabled {
-                                AnnotationScreenshotBorderInspector(
-                                    settings: Binding(
-                                        get: { model.backgroundSettings.border },
-                                        set: { model.backgroundSettings.border = $0 }
-                                    ),
-                                    onEditorAction: onEditorAction
-                                )
-                                .transition(.opacity)
-                            }
+                            AnnotationScreenshotBorderInspector(
+                                settings: Binding(
+                                    get: { model.backgroundSettings.border },
+                                    set: { model.backgroundSettings.border = $0 }
+                                ),
+                                onEditorAction: onEditorAction
+                            )
                         }
-
-                        InspectorGroupBreak()
 
                         InspectorSection(
                             "Camera",
@@ -208,6 +161,8 @@ struct AnnotationEditorInspector: View {
                                 onFocusCleared: onEditorAction
                             )
                         }
+
+                        canvasSections
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     // The Revert To bar keeps clear of the floating preview peek pill
@@ -257,6 +212,40 @@ struct AnnotationEditorInspector: View {
         )
     }
 
+    @ViewBuilder
+    private var canvasSections: some View {
+        let settings = model.backgroundSettings
+        // Effects can reveal shared controls without inserting rows before their switches.
+        if settings.requiresCanvasLayout { InspectorGroupBreak() }
+        if settings.usesCanvasLayout {
+            InspectorSection("Canvas", accessory: {
+                if !usesDefaultPlacement {
+                    sectionResetButton("Reset padding and alignment") {
+                        let defaults = AnnotationBackgroundSettings()
+                        model.backgroundSettings.padding = defaults.padding
+                        model.backgroundSettings.alignment = defaults.alignment
+                    }
+                }
+            }) {
+                AnnotationCanvasPlacementInspector(
+                    settings: backgroundBinding,
+                    onEditorAction: onEditorAction,
+                    onTurnCameraOff: {
+                        onEditorAction()
+                        withAnimation(sectionAnimation) { model.setCameraOn(false) }
+                    }
+                )
+            }
+        }
+        if settings.requiresCanvasLayout {
+            InspectorSection("Screenshot", accessory: {
+                if !usesDefaultEdge { resetScreenshotEdge }
+            }) {
+                AnnotationScreenshotEdgeInspector(settings: backgroundBinding, onEditorAction: onEditorAction)
+            }
+        }
+    }
+
     private var usesDefaultPlacement: Bool {
         let settings = model.backgroundSettings
         let defaults = AnnotationBackgroundSettings()
@@ -274,6 +263,18 @@ struct AnnotationEditorInspector: View {
 
     private var sectionAnimation: Animation? {
         accessibilityReduceMotion ? nil : .morph
+    }
+
+    private var resetScreenshotEdge: some View {
+        sectionResetButton("Reset corners, shadow and border") {
+            let defaults = AnnotationBackgroundSettings()
+            model.backgroundSettings.cornerRadius = defaults.cornerRadius
+            model.backgroundSettings.shadow = defaults.shadow
+            model.backgroundSettings.shadowStyle = defaults.shadowStyle
+            model.backgroundSettings.border = AnnotationScreenshotBorderSettings(
+                isEnabled: model.backgroundSettings.border.isEnabled
+            )
+        }
     }
 
     private var canvasResetAnimation: Animation? {
@@ -307,7 +308,7 @@ struct AnnotationEditorInspector: View {
     private func smartRedactionRow(tool: AnnotationTool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             InspectorActionButton(
-                "Find sensitive text…",
+                "Find Sensitive Text…",
                 systemImage: "text.viewfinder",
                 isBusy: model.isSmartRedacting
             ) {
@@ -389,7 +390,7 @@ struct AnnotationEditorInspector: View {
                                 onEditorAction()
                                 model.setGeoFill($0)
                             },
-                            label: { Text($0.label) },
+                            label: { Text($0.label).font(.inspectorSegment) },
                             height: InspectorMetrics.controlHeight
                         )
                     }

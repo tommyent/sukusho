@@ -445,10 +445,11 @@ struct RecordingStudioStyle: Equatable {
     /// picked in Studio still follows them to the next recording (RecordingStudioDefaults).
     static var defaultBackground: AnnotationBackgroundStyle { .none }
 
-    /// Padding and corners frame the video on its background, so with none they don't apply, as the image editor greys
-    /// them out: the recording fills its canvas. Kept as set, for when a background is picked again.
-    var framePadding: CGFloat { background == .none ? 0 : padding }
-    var frameCornerRadius: CGFloat { background == .none ? 0 : cornerRadius }
+    /// With no background the recording fills the canvas. Its saved frame
+    /// settings stay available for when a background is picked again.
+    var usesVideoFrame: Bool { background != .none }
+    var framePadding: CGFloat { usesVideoFrame ? padding : 0 }
+    var frameCornerRadius: CGFloat { usesVideoFrame ? cornerRadius : 0 }
 
     var background: AnnotationBackgroundStyle = RecordingStudioStyle.defaultBackground
     /// Card inset as a fraction of the canvas's smaller dimension.

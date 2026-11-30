@@ -152,6 +152,8 @@ struct StudioInspector: View {
                         .frame(maxWidth: .infinity)
                         .inspectorField()
                         .foregroundStyle(Color.primary.opacity(0.85))
+                        .padding(.horizontal, InspectorMetrics.horizontalPadding)
+                        .padding(.vertical, 10)
                     } else if model.showsAgentPromptSaved {
                         HStack(spacing: 6) {
                             BouncingCheck()
@@ -163,12 +165,11 @@ struct StudioInspector: View {
                         .frame(maxWidth: .infinity)
                         .inspectorField()
                         .foregroundStyle(CardMark.green)
+                        .padding(.horizontal, InspectorMetrics.horizontalPadding)
+                        .padding(.vertical, 10)
                         .transition(.opacity)
                     } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Bug Reports & Guides")
-                                .font(.inspectorSectionHeader)
-                                .foregroundStyle(InspectorControlPalette.label)
+                        InspectorSection("Bug Reports & Guides") {
                             InspectorActionButton("Bug Report", systemImage: "ladybug") {
                                 model.exportAgentPrompt()
                             }
@@ -184,8 +185,6 @@ struct StudioInspector: View {
                     }
                 }
                 .motion(.fade, value: model.showsAgentPromptSaved)
-                .padding(.horizontal, InspectorMetrics.horizontalPadding)
-                .padding(.vertical, 10)
 
                 if model.isProject {
                     InspectorRevertBar(background: sidebarBackground) {
@@ -220,7 +219,7 @@ struct StudioInspector: View {
             InspectorSection("Selected Clip") {
                 selectedClipControls(for: selectedClip)
             }
-            InspectorSectionDivider()
+            InspectorGroupBreak()
         }
 
         // The look, as the image editor lays it out: Styles, then
@@ -238,22 +237,6 @@ struct StudioInspector: View {
             }
         ) {
             backgroundControls
-        }
-
-        // The video's own edge, a heading of its own as the image editor's Screenshot is.
-        InspectorSection(
-            "Video",
-            accessory: {
-                if !usesDefaultLayout {
-                    InspectorResetButton(help: "Reset padding, corners and shadow") {
-                        model.style.padding = 0.06
-                        model.style.cornerRadius = 0.02
-                        model.style.shadow = 0.45
-                    }
-                }
-            }
-        ) {
-            videoControls
         }
 
         InspectorGroupBreak()
@@ -330,6 +313,21 @@ struct StudioInspector: View {
         if model.hasCameraVideo {
             InspectorSection("Camera", isOn: $model.style.camera.isVisible, toggleTitle: "Show camera") {
                 cameraControls
+            }
+        }
+
+        if model.style.usesVideoFrame {
+            InspectorGroupBreak()
+            InspectorSection("Video", accessory: {
+                if !usesDefaultLayout {
+                    InspectorResetButton(help: "Reset padding, corners and shadow") {
+                        model.style.padding = 0.06
+                        model.style.cornerRadius = 0.02
+                        model.style.shadow = 0.45
+                    }
+                }
+            }) {
+                videoControls
             }
         }
 
@@ -476,16 +474,13 @@ struct StudioInspector: View {
                     HStack(spacing: InspectorMetrics.rowSpacing) {
                         InspectorHint("Zooms are off for this recording.")
                         Spacer(minLength: 0)
-                        Button("Turn On") {
+                        InspectorActionButton("Turn On", systemImage: "power") {
                             withAnimation(.morphIfAllowed) { model.zoomEnabled = true }
                         }
-                        .buttonStyle(.plain)
-                        .font(.inspectorValue)
-                        .foregroundStyle(Palette.label)
                     }
                 }
-            } else {
-                pageBody(isActive: selected.isEnabled) {
+            } else if selected.isEnabled {
+                pageBody {
                     selectedZoomControls(for: selected)
                 }
             }
@@ -523,28 +518,19 @@ struct StudioInspector: View {
                 accessory()
             }
 
-            HStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Palette.label)
-                Text(title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Palette.label)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 0)
-                if let isOn {
-                    InspectorToggle(
-                        toggleTitle.isEmpty ? title : toggleTitle,
-                        isOn: Binding(
-                            get: { isOn.wrappedValue },
-                            set: { value in
-                                withAnimation(.foldIfAllowed) { isOn.wrappedValue = value }
-                            }
-                        ),
-                        size: .regular
-                    )
+            if let isOn {
+                InspectorToggle(toggleTitle.isEmpty ? title : toggleTitle, isOn: Binding(
+                    get: { isOn.wrappedValue },
+                    set: { value in
+                        withAnimation(.foldIfAllowed) { isOn.wrappedValue = value }
+                    }
+                )) {
+                    pageTitle(title, systemImage: systemImage)
                 }
+                .accessibilityAddTraits(.isHeader)
+            } else {
+                pageTitle(title, systemImage: systemImage)
+                    .accessibilityAddTraits(.isHeader)
             }
         }
         .padding(.horizontal, InspectorMetrics.horizontalPadding)
@@ -552,8 +538,21 @@ struct StudioInspector: View {
         .padding(.bottom, 4)
     }
 
+    private func pageTitle(_ title: String, systemImage: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .semibold))
+                .accessibilityHidden(true)
+            Text(title)
+                .font(DS.TypeScale.title.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .foregroundStyle(Palette.label)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func pageBody<Content: View>(
-        isActive: Bool = true,
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: InspectorMetrics.rowSpacing) {
@@ -562,7 +561,6 @@ struct StudioInspector: View {
         .padding(.horizontal, InspectorMetrics.horizontalPadding)
         .padding(.vertical, InspectorMetrics.sectionVerticalPadding / 2 + 3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(isActive ? 1 : 0.45)
     }
 
     // MARK: Background
@@ -630,22 +628,7 @@ struct StudioInspector: View {
                     format: .percent()
                 )
             }
-            // Without a background the video fills the canvas, as a screenshot with none does.
-            .disabled(model.style.background == .none)
-            .opacity(model.style.background == .none ? 0.4 : 1)
-
-            // The shadow falls on the background; with none there is nothing for it to fall
-            // on, and neither preview nor export draws one.
-            if model.style.background == .none {
-                InspectorHint("Choose a background to add a shadow.")
-            } else {
-                InspectorSlider(
-                    "Shadow",
-                    value: $model.style.shadow,
-                    range: 0...1,
-                    format: .percent()
-                )
-            }
+            InspectorSlider("Shadow", value: $model.style.shadow, range: 0...1, format: .percent())
         }
     }
 
@@ -950,12 +933,9 @@ struct StudioInspector: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Jump to drawing \(number)")
-                    Button("Delete drawing", systemImage: "trash", role: .destructive) {
+                    InspectorIconButton(systemName: "trash", help: "Delete drawing \(number)", role: .destructive) {
                         model.deleteInkStroke(stroke.id)
                     }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Delete drawing \(number)")
                 }
                 .font(.inspectorValue)
             }
@@ -1015,12 +995,9 @@ struct StudioInspector: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Jump to \(chapter.title)")
                     StudioChapterNameField(model: model, chapter: chapter)
-                    Button("Remove chapter", systemImage: "trash", role: .destructive) {
+                    InspectorIconButton(systemName: "trash", help: "Remove \(chapter.title)", role: .destructive) {
                         model.removeChapter(id: chapter.id)
                     }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Remove \(chapter.title)")
                 }
                 .font(.inspectorValue)
             }
@@ -1204,14 +1181,10 @@ struct StudioInspector: View {
                         .pickerStyle(.menu)
                         // Beside its menu, apart from the transcription's own Remove below.
                         if let track = shownTranslation {
-                            Button("Remove the \(track.label) captions", systemImage: "trash", role: .destructive) {
+                            InspectorIconButton(systemName: "trash", help: "Remove the \(track.label) captions", role: .destructive) {
                                 captionLanguage = nil
                                 model.removeCaptionTrack(lang: track.lang)
                             }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.red.opacity(0.88))
-                            .help("Remove the \(track.label) captions")
                         }
                     }
                 }
@@ -1748,7 +1721,7 @@ private struct StudioTranslatedCueRow: View {
                 model.seekToSubtitle(cue)
             } label: {
                 Text(timestamp ?? "–:––")
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .font(.inspectorNumeric)
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
@@ -1882,7 +1855,7 @@ private struct StudioSubtitleRow: View {
                 model.seekToSubtitle(cue)
             } label: {
                 Text(timestamp ?? "–:––")
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .font(.inspectorNumeric)
                     .foregroundStyle(isActive ? Color.accentColor : .secondary)
             }
             .buttonStyle(.plain)

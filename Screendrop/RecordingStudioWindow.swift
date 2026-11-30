@@ -910,7 +910,7 @@ private struct StudioCanvasComposition: View {
                         }
                     }
                     .shadow(
-                        color: .black.opacity(model.style.background == .none ? 0 : 0.55 * model.style.shadow),
+                        color: .black.opacity(model.style.usesVideoFrame ? 0.55 * model.style.shadow : 0),
                         radius: min(canvasSize.width, canvasSize.height) * 0.045 * model.style.shadow,
                         y: min(canvasSize.width, canvasSize.height) * 0.016 * model.style.shadow
                     )

@@ -38,17 +38,7 @@ nonisolated struct AnnotationBackgroundLayout {
             width: contentSize.width + borderThickness * 2,
             height: contentSize.height + borderThickness * 2
         )
-        let normalizedPadding: CGFloat
-        if settings.isEnabled {
-            normalizedPadding = settings.padding
-        } else if settings.usesCanvasLayout {
-            normalizedPadding = max(settings.padding, 0.18)
-        } else {
-            // A border-only export should grow by exactly the outer ring, not
-            // inherit the transparent breathing room used by camera effects.
-            normalizedPadding = 0
-        }
-        let padding = max(0, shortestEdge * normalizedPadding)
+        let padding = max(0, shortestEdge * settings.effectiveCanvasPadding)
 
         // Per-edge padding: stuck edges get zero padding
         let paddingTop: CGFloat = alignment.sticksToTop ? 0 : padding

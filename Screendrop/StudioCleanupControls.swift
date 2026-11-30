@@ -14,7 +14,7 @@ struct StudioCleanupControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: InspectorMetrics.rowSpacing) {
             fillerControls
-            Divider().opacity(0.6)
+            InspectorGroupBreak()
             pauseControls
         }
         // Keyed on every pause, checked or not, so the task restarts when the
@@ -45,12 +45,10 @@ struct StudioCleanupControls: View {
                     .accessibilityAddTraits(.updatesFrequently)
                 Spacer(minLength: 8)
                 if count > 0 {
-                    Toggle(isOn: $model.previewsFillerWords) {
-                        Label("Preview", systemImage: "eye")
-                            .font(.inspectorLabel)
+                    HStack(spacing: DS.Space.xs) {
+                        Text("Preview").font(.inspectorLabel)
+                        InspectorToggle("Preview filler words", isOn: $model.previewsFillerWords, size: .small)
                     }
-                    .toggleStyle(.button)
-                    .controlSize(.small)
                     .help("Show the filler words struck through in the transcript")
                 }
             }

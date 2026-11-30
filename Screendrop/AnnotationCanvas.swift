@@ -716,7 +716,7 @@ struct AnnotationCanvas: View {
         imageCornerRadii: RectangleCornerRadii
     ) -> some View {
         let settings = model.backgroundSettings
-        let castsShadow = settings.isEnabled || settings.camera.hasEffect
+        let castsShadow = settings.castsCanvasShadow
 
         if settings.border.isVisible, geometry.borderWidth > 0 {
             let cardCornerRadii = swiftUICornerRadii(geometry.cardCornerRadii)
