@@ -249,7 +249,7 @@ struct CloudUploadOptionsPopover: View {
                     onConfirm(options)
                     dismiss()
                 }
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(initial == nil ? .defaultAction : nil)
                 .disabled(!password.isEmpty && !CloudUploadList.isValidPassword(password))
             }
         }

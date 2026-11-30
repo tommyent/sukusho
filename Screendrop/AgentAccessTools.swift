@@ -140,7 +140,7 @@ nonisolated struct AgentAsk: Sendable {
     let action: String
     var details: [String] = []
     var thumbnails: [URL] = []
-    /// Offers For this session and Always; a password hand-off doesn't.
+    /// Offers For this session; a password hand-off doesn't.
     var grantable = true
     /// When no answer counts as Deny; nil while the owner finishes a hand-off.
     var deadline: Date? = nil
@@ -645,9 +645,10 @@ final class AgentToolbox {
         settings.anonymousComments = try args.bool("anonymous_comments") ?? settings.anonymousComments
         let wantsPassword = try args.bool("password") ?? false
         // The owner sees the names their Library shows.
-        let what = items.count == 1 ? "share “\(items[0].shownTitle)”" : "share \(items.count) images as a gallery"
-        var ask = AgentAsk(agent: session.agent, group: .publish, action: what,
-                           details: items.prefix(8).map(\.shownTitle) + (items.count > 8 ? ["and \(items.count - 8) more"] : []),
+        let what = items.count == 1 ? "share \(Self.approvalName(items[0].shownTitle))" : "share \(items.count) images as a gallery"
+        var ask = AgentAsk(agent: session.agent, group: .share, action: what,
+                           details: items.prefix(8).map { Self.approvalName($0.shownTitle) }
+                               + (items.count > 8 ? ["and \(items.count - 8) more"] : []),
                            thumbnails: items.filter(\.isImage).prefix(6).map(\.fileURL))
         ask.encryptionUnavailable = items.count > 1 ? "Galleries can’t be end-to-end encrypted yet."
             : CloudShareSeal.unavailableReason(fileURLs: [items[0].fileURL], isRecording: !items[0].isImage)
@@ -663,12 +664,12 @@ final class AgentToolbox {
                 try await self.performShare(items, answer.settings, approval: approval, cloud: cloud).object
             }
         }
-        if !helperGrants(for: session).contains(.publish) {
+        if !helperGrants(for: session).contains(ask.group) {
             let deadline = now().addingTimeInterval(Double(askTimeout.components.seconds))
             guard let answered = await waitForApproval(ask, approval: approval, deadline: deadline, present: present),
                   isCurrent(approval), grants.checkAccess() else { return .denied }
             guard cloud.matchesAccount(backend.cloud) else { throw Self.cloudChanged }
-            remember(answered.decision, .publish, session)
+            remember(answered.decision, ask.group, session)
             settings = answered.settings
         }
         guard isCurrent(approval), grants.checkAccess() else { return .denied }
@@ -806,14 +807,18 @@ final class AgentToolbox {
     }
 
     private static func approvalName(_ name: String) -> String {
-        let scalars = name.unicodeScalars
-        let preview = String(String.UnicodeScalarView(scalars.prefix(200).compactMap { scalar -> Unicode.Scalar? in
+        "“" + approvalText(name) + "”"
+    }
+
+    static func approvalText(_ text: String, limit: Int = 200) -> String {
+        let scalars = text.unicodeScalars
+        let preview = String(String.UnicodeScalarView(scalars.prefix(limit).compactMap { scalar -> Unicode.Scalar? in
             let category = scalar.properties.generalCategory
             if category == .format, scalar != "\u{200D}" { return nil } // Keep emoji joined.
             if scalar == "“" || scalar == "”" { return "\"" }
             return category == .control || (0x2028...0x2029).contains(scalar.value) ? " " : scalar
         }))
-        return "“" + preview + (scalars.dropFirst(200).isEmpty ? "" : "…") + "”"
+        return preview + (scalars.dropFirst(limit).isEmpty ? "" : "…")
     }
 
     private func linkUpdate(_ raw: [String: Any], _ session: AgentSession) async throws -> ToolResult {
@@ -833,8 +838,8 @@ final class AgentToolbox {
         if let expiry { details.append(expiry == .never ? "The link won’t expire." : "The link expires in \(expiry.title).") }
         if let anonymous { details.append(anonymous ? "Anyone can comment without signing in." : "Commenters must sign in.") }
         let name = Self.approvalName(upload.title ?? upload.filename)
-        let ask = AgentAsk(agent: session.agent, group: .publish, action: "change \(name)", details: details)
-        guard await approve(.publish, session: session, ask: ask) != nil else { return .denied }
+        let ask = AgentAsk(agent: session.agent, group: .linkUpdate, action: "change \(name)", details: details)
+        guard await approve(ask.group, session: session, ask: ask) != nil else { return .denied }
         let updated = try await cloud.update(id: id, expiresAt: expiry.map { $0.date(from: now()) }, anonymousComments: anonymous)
         backend.cloudDidChange(deleted: [], worker: cloud.workerBase)
         return ToolResult(object: ["status": "updated", "link": Self.link(updated ?? upload)], summary: "updated")
@@ -849,11 +854,11 @@ final class AgentToolbox {
         if gallery == nil, upload == nil { upload = try await cloud.uploads(received: true).first { $0.id == id } }
         guard let target = gallery?.upload ?? upload else { throw AgentToolError("No link with id \(id). links_list lists them.") }
         let name = Self.approvalName(target.title ?? target.filename)
-        let ask = AgentAsk(agent: session.agent, group: .publish,
+        let ask = AgentAsk(agent: session.agent, group: .linkDelete,
                            action: gallery != nil ? "delete the gallery \(name) and its \(gallery!.uploadIds.count) images from Cloud"
                                : target.isReceived ? "delete a received file from Cloud" : "delete \(name) from Cloud",
                            details: ["The link stops working at once. This can’t be undone."])
-        guard await approve(.publish, session: session, ask: ask) != nil else { return .denied }
+        guard await approve(ask.group, session: session, ask: ask) != nil else { return .denied }
         if let gallery {
             try await cloud.deleteGallery(gallery.id)
         } else {
@@ -878,8 +883,8 @@ final class AgentToolbox {
         guard draft.isValid else { throw AgentToolError("Those limits don’t make a valid request.") }
         let cloud = try cloud()
         let wantsPassword = try args.bool("password") ?? false
-        var ask = AgentAsk(agent: session.agent, group: .publish, action: "make a file request link",
-                           details: [draft.message.isEmpty ? "No message" : "“\(draft.message)”",
+        var ask = AgentAsk(agent: session.agent, group: .fileRequestCreate, action: "make a file request link",
+                           details: [draft.message.isEmpty ? "No message" : Self.approvalName(draft.message),
                                      "Up to \(draft.maxFiles) files, expires in \(draft.expiry.title)"])
         let approval = authorization(for: session)
         let proposed = draft
@@ -892,12 +897,12 @@ final class AgentToolbox {
                 try await self.createRequest(answer.draft, cloud: cloud).object
             }
         }
-        if !helperGrants(for: session).contains(.publish) {
+        if !helperGrants(for: session).contains(ask.group) {
             let deadline = now().addingTimeInterval(Double(askTimeout.components.seconds))
             guard let answered = await waitForApproval(ask, approval: approval, deadline: deadline, present: present),
                   isCurrent(approval), grants.checkAccess() else { return .denied }
             guard cloud.matchesAccount(backend.cloud) else { throw Self.cloudChanged }
-            remember(answered.decision, .publish, session)
+            remember(answered.decision, ask.group, session)
             draft = answered.draft
         }
         guard isCurrent(approval), grants.checkAccess() else { return .denied }
@@ -947,10 +952,10 @@ final class AgentToolbox {
         guard let request = try await cloud.fileRequests().first(where: { $0.id == id }) else {
             throw AgentToolError("No open file request with id \(id).")
         }
-        let ask = AgentAsk(agent: session.agent, group: .publish, action: "close a file request",
-                           details: [request.message.isEmpty ? "No message" : "“\(request.message)”",
+        let ask = AgentAsk(agent: session.agent, group: .fileRequestClose, action: "close a file request",
+                           details: [request.message.isEmpty ? "No message" : Self.approvalName(request.message),
                                      "\(request.filesReceived) files received stay."])
-        guard await approve(.publish, session: session, ask: ask) != nil else { return .denied }
+        guard await approve(ask.group, session: session, ask: ask) != nil else { return .denied }
         try await cloud.closeFileRequest(id)
         backend.cloudDidChange(deleted: [], worker: cloud.workerBase)
         return ToolResult(object: ["status": "closed", "id": id], summary: "closed")
@@ -1056,7 +1061,7 @@ final class AgentToolbox {
         let item = try find(try args.required("recording_id"))
         guard item.kind == "recording" else { throw AgentToolError("Agent Prompt is for recordings; this is a \(item.kind).") }
         let ask = AgentAsk(agent: session.agent, group: .agentPromptExport, action: "export evidence from a Library recording",
-                           details: [item.title, "The export contains edited frames and recorded evidence. A session approval covers other recordings too."])
+                           details: [Self.approvalName(item.title), "The export contains edited frames and recorded evidence. A session approval covers other recordings too."])
         let approval = authorization(for: session)
         guard await approve(.agentPromptExport, session: session, ask: ask) != nil, isCurrent(approval), grants.checkAccess()
         else { return .denied }

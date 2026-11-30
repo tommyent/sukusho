@@ -691,6 +691,28 @@ struct AgentGrantTests {
         #expect(harness.asker.asks.allSatisfy { $0.deadline != nil && $0.grantable })
     }
 
+    @Test func sessionShareApprovalDoesNotApproveCreatingAFileRequest() async {
+        let harness = AgentHarness()
+        harness.addItem("a")
+        harness.asker.reply = .allow(.session)
+        #expect(agentStatus(await harness.call("share", ["ids": ["a"]])) == "shared")
+        harness.asker.reply = .deny
+        #expect(agentStatus(await harness.call("share", ["ids": ["a"]])) == "shared")
+        #expect(agentStatus(await harness.call("file_request_create", ["message": "Logo files"])) == "denied")
+        #expect(harness.asker.asks.count == 2)
+        #expect(harness.backend.requestsCreated == 0)
+    }
+
+    @Test func approvalPresentsCaptureTitlesAndRequestMessagesOnOneLine() async {
+        let harness = AgentHarness()
+        harness.addItem("a", title: "Draft\nNotes")
+        harness.asker.reply = .deny
+        _ = await harness.call("share", ["ids": ["a"]])
+        _ = await harness.call("file_request_create", ["message": "Image files\nfor review"])
+        #expect(harness.asker.asks.map(\.action) == ["share “Draft Notes”", "make a file request link"])
+        #expect(harness.asker.asks.map { $0.details.first } == ["“Draft Notes”", "“Image files for review”"])
+    }
+
     @Test func sessionAsksOnceForTheRestOfTheHelper() async {
         let harness = AgentHarness()
         harness.addItem("a")

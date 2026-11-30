@@ -373,7 +373,7 @@ struct FileRequestsSheet: View {
                         if created?.url != nil { AccessibilityNotification.Announcement("Link copied").post() }
                     }
                 }
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(onSubmit == nil ? .defaultAction : nil)
                 .disabled(!draft.isValid || model.isCreating)
             }
         }

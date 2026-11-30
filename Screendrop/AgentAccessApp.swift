@@ -341,11 +341,12 @@ final class AgentApprovalPresenter: AgentAsker {
     /// Share Options, prefilled, under who is asking: Allow or Deny, or Upload or Cancel for a hand-off.
     static func shareView(_ ask: AgentAsk, settings: AgentShareSettings, choice: AgentChoice,
                           finish: @escaping (((decision: AgentDecision, settings: AgentShareSettings))?) -> Void) -> some View {
-        let initial = CloudUploadOptions(title: settings.title ?? "", socialEnabled: settings.comments, expiry: settings.expiry,
+        let title = AgentToolbox.approvalText(settings.title ?? "")
+        let initial = CloudUploadOptions(title: title, socialEnabled: settings.comments, expiry: settings.expiry,
                                          allowAnonymousComments: settings.anonymousComments, titleIsSuggested: settings.titleIsSuggested)
         return AgentApprovalView(ask: ask, choice: choice) {
             CloudUploadOptionsPopover(
-                suggestedTitle: settings.title ?? "",
+                suggestedTitle: title,
                 encryptionUnavailable: ask.encryptionUnavailable,
                 initial: initial, focusesPassword: !ask.grantable,
                 confirmTitle: ask.grantable ? "Allow" : "Upload", cancelTitle: ask.grantable ? "Deny" : "Cancel",
@@ -362,8 +363,10 @@ final class AgentApprovalPresenter: AgentAsker {
     /// Request Files, prefilled.
     static func fileRequestView(_ ask: AgentAsk, draft: CloudFileRequestDraft, choice: AgentChoice,
                                 finish: @escaping (((decision: AgentDecision, draft: CloudFileRequestDraft))?) -> Void) -> some View {
-        AgentApprovalView(ask: ask, choice: choice) {
-            FileRequestsSheet(draft: draft, focusesPassword: !ask.grantable, submitTitle: ask.grantable ? "Allow" : "Create Link",
+        var safeDraft = draft
+        safeDraft.message = AgentToolbox.approvalText(draft.message, limit: 1000)
+        return AgentApprovalView(ask: ask, choice: choice) {
+            FileRequestsSheet(draft: safeDraft, focusesPassword: !ask.grantable, submitTitle: ask.grantable ? "Allow" : "Create Link",
                               cancelTitle: ask.grantable ? "Deny" : "Cancel", onCancel: { finish(nil) }) { draft in
                 finish((choice.decision, draft))
             }
@@ -375,7 +378,7 @@ final class AgentApprovalPresenter: AgentAsker {
             HStack {
                 Spacer()
                 Button("Deny") { finish(nil) }.keyboardShortcut(.cancelAction)
-                Button("Allow") { finish(choice.decision) }.keyboardShortcut(.defaultAction)
+                Button("Allow") { finish(choice.decision) }
             }
             .padding([.horizontal, .bottom], 16)
         }
@@ -476,10 +479,10 @@ struct AgentApprovalView<Content: View>: View {
                         .frame(width: 36, height: 36)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(ask.agent.displayName) wants to \(ask.action)")
+                        Text("\(AgentToolbox.approvalText(ask.agent.displayName)) wants to \(ask.action)")
                             .font(.headline)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text(ask.agent.signerName)
+                        Text(AgentToolbox.approvalText(ask.agent.signerName))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .help("The program that started Sukusho’s helper.")
@@ -501,7 +504,7 @@ struct AgentApprovalView<Content: View>: View {
                     }
                     .pickerStyle(.menu)
                     .fixedSize()
-                    Text("Session approvals end when this app disconnects.")
+                    Text("Session approvals for this action end when this app disconnects.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
