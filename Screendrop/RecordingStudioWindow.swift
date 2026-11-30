@@ -689,10 +689,12 @@ private struct StudioCanvas: View {
                         videoFrame: cropEditingLayout.cardRect
                     )
 
-                    CropResolutionBadge(size: model.videoCropPixelSize)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                        .allowsHitTesting(false)
+                    if model.isCroppingVideo {
+                        CropResolutionBadge(size: model.videoCropPixelSize)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                            .allowsHitTesting(false)
+                    }
                 } else {
                     StudioCanvasSkimBadge(model: model)
                 }
