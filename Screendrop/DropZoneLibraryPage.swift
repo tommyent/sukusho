@@ -137,7 +137,7 @@ struct DropZoneLibraryPage: View {
     }
 
     private var presetsSection: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 180, maximum: 240), spacing: DS.Space.m)], spacing: DS.Space.m) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 244, maximum: 320), spacing: DS.Space.m)], spacing: DS.Space.m) {
             ForEach(filteredPipelines) { pipeline in
                 presetCard(pipeline)
             }
@@ -162,7 +162,7 @@ struct DropZoneLibraryPage: View {
                 Text(pipeline.name)
                     .font(DS.TypeScale.body.weight(.semibold))
                     .foregroundStyle(isDropHovered ? Palette.onAccent : Palette.label)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 if isDropHovered {
                     Text("Drop")
@@ -181,21 +181,22 @@ struct DropZoneLibraryPage: View {
                 }
             }
 
-            HStack(spacing: 4) {
-                ForEach(Array(chips.prefix(3).enumerated()), id: \.offset) { idx, chip in
-                    if idx > 0 {
-                        Text("→")
-                            .font(.system(size: 9))
-                            .foregroundStyle(isDropHovered ? Palette.onAccent.opacity(0.75) : Palette.tertiaryLabel)
+            FlowLayout(spacing: 4) {
+                ForEach(Array(chips.enumerated()), id: \.offset) { idx, chip in
+                    HStack(spacing: 4) {
+                        if idx > 0 {
+                            Text("→")
+                                .font(.system(size: 9))
+                                .foregroundStyle(isDropHovered ? Palette.onAccent.opacity(0.75) : Palette.tertiaryLabel)
+                        }
+                        Text(chip)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(isDropHovered ? Palette.onAccent : Palette.label)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 2)
+                            .background(isDropHovered ? Palette.onAccent.opacity(0.22) : Palette.selectedFill,
+                                        in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
-                    Text(chip)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(isDropHovered ? Palette.onAccent : Palette.label)
-                        .lineLimit(1)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 2)
-                        .background(isDropHovered ? Palette.onAccent.opacity(0.22) : Palette.selectedFill,
-                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
             }
 
@@ -205,7 +206,7 @@ struct DropZoneLibraryPage: View {
                 .lineLimit(1)
         }
         .padding(DS.Space.l)
-        .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading)
         .background {
             if isDropHovered {
                 shape.fill(Palette.accent)
