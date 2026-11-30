@@ -195,11 +195,16 @@ struct RecordingExportRegressionChecks {
         let output = directory.appendingPathComponent("saved-captions-output", isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
         let narration = "Fixture narration"
-        let cases: [(name: String, showsSubtitles: Bool, volume: Double?, replacement: String?, keepsNarration: Bool)] = [
-            ("hidden and muted", false, 0, nil, false),
-            ("hidden and replaced", false, nil, "replacement.m4a", false),
-            ("shown and muted", true, 0, nil, true),
-            ("hidden and unmuted", false, nil, nil, true),
+        var recordingAudio = RecordingAudioClip(fileName: "", displayName: "Original audio", start: 0, fileDuration: 8)
+        recordingAudio.source = .recording
+        let cases: [(name: String, showsSubtitles: Bool, volume: Double?, replacement: String?,
+                     detachedAudio: Bool, keepsNarration: Bool)] = [
+            ("hidden and muted", false, 0, nil, false, false),
+            ("hidden and replaced", false, nil, "replacement.m4a", false, false),
+            ("shown and muted", true, 0, nil, false, true),
+            ("hidden and unmuted", false, nil, nil, false, true),
+            ("hidden and muted with detached recording audio", false, 0, nil, true, true),
+            ("hidden and replaced with detached recording audio", false, nil, "replacement.m4a", true, true),
         ]
         var mismatches: [String] = []
         for state in cases {
@@ -207,6 +212,7 @@ struct RecordingExportRegressionChecks {
             document.showsSubtitles = state.showsSubtitles
             document.audioVolume = state.volume
             document.replacementAudioFileName = state.replacement
+            document.audioClips = state.detachedAudio ? [recordingAudio] : nil
             document.subtitleCues = [.init(start: 1, end: 2, text: narration)]
             document.subtitleWords = [.init(text: narration, start: 1, end: 2)]
             let folder = try await RecordingAgentPromptExport.write(session: session, document: document, to: output)
@@ -217,7 +223,7 @@ struct RecordingExportRegressionChecks {
             if report.contains(narration) != state.keepsNarration { mismatches.append("Bug Report: \(state.name)") }
         }
         try check(mismatches.isEmpty, "Wrong saved narration in \(mismatches.joined(separator: ", "))")
-        print("PASS: Agent Prompt and Bug Report omit saved narration only when captions are hidden and original audio is muted or replaced")
+        print("PASS: Agent Prompt and Bug Report retain saved narration from visible captions or original audio, including detached lanes")
     }
 
     /// Agent Prompt on a never-saved, unedited recording uses the render made at Stop, which then survives closing Studio (sd-5oxt).

@@ -34,7 +34,8 @@ enum RecordingAgentPromptExport {
     }
 
     private static func originalAudioIsEnabled(in document: RecordingEditDocument?) -> Bool {
-        document?.audioVolume != 0 && document?.replacementAudioFileName?.isEmpty != false
+        (document?.audioVolume != 0 && document?.replacementAudioFileName?.isEmpty != false)
+            || document?.audioClips?.contains { $0.source == .recording && $0.audibleVolume > 0 } == true
     }
 
     private static func createdDate(for session: RecordingSession, manifest: CaptureManifest?) -> Date? {
