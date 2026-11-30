@@ -28,8 +28,8 @@ fail() { print -u2 -- "release: $1"; exit 1 }
     || fail "BETA is the beta's number, from 1 with no leading zero: BETA=1 for the first beta"
 
 git diff --quiet HEAD -- || fail "commit the tracked changes first: a release is built from a commit"
-# Folder-synchronized groups compile every file in Screendrop/, so untracked files would ship unnamed by the commit.
-[[ -z "$(git status --porcelain -- Screendrop SukushoMCP Screendrop.xcodeproj scripts docs/releases)" ]] \
+# Folder-synchronized sources and copied resources can ship files absent from the release commit.
+[[ -z "$(git status --porcelain -- Screendrop SukushoMCP Screendrop.xcodeproj scripts docs/releases Vendor)" ]] \
     || fail "commit or remove the untracked files first: a release is built from a commit"
 
 # Xcode signs the helpers when it copies them, so verify their source files before invoking it.
@@ -40,7 +40,11 @@ for helper in "${OPTIMIZERS[@]}"; do
     [[ -f "$helper" && ! -L "$helper" ]] || fail "expected a regular optimizer helper at $helper"
 done
 OPTIMIZER_HASHES="$(shasum -a 256 "${OPTIMIZERS[@]}")" || fail "could not hash optimizer helpers"
-[[ "$OPTIMIZER_HASHES" == "$EXPECTED_HASHES" ]] || fail "optimizer helper hashes do not match $OPTIMIZER_MANIFEST"
+if [[ "$OPTIMIZER_HASHES" != "$EXPECTED_HASHES" ]]; then
+    diff -u -L "$OPTIMIZER_MANIFEST (committed)" -L 'optimizer helpers (current)' \
+        <(print -r -- "$EXPECTED_HASHES") <(print -r -- "$OPTIMIZER_HASHES") >&2 || true
+    fail "optimizer helper hashes do not match $OPTIMIZER_MANIFEST"
+fi
 
 if [[ -z "${DEVELOPER_ID:-}" ]]; then
     IDS=("${(@f)$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)"$/\1/p' | sort -u)}")

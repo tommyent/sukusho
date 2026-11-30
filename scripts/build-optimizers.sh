@@ -1,8 +1,11 @@
 #!/bin/zsh
 # Builds the image optimizers Sukusho bundles in Contents/Helpers, from pinned source, and puts them with their
 # licenses in Vendor/optimizers. The app build only copies and signs what is there, so this runs again only to
-# change a version: edit the pins below, run it, and commit Vendor/optimizers. Verify the helper hashes
-# independently and commit scripts/optimizer-helpers.sha256 separately. This build never updates it.
+# change a version: edit the pins below, run it, and commit Vendor/optimizers. A reviewer compares the hashes against
+# a fresh build on a separate clean Mac or VM with the same toolchain and build date (MozJPEG embeds the date),
+# then commits the manifest separately. Run this command from the repository root to get the order release.sh expects.
+#   shasum -a 256 Vendor/optimizers/{oxipng,cwebp,webpmux,cjpeg,jpegtran} >| scripts/optimizer-helpers.sha256
+# The build writes VERSIONS.txt as a build report. The separate manifest records which hashes the reviewer approved.
 #
 #   scripts/build-optimizers.sh            needs git, cargo, cmake and Xcode's command line tools
 #   CMAKE="uvx cmake" scripts/build-optimizers.sh     cmake without installing it

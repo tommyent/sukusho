@@ -61,6 +61,22 @@ for personal in '' 1; do
         env BETA= PERSONAL="$personal" DEVELOPER_ID= "$fixture/scripts/release.sh"
 done
 
+license_dir="$fixture/Vendor/optimizers/OptimizerLicenses"
+mkdir "$license_dir"
+print -r -- 'stray license text' > "$license_dir/stray.txt"
+refused 'untracked vendor file' 'commit or remove the untracked files first' \
+    env BETA= PERSONAL= DEVELOPER_ID= "$fixture/scripts/release.sh"
+mv "$license_dir/stray.txt" "$scratch/"
+
+# Move the first line to the end so the hashes are correct but the order differs.
+manifest=scripts/optimizer-helpers.sha256
+first_hash="$(head -n 1 "$manifest")"
+{ tail -n +2 "$manifest"; print -r -- "$first_hash"; } > "$fixture/$manifest"
+git_fixture commit -qm 'Reorder reviewed hashes' -- "$manifest"
+refused 'reordered manifest shows the misplaced line' "+$first_hash" \
+    env BETA= PERSONAL= DEVELOPER_ID= "$fixture/scripts/release.sh"
+git_fixture revert --no-edit HEAD >/dev/null
+
 # Commit both the changed file and its generated metadata so the old clean-tree check passes.
 helper="$fixture/Vendor/optimizers/cwebp"
 print -r -- 'different helper bytes' > "$helper"
