@@ -1,11 +1,12 @@
 #!/bin/zsh
 # Builds the image optimizers Sukusho bundles in Contents/Helpers, from pinned source, and puts them with their
 # licenses in Vendor/optimizers. The app build only copies and signs what is there, so this runs again only to
-# change a version: edit the pins below, run it, and commit Vendor/optimizers.
+# change a version: edit the pins below, run it, and commit Vendor/optimizers. Verify the helper hashes
+# independently and commit scripts/optimizer-helpers.sha256 separately. This build never updates it.
 #
 #   scripts/build-optimizers.sh            needs git, cargo, cmake and Xcode's command line tools
 #   CMAKE="uvx cmake" scripts/build-optimizers.sh     cmake without installing it
-#   WORK=/some/folder scripts/build-optimizers.sh     keep the sources and build folders there
+#   WORK=/some/empty/folder scripts/build-optimizers.sh     keep this run's sources and build folders there
 #
 # oxipng (MIT) optimizes PNGs without changing a pixel; cwebp and webpmux (libwebp, BSD-3-Clause) write WebP and
 # attach its color profile; cjpeg and jpegtran (MozJPEG; IJG, BSD-3-Clause and zlib) write JPEG and repack existing
@@ -13,13 +14,20 @@
 set -euo pipefail
 ROOT="${0:A:h:h}"
 OUT="$ROOT/Vendor/optimizers"
-WORK="${WORK:-$(mktemp -d)}"
 CMAKE=(${=CMAKE:-cmake})
 MIN=11.0   # the oldest macOS these run on; far below the app's own deployment target
 fail() { print -ru2 -- "build-optimizers: $*"; exit 1 }
 
+if [[ -n "${WORK:-}" ]]; then
+    mkdir -p -- "$WORK"
+    entries=("$WORK"/*(DN))
+    (( ${#entries} == 0 )) || fail "WORK must be empty: $WORK"
+else
+    WORK="$(mktemp -d)"
+fi
+
 fetch() {   # name, repository, tag, and the commit that tag must be
-    [[ -d "$WORK/$1" ]] || git clone --quiet --depth 1 --branch "$3" "$2" "$WORK/$1"
+    git clone --quiet --depth 1 --branch "$3" "$2" "$WORK/$1"
     [[ "$(git -C "$WORK/$1" rev-parse HEAD)" == "$4" ]] || fail "$1 $3 is not commit $4"
 }
 fetch oxipng  https://github.com/oxipng/oxipng.git      v10.2.1 36f3ef8aac65ecf1761739ea2f2e530281f1312b
@@ -32,6 +40,7 @@ mkdir -p "$BIN" "$OUT/OptimizerLicenses"
 # Compilers write source paths into what they build (Rust's panic messages, C's assertions). These go into a
 # public repository and a shipped app, so the home and build folders are renamed on the way in.
 REAL_WORK="${WORK:A}"
+export CARGO_TARGET_DIR="$REAL_WORK/oxipng/target" CARGO_BUILD_BUILD_DIR="$REAL_WORK/oxipng/target"
 export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$WORK=build --remap-path-prefix=$REAL_WORK=build"
 PREFIX_MAP="-ffile-prefix-map=$WORK=build -ffile-prefix-map=$REAL_WORK=build -ffile-prefix-map=$HOME=~"
 

@@ -31,6 +31,17 @@ git diff --quiet HEAD -- || fail "commit the tracked changes first: a release is
 # Folder-synchronized groups compile every file in Screendrop/, so untracked files would ship unnamed by the commit.
 [[ -z "$(git status --porcelain -- Screendrop SukushoMCP Screendrop.xcodeproj scripts docs/releases)" ]] \
     || fail "commit or remove the untracked files first: a release is built from a commit"
+
+# Xcode signs the helpers when it copies them, so verify their source files before invoking it.
+OPTIMIZER_MANIFEST=scripts/optimizer-helpers.sha256
+EXPECTED_HASHES="$(git show "HEAD:$OPTIMIZER_MANIFEST")" || fail "missing reviewed $OPTIMIZER_MANIFEST"
+OPTIMIZERS=(Vendor/optimizers/{oxipng,cwebp,webpmux,cjpeg,jpegtran})
+for helper in "${OPTIMIZERS[@]}"; do
+    [[ -f "$helper" && ! -L "$helper" ]] || fail "expected a regular optimizer helper at $helper"
+done
+OPTIMIZER_HASHES="$(shasum -a 256 "${OPTIMIZERS[@]}")" || fail "could not hash optimizer helpers"
+[[ "$OPTIMIZER_HASHES" == "$EXPECTED_HASHES" ]] || fail "optimizer helper hashes do not match $OPTIMIZER_MANIFEST"
+
 if [[ -z "${DEVELOPER_ID:-}" ]]; then
     IDS=("${(@f)$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)"$/\1/p' | sort -u)}")
     (( ${#IDS} == 1 )) && [[ -n "${IDS[1]}" ]] || fail "set DEVELOPER_ID: expected one Developer ID Application identity"
