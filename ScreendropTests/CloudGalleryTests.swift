@@ -667,7 +667,7 @@ struct CloudGalleryTests {
     }
 
     @Test func anAgentGalleryDeleteReportsTheWorkerAndAllDeletedIDs() async throws {
-        let title = "Trip\n\"Welcome\" " + String(repeating: "a", count: 800) + "TAIL"
+        let title = "Alex's screenshot\n\"Welcome\" " + String(repeating: "a", count: 800) + "TAIL"
         let encodedTitle = String(decoding: try JSONEncoder().encode(title), as: UTF8.self)
         let gallery = Self.galleryJSON().replacingOccurrences(of: #""Trip""#, with: encodedTitle)
         GalleryURLProtocol.configure { call, _ in
@@ -683,8 +683,8 @@ struct CloudGalleryTests {
         #expect(agentStatus(await harness.call("link_delete", ["id": Self.galleryID])) == "denied")
         #expect(harness.backend.cloudDeletions.isEmpty)
         let action = try #require(harness.asker.asks.last?.action)
-        #expect(action.hasPrefix(#"delete the gallery "Trip\n\"Welcome\" "#))
-        #expect(action.contains("…\" and its"))
+        #expect(action.hasPrefix(#"delete the gallery “Alex's screenshot "Welcome" "#))
+        #expect(action.contains("…” and its"))
         #expect(action.utf8.count < 300 && !action.contains("TAIL"))
 
         harness.asker.reply = .allow(.once)
@@ -693,5 +693,18 @@ struct CloudGalleryTests {
         #expect(harness.backend.cloudDeletions.count == 1)
         #expect(harness.backend.cloudDeletions.first?.worker == base)
         #expect(harness.backend.cloudDeletions.first?.ids == Set([Self.galleryID] + Self.ids))
+    }
+
+    @Test func anAgentLinkUpdateShowsAnApostropheWithoutEscaping() async throws {
+        let id = "a1b2c3d4e5f60001"
+        GalleryURLProtocol.configure { _, _ in
+            (200, #"{"uploads":[{"id":"\#(id)","url":"https://worker.example.invalid/a1","title":"Alex's screenshot","filename":"a.png","mediaType":"image","createdAt":"2026-11-08T10:00:00Z"}],"next":null}"#)
+        }
+        let harness = AgentHarness()
+        harness.backend.cloud = AgentCloud(workerBase: base, token: "test-token", session: GalleryURLProtocol.session)
+        harness.asker.reply = .deny
+        let result = await harness.call("link_update", ["id": id, "expires_in_days": 7])
+        #expect(agentStatus(result) == "denied")
+        #expect(harness.asker.asks.last?.action == "change “Alex's screenshot”")
     }
 }

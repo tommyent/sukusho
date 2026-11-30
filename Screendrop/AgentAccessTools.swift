@@ -779,9 +779,10 @@ final class AgentToolbox {
     private static func cloudApprovalName(_ upload: CloudUpload) -> String {
         let scalars = (upload.title ?? upload.filename).unicodeScalars
         let preview = String(String.UnicodeScalarView(scalars.prefix(200).map { scalar in
-            scalar.properties.isBidiControl || (0x2028...0x2029).contains(scalar.value) ? " " : scalar
+            scalar.properties.isBidiControl || scalar.properties.generalCategory == .control
+                || (0x2028...0x2029).contains(scalar.value) ? " " : scalar
         }))
-        return String(reflecting: scalars.dropFirst(200).isEmpty ? preview : preview + "…")
+        return "“" + preview + (scalars.dropFirst(200).isEmpty ? "" : "…") + "”"
     }
 
     private func linkUpdate(_ raw: [String: Any], _ session: AgentSession) async throws -> ToolResult {
