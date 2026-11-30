@@ -85,6 +85,19 @@ struct DropPipelineTests {
     }
 
     @MainActor
+    @Test func stepChipsHonorWebPModeAndConfiguredQuality() {
+        let inherited = DropPipeline(name: "Use Settings", format: .webP, webPMode: .useSettings)
+        #expect(inherited.stepChips(defaultWebPLossless: false, webPQuality: 63, jpegQuality: 70).contains("WebP 63%"))
+        #expect(inherited.stepChips(defaultWebPLossless: true, webPQuality: 63, jpegQuality: 70).contains("WebP Lossless"))
+
+        let smaller = DropPipeline(name: "Smaller", format: .webP, webPMode: .smaller)
+        #expect(smaller.stepChips(defaultWebPLossless: true, webPQuality: 63, jpegQuality: 70).contains("WebP 63%"))
+
+        let lossless = DropPipeline(name: "Lossless", format: .webP, webPMode: .lossless)
+        #expect(lossless.stepChips(defaultWebPLossless: false, webPQuality: 63, jpegQuality: 70).contains("WebP Lossless"))
+    }
+
+    @MainActor
     @Test func storePersistsEditsDuplicatesDeletesReordersAndFiltersCloud() throws {
         let (defaults, suite) = freshDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

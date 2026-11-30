@@ -286,7 +286,7 @@ nonisolated struct DropPipeline: Identifiable, Codable, Equatable, Sendable {
     }
 
     /// Short human-readable chips describing each step in execution order.
-    func stepChips(defaultWebPLossless: Bool = true, webPQuality: Int = 75, jpegQuality: Int = 75) -> [String] {
+    func stepChips(defaultWebPLossless: Bool, webPQuality: Int, jpegQuality: Int) -> [String] {
         var chips: [String] = []
         if let resizeChip = resize.shortChip { chips.append(resizeChip) }
         switch format {

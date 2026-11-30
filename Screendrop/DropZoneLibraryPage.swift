@@ -28,6 +28,7 @@ struct DropZoneLibraryPage: View {
     @State private var isDropCanvasTargeted = false
     @AppStorage(OptimizePreferences.webPQualityKey) private var webPQuality = OptimizePreferences.defaultQuality
     @AppStorage(OptimizePreferences.webPLosslessKey) private var defaultWebPLossless = true
+    @AppStorage(OptimizePreferences.jpegQualityKey) private var jpegQuality = OptimizePreferences.defaultQuality
     @CurrentTheme private var theme
     @DrawnGlass private var glass
     @FloatingGlassChrome private var floatingChrome
@@ -42,13 +43,16 @@ struct DropZoneLibraryPage: View {
         return store.pipelines.filter { pipeline in
             pipeline.name.localizedStandardContains(query)
                 || pipeline.finish.destinationSummary.localizedStandardContains(query)
-                || pipeline.stepChips().contains { $0.localizedStandardContains(query) }
+                || stepChips(for: pipeline).contains { $0.localizedStandardContains(query) }
         }
     }
 
-    private var jpegQuality: Int {
-        Int((UserDefaults.standard.object(forKey: OptimizePreferences.jpegQualityKey) as? NSNumber)?.doubleValue
-            ?? OptimizePreferences.defaultQuality)
+    private func stepChips(for pipeline: DropPipeline) -> [String] {
+        pipeline.stepChips(
+            defaultWebPLossless: defaultWebPLossless,
+            webPQuality: Int(webPQuality),
+            jpegQuality: Int(jpegQuality)
+        )
     }
 
     var body: some View {
@@ -141,11 +145,7 @@ struct DropZoneLibraryPage: View {
         let isSelected = store.selectedPipeline?.id == pipeline.id
         let isDropHovered = hoveredPresetID == pipeline.id
         let shape = RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
-        let chips = pipeline.stepChips(
-            defaultWebPLossless: defaultWebPLossless,
-            webPQuality: Int(webPQuality),
-            jpegQuality: jpegQuality
-        )
+        let chips = stepChips(for: pipeline)
 
         return VStack(alignment: .leading, spacing: DS.Space.s) {
             HStack(spacing: 6) {
@@ -245,11 +245,7 @@ struct DropZoneLibraryPage: View {
 
     private func activeDropCanvas(for pipeline: DropPipeline) -> some View {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
-        let chips = pipeline.stepChips(
-            defaultWebPLossless: defaultWebPLossless,
-            webPQuality: Int(webPQuality),
-            jpegQuality: jpegQuality
-        )
+        let chips = stepChips(for: pipeline)
 
         return VStack(spacing: DS.Space.m) {
             HStack(spacing: 6) {

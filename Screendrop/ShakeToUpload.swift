@@ -777,6 +777,9 @@ struct ShakeShelfView: View {
     var isUploading = false
     @State private var shelf = ShakeToUpload.shared
     @State private var appeared = false
+    @AppStorage(OptimizePreferences.webPQualityKey) private var webPQuality = OptimizePreferences.defaultQuality
+    @AppStorage(OptimizePreferences.webPLosslessKey) private var defaultWebPLossless = true
+    @AppStorage(OptimizePreferences.jpegQualityKey) private var jpegQuality = OptimizePreferences.defaultQuality
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var columnsCount: Int {
@@ -840,6 +843,14 @@ struct ShakeShelfView: View {
             .foregroundStyle(Palette.secondaryLabel)
     }
 
+    private func stepChips(for chain: DropPipeline) -> [String] {
+        chain.stepChips(
+            defaultWebPLossless: defaultWebPLossless,
+            webPQuality: Int(webPQuality),
+            jpegQuality: Int(jpegQuality)
+        )
+    }
+
     private var caption: String {
         switch shelf.targeted {
         case .quick(let tile):
@@ -853,7 +864,7 @@ struct ShakeShelfView: View {
         case .chain(let id):
             if let chain = chains.first(where: { $0.id == id }) {
                 let what = files.count == 1 ? files[0].lastPathComponent : "\(files.count) files"
-                let steps = chain.stepChips().joined(separator: " → ")
+                let steps = stepChips(for: chain).joined(separator: " → ")
                 return "\(chain.name) · \(what) · \(steps)"
             }
         case .stageTray:
@@ -929,7 +940,7 @@ struct ShakeShelfView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shelf.targeted)
         .overlay(ShelfTileMarker(target: target))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(chain.name): \(chain.stepChips().joined(separator: ", "))")
+        .accessibilityLabel("\(chain.name): \(stepChips(for: chain).joined(separator: ", "))")
         .accessibilityHint("Drop the dragged files to run this chain")
     }
 
