@@ -469,11 +469,11 @@ final class CloudLibraryModel {
             for source in sources {
                 do {
                     try Task.checkCancellation()
-                    let link = try await source.upload(options: options, title: sources.count == 1 ? options.trimmedTitleOrNil : nil) {
+                    let result = try await source.upload(options: options, title: sources.count == 1 ? options.trimmedTitleOrNil : nil) {
                         fileUploads?.current = $0
                     }
-                    links.append(link)
-                    try await didUpload(source.url, link)
+                    links.append(result.url)
+                    try await didUpload(source.url, result.url)
                 } catch is CancellationError {
                     break
                 } catch {

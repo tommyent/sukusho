@@ -291,15 +291,16 @@ extension CaptureLibraryModel {
         run("Uploading…") {
             let source = LibraryUploadSource.capture(item, url: item.fileURL)
             defer { self.uploadingItemID = nil }
-            let link: String
+            let result: CloudUploadResult
             do {
-                link = try await source.upload(options: options, title: options.trimmedTitleOrNil) {
+                result = try await source.upload(options: options, title: options.trimmedTitleOrNil) {
                     self.uploadingItemID = $0
                 }
             } catch is CancellationError {
                 return
             }
-            CloudShareLinks.copy([link], message: options.message, feedback: self.actionFeedback)
+            CloudShareLinks.copy([result.url], message: options.shareMessage(omittingNarration: result.omitsNarration),
+                                 feedback: self.actionFeedback)
             self.refresh()
         }
     }
@@ -650,7 +651,7 @@ enum LibrarySharing {
 }
 
 extension LibraryUploadSource where Capture == CaptureLibraryItem {
-    func upload(options: CloudUploadOptions, title: String?, started: (UUID) -> Void = { _ in }) async throws -> String {
+    func upload(options: CloudUploadOptions, title: String?, started: (UUID) -> Void = { _ in }) async throws -> CloudUploadResult {
         let history = ScreenshotHistoryStore.shared
         let target = try await identity { item in
             if let id = item.historyIDs.first { return id }
@@ -661,13 +662,13 @@ extension LibraryUploadSource where Capture == CaptureLibraryItem {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: item.fileURL.path])
         }
         started(target.id)
-        let result = try await CloudUploader.shared.upload(itemID: target.id, fileURL: url, title: title,
+        let result = try await CloudUploader.shared.upload(itemID: target.id, fileURL: url, title: title, titleIsSuggested: options.titleIsSuggested,
             socialEnabled: options.socialEnabled, expiresAt: options.expiry.date(), allowAnonymousComments: options.allowAnonymousComments,
             password: options.password, asFile: target.asFile, encrypt: options.encrypted)
         if case .capture(let item, _) = self {
             history.setLibraryCloudURL(id: target.id, cloudURL: result.url)
             if item.isVideo { ScreenshotPreviewStack.shared.dismissVideo(for: item.ownedURL) }
         }
-        return result.url
+        return result
     }
 }

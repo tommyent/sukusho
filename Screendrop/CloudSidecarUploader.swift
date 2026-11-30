@@ -35,6 +35,19 @@ nonisolated private struct CloudTranscriptPayload: Encodable {
 }
 
 nonisolated enum CloudSidecarUploader {
+    @MainActor
+    static func shareMessageSource(for session: RecordingSession) -> ShareMessageSource {
+        let metadata = session.loadProjectMetadata()
+        let document = StudioProjectRegistry.shared.document(for: session.directoryURL) ?? session.effectiveEditDocument()
+        return .recording(summary: metadata?.summary, chapters: metadata?.chapters ?? [],
+                          omittingNarration: document?.omitsNarration == true)
+    }
+
+    static func recordingDocument(for session: RecordingSession, uploadedFileURL: URL) -> RecordingEditDocument? {
+        uploadedFileURL.standardizedFileURL == session.screenURL.standardizedFileURL
+            ? session.effectiveEditDocument() : session.loadRenderStamp()
+    }
+
     /// `transcriptData` is nil for videos without a transcript.
     static func uploadVideoSidecars(
         uploadID: String,
@@ -45,6 +58,7 @@ nonisolated enum CloudSidecarUploader {
         customTitle: String? = nil,
         mediaKey: String? = nil,
         replacingVideo: Bool = false,
+        omitsNarration: Bool = false,
         shareText: CloudShareText.Payload? = nil,
         sealed: Bool = false,
         creds: CloudCredentials
@@ -53,7 +67,7 @@ nonisolated enum CloudSidecarUploader {
         var files: [(name: String, filename: String, contentType: String, data: Data)] = []
 
         let trimmedCustomTitle = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !replacingVideo {
+        if !replacingVideo || omitsNarration {
             fields.append(("title", trimmedCustomTitle?.isEmpty == false ? trimmedCustomTitle! : defaultTitle(for: createdAt)))
         }
 
@@ -93,12 +107,13 @@ nonisolated enum CloudSidecarUploader {
 
     /// What the summary and translated captions send, read when the upload
     /// starts. Only recordings with a project have them.
-    static func shareText(sessionDirectory: URL, uploadedFileURL: URL) -> CloudShareText.Payload {
+    static func shareText(sessionDirectory: URL, uploadedFileURL: URL) -> CloudShareText.Payload? {
         let session = RecordingSession(directoryURL: sessionDirectory)
-        let metadata = session.loadProjectMetadata()
         // As the transcript: the raw master keeps source times, a flattened cut maps them through its clips.
         let finalCut = uploadedFileURL.standardizedFileURL != session.screenURL.standardizedFileURL
-        let document = finalCut ? session.loadRenderStamp() : session.effectiveEditDocument()
+        let document = recordingDocument(for: session, uploadedFileURL: uploadedFileURL)
+        guard document?.omitsNarration != true else { return nil }
+        let metadata = session.loadProjectMetadata()
         let timeline = finalCut ? document?.clips.flatMap { $0.isEmpty ? nil : RecordingClipTimeline(segments: $0) } : nil
         // Read from the transcript's own text, since projects don't keep the transcriber's locale.
         let transcriptLang = (document?.subtitleCues).flatMap(RecordingCaptionTranslation.sourceLanguage(of:))
@@ -287,7 +302,7 @@ nonisolated enum CloudSidecarUploader {
         let session = RecordingSession(directoryURL: sessionDirectory)
         let chapters = session.loadProjectMetadata()?.chapters ?? []
         let isRaw = uploadedFileURL.standardizedFileURL == session.screenURL.standardizedFileURL
-        let document = isRaw ? session.effectiveEditDocument() : session.loadRenderStamp()
+        let document = recordingDocument(for: session, uploadedFileURL: uploadedFileURL)
         guard let sourceDuration = session.loadCaptureManifest()?.duration else { return nil }
         let timeline: RecordingClipTimeline
         if isRaw {
@@ -297,7 +312,8 @@ nonisolated enum CloudSidecarUploader {
         } else {
             timeline = .legacyTrim(start: document?.trimStart, end: document?.trimEnd, sourceDuration: sourceDuration)
         }
-        return try? RecordingChapterPlanner.shareData(chapters, through: timeline, cues: document?.subtitleCues ?? [], words: document?.subtitleWords ?? [])
+        return try? RecordingChapterPlanner.shareData(chapters, through: timeline, cues: document?.subtitleCues ?? [],
+            words: document?.subtitleWords ?? [], omittingNarration: document?.omitsNarration == true)
     }
 
     private static func transcriptPayload(
@@ -309,8 +325,8 @@ nonisolated enum CloudSidecarUploader {
         // movie. Only the raw master shares the transcript's source timeline.
         let uploadedFinalCut =
             uploadedFileURL.standardizedFileURL != session.screenURL.standardizedFileURL
-        let document = uploadedFinalCut ? session.loadRenderStamp() : session.effectiveEditDocument()
-        guard let document,
+        let document = recordingDocument(for: session, uploadedFileURL: uploadedFileURL)
+        guard let document, !document.omitsNarration,
               let cues = document.subtitleCues, !cues.isEmpty else {
             return nil
         }

@@ -8,6 +8,8 @@ nonisolated struct CloudUploadResult: Sendable {
     var mediaKey: String? = nil
     /// An expiry was asked for, but the Worker predates expiry.
     var expiryIgnored = false
+    var omitsNarration = false
+    var sharedTitle: String? = nil
     /// An encrypted upload's key, kept in the Keychain once the upload is final.
     var seal: (key: String, target: CloudShareTarget)? = nil
 }

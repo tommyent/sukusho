@@ -259,10 +259,12 @@ nonisolated struct ShareMessageSource: Sendable, Equatable {
     var summary: String? = nil
     var chapters: [String] = []
     var isVideo: Bool
+    var omitsNarration = false
 
-    /// A recording's saved summary and chapter titles.
-    static func recording(_ metadata: RecordingProjectMetadata?) -> ShareMessageSource {
-        ShareMessageSource(summary: metadata?.summary,
-                           chapters: (metadata?.chapters ?? []).sorted { $0.start < $1.start }.map(\.title), isVideo: true)
+    static func recording(summary: String?, chapters: [RecordingChapter], omittingNarration: Bool) -> ShareMessageSource {
+        let ordered = chapters.sorted { $0.start < $1.start }
+        let names = RecordingChapterPlanner.titlesForSharing(ordered, omittingNarration: omittingNarration)
+        return ShareMessageSource(summary: omittingNarration ? nil : summary, chapters: names.map(\.title),
+                                  isVideo: true, omitsNarration: omittingNarration)
     }
 }

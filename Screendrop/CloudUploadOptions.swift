@@ -23,6 +23,12 @@ struct CloudUploadOptions: Sendable {
     /// The note Draft message wrote, as the owner left it. Never uploaded: it's copied above
     /// the link once the upload finishes, or handed to the agent that asked for the share.
     var message: String? = nil
+    var titleIsSuggested = false
+    var messageUsesNarration = false
+
+    func shareMessage(omittingNarration: Bool) -> String? {
+        omittingNarration && messageUsesNarration ? nil : message
+    }
 
     /// `nil` title means "let the worker fall back to the filename (or,
     /// for recordings, the auto-generated 'Screen Recording - …' title)".
@@ -98,8 +104,10 @@ struct CloudUploadOptionsPopover: View {
     let onConfirm: (CloudUploadOptions) -> Void
 
     @State private var title: String
+    @State private var titleWasEdited = false
     /// Nil until Draft message has written one.
     @State private var message: String?
+    @State private var messageUsesNarration = false
     @State private var isDrafting = false
     @State private var messageNote: String?
     @State private var socialEnabled = CloudUploadPreferences.lastSocialEnabled
@@ -144,7 +152,7 @@ struct CloudUploadOptionsPopover: View {
                     Text("Title")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    TextField("Title", text: $title, prompt: Text("Untitled"))
+                    TextField("Title", text: Binding(get: { title }, set: { title = $0; titleWasEdited = true }), prompt: Text("Untitled"))
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(1)
@@ -235,7 +243,8 @@ struct CloudUploadOptionsPopover: View {
                                                      allowAnonymousComments: allowAnonymousComments,
                                                      password: password.isEmpty ? nil : password,
                                                      encrypted: encrypted && encryptionUnavailable == nil,
-                                                     message: drafted?.isEmpty == false ? drafted : nil)
+                                                     message: drafted?.isEmpty == false ? drafted : nil,
+                                                     titleIsSuggested: titleIsSuggested, messageUsesNarration: messageUsesNarration)
                     // Confirm first: the Files sheet's dismissal clears the files it would upload.
                     onConfirm(options)
                     dismiss()
@@ -246,7 +255,12 @@ struct CloudUploadOptionsPopover: View {
         }
         .padding(16)
         .frame(width: 280)
+        .onChange(of: suggestedTitle) { _, suggestion in
+            if titleIsSuggested { title = suggestion }
+        }
     }
+
+    private var titleIsSuggested: Bool { !titleWasEdited && (initial?.titleIsSuggested ?? true) }
 
     /// Draft message: Apple Intelligence writes the note to send with the link, from the title,
     /// summary and chapters. Upload copies it above the link; an agent's share hands it to the agent.
@@ -291,11 +305,16 @@ struct CloudUploadOptionsPopover: View {
         guard !isDrafting, OnDeviceText.unavailableReason() == nil else { return }
         isDrafting = true
         messageNote = nil
-        let title = title
+        let title = source.omitsNarration && titleIsSuggested ? "" : title
         Task {
             do {
                 let text = try await RecordingTextIntelligence.message(title: title, source: source, model: SystemTextModel())
-                if text.isEmpty { messageNote = "Apple Intelligence wrote nothing; try again." } else { message = text }
+                if text.isEmpty {
+                    messageNote = "Apple Intelligence wrote nothing; try again."
+                } else {
+                    message = text
+                    messageUsesNarration = source.isVideo && !source.omitsNarration
+                }
             } catch {
                 messageNote = OnDeviceText.message(for: error)
             }

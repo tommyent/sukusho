@@ -8,6 +8,7 @@ nonisolated struct RecordingChapter: Identifiable, Codable, Equatable, Sendable 
     var title: String
     var start: TimeInterval
     var autoTitle: Bool? = nil
+    var titleWasTyped: Bool? = nil
     var mediaFileName: String? = nil
     var clipOccurrenceID: UUID? = nil
 
@@ -16,6 +17,7 @@ nonisolated struct RecordingChapter: Identifiable, Codable, Equatable, Sendable 
         title: String,
         start: TimeInterval,
         autoTitle: Bool? = nil,
+        titleWasTyped: Bool? = nil,
         mediaFileName: String? = nil,
         clipOccurrenceID: UUID? = nil
     ) {
@@ -23,12 +25,13 @@ nonisolated struct RecordingChapter: Identifiable, Codable, Equatable, Sendable 
         self.title = title
         self.start = start
         self.autoTitle = autoTitle
+        self.titleWasTyped = titleWasTyped
         self.mediaFileName = mediaFileName
         self.clipOccurrenceID = clipOccurrenceID
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, start, autoTitle, mediaFileName, clipOccurrenceID
+        case id, title, start, autoTitle, titleWasTyped, mediaFileName, clipOccurrenceID
     }
 
     init(from decoder: any Decoder) throws {
@@ -37,6 +40,7 @@ nonisolated struct RecordingChapter: Identifiable, Codable, Equatable, Sendable 
         title = try container.decode(String.self, forKey: .title)
         start = try container.decode(TimeInterval.self, forKey: .start)
         autoTitle = try container.decodeIfPresent(Bool.self, forKey: .autoTitle)
+        titleWasTyped = try container.decodeIfPresent(Bool.self, forKey: .titleWasTyped)
         mediaFileName = try container.decodeIfPresent(String.self, forKey: .mediaFileName)
         clipOccurrenceID = try container.decodeIfPresent(UUID.self, forKey: .clipOccurrenceID)
     }
@@ -47,6 +51,7 @@ nonisolated struct RecordingChapter: Identifiable, Codable, Equatable, Sendable 
         try container.encode(title, forKey: .title)
         try container.encode(start, forKey: .start)
         if let autoTitle { try container.encode(autoTitle, forKey: .autoTitle) }
+        try container.encodeIfPresent(titleWasTyped, forKey: .titleWasTyped)
         if let mediaFileName { try container.encode(mediaFileName, forKey: .mediaFileName) }
         if let clipOccurrenceID { try container.encode(clipOccurrenceID, forKey: .clipOccurrenceID) }
     }
@@ -125,6 +130,7 @@ nonisolated enum RecordingChapterPlanner {
             var named = chapter
             named.title = String(title.prefix(200))
             named.autoTitle = false
+            named.titleWasTyped = false
             return named
         }
     }
@@ -141,12 +147,27 @@ nonisolated enum RecordingChapterPlanner {
         .joined(separator: " ")
     }
 
-    static func shareData(_ chapters: [RecordingChapter], through timeline: RecordingClipTimeline, cues: [RecordingSubtitleCue] = [], words: [RecordingTranscriptWord] = []) throws -> Data {
+    static func titlesForSharing(_ chapters: [RecordingChapter], omittingNarration: Bool) -> [RecordingChapter] {
+        guard omittingNarration else { return chapters }
+        return chapters.enumerated().map { index, chapter in
+            // Older edits saved typed and model-written names alike.
+            guard chapter.titleWasTyped != true || chapter.autoTitle == true else { return chapter }
+            var chapter = chapter
+            chapter.title = "Chapter \(index + 1)"
+            return chapter
+        }
+    }
+
+    static func shareData(_ chapters: [RecordingChapter], through timeline: RecordingClipTimeline,
+                          cues: [RecordingSubtitleCue] = [], words: [RecordingTranscriptWord] = [],
+                          omittingNarration: Bool = false) throws -> Data {
         struct WireChapter: Encodable {
             var title: String
             var start: TimeInterval
         }
-        var mapped = mapped(chapters, through: timeline, cues: cues, words: words)
+        let visible = mapped(chapters, through: timeline, cues: omittingNarration ? [] : cues,
+                             words: omittingNarration ? [] : words)
+        var mapped = titlesForSharing(visible, omittingNarration: omittingNarration)
         if !mapped.isEmpty { mapped[0].start = 0 }
         return try JSONEncoder().encode(mapped.map {
             WireChapter(title: $0.title.isEmpty ? "Chapter" : $0.title, start: $0.start)

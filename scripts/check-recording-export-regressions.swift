@@ -188,6 +188,72 @@ struct RecordingExportRegressionChecks {
         print("PASS: two same-edit requests during one render share a single encode")
     }
 
+    static func cloudShareNarrationFollowsAudioAndVisibility(in directory: URL) throws {
+        let session = RecordingSession(directoryURL: directory.appendingPathComponent("cloud-narration.sukushorec"))
+        try FileManager.default.createDirectory(at: session.directoryURL, withIntermediateDirectories: false)
+        var manifest = CaptureManifest()
+        manifest.duration = 8
+        try session.writeCaptureManifest(manifest)
+        let narration = "Private fixture narration"
+        try session.updateProjectMetadata {
+            $0.summary = "Private fixture summary"
+            $0.captionTracks = [.init(lang: "es", label: "Español", cues: [.init(start: 1, end: 2, text: "Private fixture translation")])]
+            $0.chapters = [
+                .init(title: "Private fixture automatic title", start: 0, autoTitle: true),
+                .init(title: "Typed fixture chapter", start: 4, autoTitle: false, titleWasTyped: true),
+                .init(title: "Private fixture legacy name", start: 5, autoTitle: false),
+                .init(title: "Private fixture model name", start: 6, autoTitle: false, titleWasTyped: false),
+            ]
+        }
+        var recordingAudio = RecordingAudioClip(fileName: "", displayName: "Original audio", start: 0, fileDuration: 8)
+        recordingAudio.source = .recording
+        let cases: [(name: String, showsSubtitles: Bool, volume: Double?, replacement: String?,
+                     detachedAudio: Bool, includesNarration: Bool)] = [
+            ("hidden and muted", false, 0, nil, false, false),
+            ("hidden and replaced", false, nil, "replacement.m4a", false, false),
+            ("shown and muted", true, 0, nil, false, true),
+            ("hidden and unmuted", false, nil, nil, false, true),
+            ("hidden and muted with detached audio", false, 0, nil, true, true),
+            ("hidden and replaced with detached audio", false, nil, "replacement.m4a", true, true),
+        ]
+        var mismatches: [String] = []
+        for state in cases {
+            var document = RecordingEditDocument(style: .init(), zoomEnabled: false, zoomCues: [])
+            document.clips = [.init(sourceStart: 0, sourceEnd: 8)]
+            document.showsSubtitles = state.showsSubtitles
+            document.audioVolume = state.volume
+            document.replacementAudioFileName = state.replacement
+            document.audioClips = state.detachedAudio ? [recordingAudio] : nil
+            document.subtitleCues = [.init(start: 1, end: 2, text: narration)]
+            document.subtitleWords = [.init(text: narration, start: 1, end: 2)]
+            try session.writeRenderStamp(document)
+            let transcript = CloudSidecarUploader.transcriptData(sessionDirectory: session.directoryURL, uploadedFileURL: session.finalURL)
+                .map { String(decoding: $0, as: UTF8.self) }
+            let text = CloudSidecarUploader.shareText(sessionDirectory: session.directoryURL, uploadedFileURL: session.finalURL)
+            let fields = CloudShareText.fields(text, workerVersion: "2.1.0", sealed: false)
+            let chapters = CloudSidecarUploader.chapterData(sessionDirectory: session.directoryURL, uploadedFileURL: session.finalURL)
+                .map { String(decoding: $0, as: UTF8.self) } ?? ""
+            if state.includesNarration ? transcript?.contains(narration) != true : transcript != nil {
+                mismatches.append("transcript: \(state.name)")
+            }
+            if fields.contains(where: { $0.name == "summary" }) != state.includesNarration { mismatches.append("summary: \(state.name)") }
+            if fields.contains(where: { $0.name == "caption_tracks" }) != state.includesNarration { mismatches.append("translations: \(state.name)") }
+            if chapters.contains(narration) != state.includesNarration { mismatches.append("automatic chapter: \(state.name)") }
+            if !chapters.contains("Typed fixture chapter") { mismatches.append("typed chapter: \(state.name)") }
+            if chapters.contains("Private fixture legacy name") != state.includesNarration { mismatches.append("legacy chapter: \(state.name)") }
+            if chapters.contains("Private fixture model name") != state.includesNarration { mismatches.append("model chapter: \(state.name)") }
+            let metadata = session.loadProjectMetadata()
+            let messageSource = ShareMessageSource.recording(summary: metadata?.summary, chapters: metadata?.chapters ?? [],
+                                                            omittingNarration: document.omitsNarration)
+            let messagePrompt = RecordingTextIntelligence.messagePrompt(title: "", source: messageSource)
+            if !messagePrompt.contains("Typed fixture chapter") || messagePrompt.contains("Private fixture") != state.includesNarration {
+                mismatches.append("draft message: \(state.name)")
+            }
+        }
+        try check(mismatches.isEmpty, "Wrong Cloud narration in \(mismatches.joined(separator: ", "))")
+        print("PASS: Cloud share payload retains typed chapters and sends narration assets only for visible captions or original audio")
+    }
+
     static func savedCaptionsFollowAudioAndVisibility(in directory: URL) async throws {
         let session = RecordingSession(directoryURL: directory.appendingPathComponent("saved-captions.sukushorec"))
         try FileManager.default.createDirectory(at: session.directoryURL, withIntermediateDirectories: false)
@@ -2404,6 +2470,7 @@ struct RecordingExportRegressionChecks {
             try await musicDelivery(in: directory)
             return
         }
+        try cloudShareNarrationFollowsAudioAndVisibility(in: directory)
         try await savedCaptionsFollowAudioAndVisibility(in: directory)
         try await studioTeardown(in: directory)
         try editRevisionOrdering(in: directory)

@@ -51,6 +51,7 @@ final class CloudUploader: NSObject {
         itemID: UUID,
         fileURL: URL,
         title: String? = nil,
+        titleIsSuggested: Bool = false,
         socialEnabled: Bool = true,
         expiresAt: Date? = nil,
         allowAnonymousComments: Bool? = nil,
@@ -88,10 +89,9 @@ final class CloudUploader: NSObject {
             // The task is registered before this render can suspend.
             var fileURL = fileURL
             let sessionDirectory = fileURL.deletingLastPathComponent()
-            if RecordingSession.isSessionDirectory(sessionDirectory) {
-                fileURL = try await RecordingSessionRenderer.ensureDeliverable(
-                    for: RecordingSession(directoryURL: sessionDirectory)
-                )
+            let recording = RecordingSession.isSessionDirectory(sessionDirectory) ? RecordingSession(directoryURL: sessionDirectory) : nil
+            if let recording {
+                fileURL = try await RecordingSessionRenderer.ensureDeliverable(for: recording)
             }
             // Settings › Optimize › Optimize before sharing to Cloud: a screenshot goes up as a smaller file with
             // the same pixels, and the capture on disk is not touched. Inside this task, which is registered
@@ -104,15 +104,19 @@ final class CloudUploader: NSObject {
             let fileName = VideoFileActions.handOutFileName(for: fileURL)
             let mimeType = self.mimeTypeForFile(fileURL)
             let isVideo = mimeType.hasPrefix("video/")
-            let transcriptData = isVideo && RecordingSession.isSessionDirectory(sessionDirectory)
+            let recordingDocument = recording.flatMap { CloudSidecarUploader.recordingDocument(for: $0, uploadedFileURL: fileURL) }
+            let omitsNarration = recordingDocument?.omitsNarration == true
+            let shareTitle = omitsNarration && titleIsSuggested ? nil : title
+            let transcriptData = isVideo && recording != nil
                 ? CloudSidecarUploader.transcriptData(sessionDirectory: sessionDirectory, uploadedFileURL: fileURL)
                 : nil
-            let frozenChapters = isVideo && RecordingSession.isSessionDirectory(sessionDirectory)
-                ? CloudSidecarUploader.chapterData(sessionDirectory: sessionDirectory, uploadedFileURL: fileURL) ?? chapterData
+            let frozenChapters = isVideo && recording != nil
+                ? CloudSidecarUploader.chapterData(sessionDirectory: sessionDirectory, uploadedFileURL: fileURL)
+                    ?? (omitsNarration ? nil : chapterData)
                 : chapterData
             let redactions = RecordingSession.isSessionDirectory(sessionDirectory)
                 ? RecordingSession(directoryURL: sessionDirectory).loadRenderStamp()?.redactions : nil
-            let shareText = isVideo && !encrypt && RecordingSession.isSessionDirectory(sessionDirectory)
+            let shareText = isVideo && !encrypt && recording != nil
                 ? CloudSidecarUploader.shareText(sessionDirectory: sessionDirectory, uploadedFileURL: fileURL) : nil
             if replacingUploadID != nil {
                 // Studio may invalidate final.mov while transport or sidecars suspend.
@@ -141,7 +145,7 @@ final class CloudUploader: NSObject {
                 width: dimensions?.width,
                 height: dimensions?.height,
                 duration: duration,
-                title: title,
+                title: shareTitle,
                 socialEnabled: socialEnabled,
                 expiresAt: expiresAt,
                 allowAnonymousComments: allowAnonymousComments,
@@ -160,19 +164,21 @@ final class CloudUploader: NSObject {
             if encrypt {
                 // Recordings stay plaintext: their poster, storyboard and seeking need the clear file.
                 guard replacingUploadID == nil, asFile || !isVideo else { throw CloudUploadError.encryptionUnavailable }
-                let result = try await CloudSealedUpload.sealedUpload(
+                var result = try await CloudSealedUpload.sealedUpload(
                     fileURL: fileURL, metadata: metadata, worker: Self.normalizeWorkerURL(creds.workerURL),
                     token: creds.uploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
                 ) { data, metadata in
                     try await Self.streamUpload(data: data, metadata: metadata, replacingUploadID: nil,
                                                 creds: creds, progress: progress)
                 }
+                result.omitsNarration = omitsNarration
+                result.sharedTitle = shareTitle
                 return (result, fileURL, nil, nil, nil, nil)
             }
             // Past Cloudflare's 100 MB request cap a body goes up in parts. Files
             // always do, so an older Worker refuses them instead of mislabelling them.
             let size = try fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            let result: CloudUploadResult
+            var result: CloudUploadResult
             if replacingUploadID == nil, asFile || size >= Self.multipartThreshold {
                 do {
                     result = try await Self.multipartUpload(fileURL: fileURL, size: size, metadata: metadata,
@@ -186,6 +192,8 @@ final class CloudUploader: NSObject {
                     metadata: metadata, replacingUploadID: replacingUploadID, creds: creds, progress: progress)
             }
 
+            result.omitsNarration = omitsNarration
+            result.sharedTitle = shareTitle
             return (result, fileURL, transcriptData, frozenChapters, redactions, shareText)
         }
 
@@ -220,8 +228,8 @@ final class CloudUploader: NSObject {
                 guard let mediaKey = result.mediaKey, result.id == replacingUploadID else { throw CloudUploadError.invalidResponse }
                 CloudPreviewCache.shared.remove(result.id)
                 try await CloudSidecarUploader.uploadVideoSidecars(uploadID: result.id, uploadedFileURL: uploadedFileURL,
-                    transcriptData: transcriptData, chapterData: frozenChapters, createdAt: Date(), mediaKey: mediaKey, replacingVideo: true,
-                    shareText: shareText, creds: creds)
+                    transcriptData: transcriptData, chapterData: frozenChapters, createdAt: Date(), customTitle: result.sharedTitle,
+                    mediaKey: mediaKey, replacingVideo: true, omitsNarration: result.omitsNarration, shareText: shareText, creds: creds)
                 try Task.checkCancellation()
                 guard activeTasks[itemID]?.id == operationID else { throw CancellationError() }
             }
@@ -230,7 +238,7 @@ final class CloudUploader: NSObject {
             if result.expiryIgnored { showExpiryIgnoredNotice() }
             if replacingUploadID == nil, !asFile, mimeTypeForFile(uploadedFileURL).hasPrefix("video/") {
                 scheduleSidecarUpload(uploadID: result.id, fileURL: uploadedFileURL, transcriptData: transcriptData, chapterData: frozenChapters,
-                                      shareText: shareText, sealed: result.seal != nil, title: title, mediaKey: result.mediaKey, creds: creds)
+                                      shareText: shareText, sealed: result.seal != nil, title: result.sharedTitle, mediaKey: result.mediaKey, creds: creds)
             }
             ScreenshotHistoryStore.shared.recordCloudUpload(id: itemID, cloudURL: result.url, redactions: redactions)
             // The Library's storage bar; a video's sidecars land in the next reading.

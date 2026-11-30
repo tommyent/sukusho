@@ -197,12 +197,12 @@ struct CaptureLibraryView: View {
             }
         }
         .sheet(item: $model.pendingCloudUpload) { item in
-            // The card's own name: yours, else Apple Intelligence's, else the date; never the file name.
-            CloudUploadOptionsPopover(suggestedTitle: item.title,
+            let source = item.session.map { CloudSidecarUploader.shareMessageSource(for: $0) }
+                ?? ShareMessageSource(isVideo: item.isVideo)
+            CloudUploadOptionsPopover(suggestedTitle: source.omitsNarration ? item.dateTitle : item.title,
                                       encryptionUnavailable: CloudShareSeal.unavailableReason(fileURLs: [item.fileURL],
                                                                                               isRecording: item.isVideo),
-                                      messageSource: item.session.map { .recording($0.loadProjectMetadata()) }
-                                          ?? ShareMessageSource(isVideo: item.isVideo)) { options in
+                                      messageSource: source) { options in
                 model.upload(item, options: options)
             }
         }

@@ -152,16 +152,18 @@ final class AgentLiveBackend: AgentBackend {
         }?.id ?? UUID()
         guard shouldUpload() else { throw AgentApprovalEnded() }
         let result = try await CloudUploader.shared.upload(
-            itemID: id, fileURL: library.fileURL, title: settings.title, socialEnabled: settings.comments,
+            itemID: id, fileURL: library.fileURL, title: settings.title, titleIsSuggested: settings.titleIsSuggested,
+            socialEnabled: settings.comments,
             expiresAt: settings.expiry.date(), allowAnonymousComments: settings.anonymousComments,
             password: settings.password, encrypt: settings.encrypted)
         ScreenshotHistoryStore.shared.setLibraryCloudURL(id: id, cloudURL: result.url)
         CaptureLibraryModel.shared.refresh()
         let image = item.isImage && settings.password == nil && !settings.encrypted
-        return AgentShareResult(id: result.id, url: result.url, title: settings.title ?? item.shownTitle,
+        return AgentShareResult(id: result.id, url: result.url,
+                                title: result.sharedTitle ?? (result.omitsNarration ? library.dateTitle : item.shownTitle),
                                 expiresAt: result.expiryIgnored ? nil : settings.expiry.date(), hasPassword: settings.password != nil,
                                 thumbnailURL: image ? cloud.map { $0.workerBase + "/api/image/" + result.id } : nil,
-                                isGallery: false)
+                                isGallery: false, omitsNarration: result.omitsNarration)
     }
 
     /// The Library's gallery path.
@@ -247,7 +249,7 @@ final class AgentLiveBackend: AgentBackend {
         guard let session = CaptureLibraryModel.shared.items.first(where: { $0.id == item.id })?.session else {
             return ShareMessageSource(isVideo: !item.isImage)
         }
-        return .recording(session.loadProjectMetadata())
+        return CloudSidecarUploader.shareMessageSource(for: session)
     }
 
     func clipboardEntries() async throws -> [ClipboardEntry]? {
@@ -336,7 +338,7 @@ final class AgentApprovalPresenter: AgentAsker {
     static func shareView(_ ask: AgentAsk, settings: AgentShareSettings, choice: AgentChoice,
                           finish: @escaping (((decision: AgentDecision, settings: AgentShareSettings))?) -> Void) -> some View {
         let initial = CloudUploadOptions(title: settings.title ?? "", socialEnabled: settings.comments, expiry: settings.expiry,
-                                         allowAnonymousComments: settings.anonymousComments)
+                                         allowAnonymousComments: settings.anonymousComments, titleIsSuggested: settings.titleIsSuggested)
         return AgentApprovalView(ask: ask, choice: choice) {
             CloudUploadOptionsPopover(
                 suggestedTitle: settings.title ?? "",
@@ -347,7 +349,8 @@ final class AgentApprovalPresenter: AgentAsker {
             ) { options in
                 finish((choice.decision, AgentShareSettings(title: options.trimmedTitleOrNil, expiry: options.expiry, password: options.password,
                                                             comments: options.socialEnabled, anonymousComments: options.allowAnonymousComments,
-                                                            encrypted: options.encrypted, message: options.message)))
+                                                            encrypted: options.encrypted, message: options.message,
+                                                            titleIsSuggested: options.titleIsSuggested, messageUsesNarration: options.messageUsesNarration)))
             }
         }
     }

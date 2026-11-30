@@ -4305,6 +4305,7 @@ final class RecordingStudioModel {
         guard let index = next.firstIndex(where: { $0.id == id }) else { return }
         next[index].title = String(title.prefix(200))
         next[index].autoTitle = false
+        next[index].titleWasTyped = true
         let continuing = renameUndoMark.map { $0.id == id && $0.revision == undoRevision } ?? false
         applyChapters(next, actionName: "Rename Chapter", registersUndo: !continuing)
         renameUndoMark = (id, undoRevision)
@@ -6472,8 +6473,11 @@ final class RecordingStudioModel {
                         throw RecordingAgentPromptWriter.ExportError.invalidMovie
                     }
                     let created = try? source.resourceValues(forKeys: [.creationDateKey]).creationDate
+                    let narration = try await RecordingAgentPromptExport.transcript(
+                        cues: document.subtitleCues ?? [], words: document.subtitleWords ?? [],
+                        screenURL: source, includesMicrophone: false, document: document).transcript
                     let plan = RecordingAgentPromptPlan(title: title, timeline: timeline,
-                                                       cues: document.subtitleCues ?? [], words: document.subtitleWords ?? [], capture: nil,
+                                                       cues: narration.cues, words: narration.words, capture: nil,
                                                        hiddenAudio: RecordingAgentPromptExport.hiddenAudio(in: document))
                     let movie = try await RecordingStudioExporter().export(configuration) { report($0 * 0.8) }
                     defer { try? FileManager.default.removeItem(at: movie) }
@@ -7891,7 +7895,8 @@ final class RecordingStudioModel {
             return
         }
         let session = session
-        let sharedChapterData = try? RecordingChapterPlanner.shareData(chapters, through: clipTimeline, cues: subtitleCues, words: transcriptWords)
+        let sharedChapterData = try? RecordingChapterPlanner.shareData(chapters, through: clipTimeline,
+            cues: subtitleCues, words: transcriptWords, omittingNarration: sharedDocument.omitsNarration)
         let renderedDocument = session == nil ? nil : videoDocument
         shareItemID = nil
         shareState = cachedDeliverable == nil ? .rendering(progress: 0) : .uploading
@@ -7956,7 +7961,8 @@ final class RecordingStudioModel {
                 let result = try await CloudUploader.shared.upload(
                     itemID: itemID,
                     fileURL: uploadURL,
-                    title: options.trimmedTitleOrNil,
+                    title: session == nil && sharedDocument.omitsNarration && options.titleIsSuggested ? nil : options.trimmedTitleOrNil,
+                    titleIsSuggested: options.titleIsSuggested,
                     socialEnabled: options.socialEnabled,
                     expiresAt: options.expiry.date(),
                     allowAnonymousComments: options.allowAnonymousComments,
@@ -7965,7 +7971,8 @@ final class RecordingStudioModel {
                     chapterData: sharedChapterData
                 )
 
-                CloudShareLinks.copy([result.url], message: options.message)
+                let omitsNarration = session == nil ? sharedDocument.omitsNarration : result.omitsNarration
+                CloudShareLinks.copy([result.url], message: options.shareMessage(omittingNarration: omitsNarration))
                 if session != nil {
                     ScreenshotHistoryStore.shared.setCloudURL(for: uploadURL, cloudURL: result.url)
                 }

@@ -36,6 +36,16 @@ struct RecordingEditDocument: Codable, Equatable {
     nonisolated var isUnsupportedFutureVersion: Bool {
         formatVersion > Self.currentFormatVersion
     }
+
+    nonisolated var originalAudioIsEnabled: Bool {
+        (audioVolume != 0 && replacementAudioFileName?.isEmpty != false)
+            || audioClips?.contains { $0.source == .recording && $0.audibleVolume > 0 } == true
+    }
+
+    nonisolated var omitsNarration: Bool {
+        showsSubtitles == false && !originalAudioIsEnabled
+    }
+
     var style: StoredRecordingStudioStyle
     var zoomEnabled: Bool
     var zoomCues: [ZoomCue]

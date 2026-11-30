@@ -61,6 +61,8 @@ nonisolated struct AgentShareSettings: Sendable, Equatable {
     var encrypted = false
     /// The note the owner had Draft message write in Share Options; model-written, so it reaches agents as untrusted.
     var message: String? = nil
+    var titleIsSuggested = false
+    var messageUsesNarration = false
 }
 
 nonisolated struct AgentShareResult: Sendable, Equatable {
@@ -71,6 +73,7 @@ nonisolated struct AgentShareResult: Sendable, Equatable {
     let hasPassword: Bool
     let thumbnailURL: String?
     let isGallery: Bool
+    var omitsNarration = false
 }
 
 nonisolated enum AgentCaptureMode: String, Sendable { case full, text }
@@ -631,8 +634,11 @@ final class AgentToolbox {
             throw AgentToolError("Galleries need Worker 2.0.0 or later. Update the Worker, or share images one at a time.")
         }
         var settings = backend.defaultShare
-        settings.title = try args.string("title", maxLength: 200).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .flatMap { $0.isEmpty ? nil : $0 } ?? (items.count == 1 ? items[0].shownTitle : nil)
+        let messageSource = items.count == 1 ? backend.messageSource(of: items[0]) : nil
+        let requestedTitle = try args.string("title", maxLength: 200).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+        settings.titleIsSuggested = requestedTitle == nil
+        settings.title = requestedTitle ?? (items.count == 1 && messageSource?.omitsNarration != true ? items[0].shownTitle : nil)
         settings.expiry = try args.expiry("expires_in_days", allowsNever: true) ?? settings.expiry
         settings.comments = try args.bool("comments") ?? settings.comments
         settings.anonymousComments = try args.bool("anonymous_comments") ?? settings.anonymousComments
@@ -644,7 +650,7 @@ final class AgentToolbox {
                            thumbnails: items.filter(\.isImage).prefix(6).map(\.fileURL))
         ask.encryptionUnavailable = items.count > 1 ? "Galleries can’t be end-to-end encrypted yet."
             : CloudShareSeal.unavailableReason(fileURLs: [items[0].fileURL], isRecording: !items[0].isImage)
-        if items.count == 1 { ask.messageSource = backend.messageSource(of: items[0]) }
+        ask.messageSource = messageSource
         let approval = authorization(for: session)
         let proposed = settings
         let present = { (ask: AgentAsk, answer: @escaping ((decision: AgentDecision, settings: AgentShareSettings)?) -> Void) in
@@ -719,7 +725,9 @@ final class AgentToolbox {
             var email: [String: Any] = AgentEmail.share(title: title, url: url, expiresAt: shared.expiresAt,
                                                        hasPassword: shared.hasPassword, thumbnailURL: thumbnail, count: items.count)
             // Model-generated text stays outside the draft body.
-            if let message = settings.message { email["untrusted"] = AgentUntrusted.wrap(["message": AgentUntrusted.cloudText(message)]) }
+            if let message = settings.message, !(shared.omitsNarration && settings.messageUsesNarration) {
+                email["untrusted"] = AgentUntrusted.wrap(["message": AgentUntrusted.cloudText(message)])
+            }
             fields["email"] = email
             if url.contains("#") {
                 object["note"] = "End-to-end encrypted: the key is the part after #, so send the whole link. The server can’t open it."
