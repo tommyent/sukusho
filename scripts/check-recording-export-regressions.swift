@@ -188,6 +188,38 @@ struct RecordingExportRegressionChecks {
         print("PASS: two same-edit requests during one render share a single encode")
     }
 
+    static func savedCaptionsFollowAudioAndVisibility(in directory: URL) async throws {
+        let session = RecordingSession(directoryURL: directory.appendingPathComponent("saved-captions.sukushorec"))
+        try FileManager.default.createDirectory(at: session.directoryURL, withIntermediateDirectories: false)
+        try await movie(at: session.screenURL)
+        let output = directory.appendingPathComponent("saved-captions-output", isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+        let narration = "Fixture narration"
+        let cases: [(name: String, showsSubtitles: Bool, volume: Double?, replacement: String?, keepsNarration: Bool)] = [
+            ("hidden and muted", false, 0, nil, false),
+            ("hidden and replaced", false, nil, "replacement.m4a", false),
+            ("shown and muted", true, 0, nil, true),
+            ("hidden and unmuted", false, nil, nil, true),
+        ]
+        var mismatches: [String] = []
+        for state in cases {
+            var document = RecordingEditDocument(style: .init(), zoomEnabled: false, zoomCues: [])
+            document.showsSubtitles = state.showsSubtitles
+            document.audioVolume = state.volume
+            document.replacementAudioFileName = state.replacement
+            document.subtitleCues = [.init(start: 1, end: 2, text: narration)]
+            document.subtitleWords = [.init(text: narration, start: 1, end: 2)]
+            let folder = try await RecordingAgentPromptExport.write(session: session, document: document, to: output)
+            let prompt = try String(contentsOf: folder.appendingPathComponent("prompt.md"), encoding: .utf8)
+            let reportURL = folder.appendingPathComponent(RecordingSteps.reportFolder).appendingPathComponent("bug-report.md")
+            let report = try String(contentsOf: reportURL, encoding: .utf8)
+            if prompt.contains(narration) != state.keepsNarration { mismatches.append("Agent Prompt: \(state.name)") }
+            if report.contains(narration) != state.keepsNarration { mismatches.append("Bug Report: \(state.name)") }
+        }
+        try check(mismatches.isEmpty, "Wrong saved narration in \(mismatches.joined(separator: ", "))")
+        print("PASS: Agent Prompt and Bug Report omit saved narration only when captions are hidden and original audio is muted or replaced")
+    }
+
     /// Agent Prompt on a never-saved, unedited recording uses the render made at Stop, which then survives closing Studio (sd-5oxt).
     static func agentPromptReusesStopRender(in directory: URL) async throws {
         let session = RecordingSession(directoryURL: directory.appendingPathComponent("prompt-reuse.sukushorec"))
@@ -2366,6 +2398,7 @@ struct RecordingExportRegressionChecks {
             try await musicDelivery(in: directory)
             return
         }
+        try await savedCaptionsFollowAudioAndVisibility(in: directory)
         try await studioTeardown(in: directory)
         try editRevisionOrdering(in: directory)
         try renderStampInstallFailure(in: directory)

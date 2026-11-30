@@ -13,6 +13,9 @@ enum RecordingAgentPromptExport {
                                try await RecordingTranscriptionService.transcribe(screenMovieURL: $0)
                            }) async throws -> (transcript: RecordingTranscript, failure: String?) {
         let none = RecordingTranscript(words: [], cues: [])
+        if document?.showsSubtitles == false, !originalAudioIsEnabled(in: document) {
+            return (none, nil)
+        }
         guard cues.isEmpty, words.isEmpty, canTranscribe(includesMicrophone: includesMicrophone, document: document)
         else { return (RecordingTranscript(words: words, cues: cues), nil) }
         do {
@@ -27,7 +30,11 @@ enum RecordingAgentPromptExport {
     }
 
     private static func canTranscribe(includesMicrophone: Bool, document: RecordingEditDocument?) -> Bool {
-        includesMicrophone && document?.audioVolume != 0 && document?.replacementAudioFileName?.isEmpty != false
+        includesMicrophone && originalAudioIsEnabled(in: document)
+    }
+
+    private static func originalAudioIsEnabled(in document: RecordingEditDocument?) -> Bool {
+        document?.audioVolume != 0 && document?.replacementAudioFileName?.isEmpty != false
     }
 
     private static func createdDate(for session: RecordingSession, manifest: CaptureManifest?) -> Date? {
