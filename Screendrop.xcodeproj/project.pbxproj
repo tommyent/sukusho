@@ -128,6 +128,7 @@
 		AA6100000000000000000097 /* Screendrop/CloudShareSeal.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000000FB /* Screendrop/CloudShareSeal.swift */; };
 		AA6100000000000000000098 /* Screendrop/CloudGalleries.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000000FC /* Screendrop/CloudGalleries.swift */; };
 		AA610000000000000000D101 /* Screendrop/CloudShareLinkPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA610000000000000000D102 /* Screendrop/CloudShareLinkPresentation.swift */; };
+		AA610000000000000000D103 /* Screendrop/CloudSealedUpload.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA610000000000000000D104 /* Screendrop/CloudSealedUpload.swift */; };
 		AA6100000000000000000099 /* Screendrop/ActionFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000000FD /* Screendrop/ActionFeedback.swift */; };
 		B5A4E00000000000000000A2 /* Screendrop/ShakeDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A4E00000000000000000A1 /* Screendrop/ShakeDetector.swift */; };
 		B5A4E20000000000000000A2 /* Screendrop/SmartAreaDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A4E20000000000000000A1 /* Screendrop/SmartAreaDetector.swift */; };
@@ -380,6 +381,7 @@
 		AA61000000000000000000FB /* Screendrop/CloudShareSeal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/CloudShareSeal.swift; sourceTree = SOURCE_ROOT; };
 		AA61000000000000000000FC /* Screendrop/CloudGalleries.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/CloudGalleries.swift; sourceTree = SOURCE_ROOT; };
 		AA610000000000000000D102 /* Screendrop/CloudShareLinkPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/CloudShareLinkPresentation.swift; sourceTree = SOURCE_ROOT; };
+		AA610000000000000000D104 /* Screendrop/CloudSealedUpload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/CloudSealedUpload.swift; sourceTree = SOURCE_ROOT; };
 		AA61000000000000000000FD /* Screendrop/ActionFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ActionFeedback.swift; sourceTree = SOURCE_ROOT; };
 		B5A4E00000000000000000A1 /* Screendrop/ShakeDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ShakeDetector.swift; sourceTree = SOURCE_ROOT; };
 		B5A4E20000000000000000A1 /* Screendrop/SmartAreaDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/SmartAreaDetector.swift; sourceTree = SOURCE_ROOT; };
@@ -677,6 +679,7 @@
 				AA61000000000000000000FB /* Screendrop/CloudShareSeal.swift */,
 				AA61000000000000000000FC /* Screendrop/CloudGalleries.swift */,
 				AA610000000000000000D102 /* Screendrop/CloudShareLinkPresentation.swift */,
+				AA610000000000000000D104 /* Screendrop/CloudSealedUpload.swift */,
 				AA61000000000000000000FD /* Screendrop/ActionFeedback.swift */,
 				B5A4E00000000000000000A1 /* Screendrop/ShakeDetector.swift */,
 				B5A4E20000000000000000A1 /* Screendrop/SmartAreaDetector.swift */,
@@ -1020,6 +1023,7 @@
 				AA6100000000000000000097 /* Screendrop/CloudShareSeal.swift in Sources */,
 				AA6100000000000000000098 /* Screendrop/CloudGalleries.swift in Sources */,
 				AA610000000000000000D101 /* Screendrop/CloudShareLinkPresentation.swift in Sources */,
+				AA610000000000000000D103 /* Screendrop/CloudSealedUpload.swift in Sources */,
 				AA6100000000000000000099 /* Screendrop/ActionFeedback.swift in Sources */,
 				B5A4E00000000000000000A2 /* Screendrop/ShakeDetector.swift in Sources */,
 				B5A4E20000000000000000A2 /* Screendrop/SmartAreaDetector.swift in Sources */,

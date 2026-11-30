@@ -161,6 +161,24 @@ nonisolated enum CloudUploadList {
         return matched
     }
 
+    static func updatedUpload(_ request: URLRequest, id: String, password: String??,
+                              session: URLSession = .shared) async throws -> CloudUpload? {
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw CloudUploadError.invalidResponse }
+        if password != nil, http.url != request.url { throw CloudUploadError.passwordChangeUnconfirmed }
+        if http.statusCode == 404 || http.statusCode == 405 { throw CloudUploadError.shareSettingsUnavailable }
+        guard http.statusCode == 200 else {
+            throw CloudUploadError.serverError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        }
+        return try decodeUpdatedUpload(data, id: id, password: password)
+    }
+
+    static func shouldApplySettingsReply(from worker: String?, currentWorker: String?, password: String??) throws -> Bool {
+        guard worker != currentWorker else { return true }
+        if password != nil { throw CloudUploadError.passwordChangeWorkerChanged }
+        return false
+    }
+
     /// ISO 8601 dates, with or without fractional seconds: JavaScript's
     /// `toISOString()` writes milliseconds.
     static var decoder: JSONDecoder {
@@ -285,6 +303,7 @@ enum CloudUploadError: LocalizedError {
     case shareSettingsUnavailable
     case passwordUnsupported
     case passwordChangeUnconfirmed
+    case passwordChangeWorkerChanged
     case passwordCleanupUnconfirmed(share: String, id: String?, name: String? = nil)
     case commentsUnavailable
     case likesUnavailable
@@ -295,6 +314,8 @@ enum CloudUploadError: LocalizedError {
     case encryptionUnsupported
     case encryptionUnsupportedNotRemoved
     case encryptedLinkUnverified
+    case encryptedLinkRemoved
+    case encryptedLinkCleanupUnconfirmed(id: String?, name: String)
 
     var errorDescription: String? {
         switch self {
@@ -318,6 +339,8 @@ enum CloudUploadError: LocalizedError {
             "The Worker didn’t confirm password protection. Sukusho removed the share. Update the Worker, or share without a password."
         case .passwordChangeUnconfirmed:
             "The Worker didn’t confirm this upload’s password change. Check the share before relying on the new password settings."
+        case .passwordChangeWorkerChanged:
+            "The configured Worker changed during the request, so Sukusho couldn’t confirm this upload’s password change. Check the share on the original Worker before relying on the password settings."
         case .passwordCleanupUnconfirmed(let share, let id, let name):
             "The Worker didn’t confirm password protection or removal. The \(share)\(id.map { " " + $0 } ?? name.map { " “" + $0 + "”" } ?? "") may still be open. Find it on the Library’s Uploads page and delete it."
         case .invalidPassword:
@@ -334,6 +357,10 @@ enum CloudUploadError: LocalizedError {
             "This Worker doesn’t support end-to-end encryption yet, and removing the upload failed, so it may still be published as a page nobody can open. Delete it from the Library’s Cloud page, then update the Worker."
         case .encryptedLinkUnverified:
             "Sukusho couldn’t verify an HTTPS share link for this upload on the configured Worker."
+        case .encryptedLinkRemoved:
+            "Sukusho couldn’t verify the encrypted share link and removed the upload."
+        case .encryptedLinkCleanupUnconfirmed(let id, let name):
+            "Sukusho couldn’t verify the encrypted share link or confirm removal. The upload \(id ?? "“" + name + "”") may still be on the Worker. Find it in the Library’s Uploads page and delete it."
         case .shareSettingsUnavailable:
             "The Worker couldn’t change this upload. Update the Worker if it predates link expiry; otherwise the upload is no longer there."
         }

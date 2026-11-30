@@ -18,18 +18,6 @@ import AVFoundation
 import ImageIO
 import UniformTypeIdentifiers
 
-struct CloudUploadResult: Sendable {
-    let id: String
-    var url: String
-    let filename: String
-    let size: Int
-    var mediaKey: String? = nil
-    /// An expiry was asked for, but the Worker predates expiry.
-    var expiryIgnored = false
-    /// An encrypted upload's key, kept in the Keychain once the upload is final.
-    var seal: (key: String, target: CloudShareTarget)? = nil
-}
-
 @MainActor
 @Observable
 final class CloudUploader: NSObject {
@@ -172,11 +160,13 @@ final class CloudUploader: NSObject {
             if encrypt {
                 // Recordings stay plaintext: their poster, storyboard and seeking need the clear file.
                 guard replacingUploadID == nil, asFile || !isVideo else { throw CloudUploadError.encryptionUnavailable }
-                let result = try await Self.sealedUpload(
-                    fileURL: fileURL, filename: fileName, contentType: mimeType, mediaType: asFile ? "file" : "image", title: title,
-                    socialEnabled: socialEnabled, expiresAt: expiresAt, allowAnonymousComments: allowAnonymousComments,
-                    password: password, creds: creds, progress: progress
-                )
+                let result = try await CloudSealedUpload.sealedUpload(
+                    fileURL: fileURL, metadata: metadata, worker: Self.normalizeWorkerURL(creds.workerURL),
+                    token: creds.uploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                ) { data, metadata in
+                    try await Self.streamUpload(data: data, metadata: metadata, replacingUploadID: nil,
+                                                creds: creds, progress: progress)
+                }
                 return (result, fileURL, nil, nil, nil, nil)
             }
             // Past Cloudflare's 100 MB request cap a body goes up in parts. Files
@@ -248,7 +238,10 @@ final class CloudUploader: NSObject {
             else { CloudLibraryModel.shared.refreshUsage() }
             return result
         } catch {
-            if case .passwordCleanupUnconfirmed? = error as? CloudUploadError { throw error }
+            switch error as? CloudUploadError {
+            case .passwordCleanupUnconfirmed, .encryptedLinkCleanupUnconfirmed: throw error
+            default: break
+            }
             if uploadTask.isCancelled || Task.isCancelled || error is CancellationError
                 || (error as? URLError)?.code == .cancelled {
                 throw CancellationError()
@@ -355,17 +348,7 @@ final class CloudUploader: NSObject {
         ) else {
             throw CloudUploadError.invalidURL
         }
-        let (responseData, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw CloudUploadError.invalidResponse
-        }
-        if http.statusCode == 404 || http.statusCode == 405 { throw CloudUploadError.shareSettingsUnavailable }
-        guard http.statusCode == 200 else {
-            let body = String(data: responseData, encoding: .utf8) ?? ""
-            throw CloudUploadError.serverError(http.statusCode, body)
-        }
-        if password != nil, http.url != request.url { throw CloudUploadError.passwordChangeUnconfirmed }
-        return try CloudUploadList.decodeUpdatedUpload(responseData, id: id, password: password)
+        return try await CloudUploadList.updatedUpload(request, id: id, password: password)
     }
 
     // MARK: - List
@@ -589,46 +572,16 @@ final class CloudUploader: NSObject {
             throw CloudUploadError.invalidResponse
         }
 
+        try CloudSealedUpload.checkResponseURL(http.url, requestURL: request.url, metadata: metadata,
+                                               replacingUploadID: replacingUploadID)
         guard http.statusCode == (replacingUploadID == nil ? 201 : 200) else {
             let body = String(data: responseData, encoding: .utf8) ?? ""
             throw CloudUploadError.serverError(http.statusCode, body)
         }
 
         progress?(1)
-        if metadata.password != nil, http.url != request.url {
-            throw CloudUploadError.passwordCleanupUnconfirmed(share: "upload", id: replacingUploadID, name: metadata.filename)
-        }
         return try await uploadResult(responseData, metadata: metadata, creds: creds,
                                       expectedID: replacingUploadID, canDelete: replacingUploadID == nil)
-    }
-
-    /// Seals the file on this Mac (CloudShareSeal) and sends only the ciphertext. The Worker
-    /// gets the name for the owner's list, never the type or dimensions; the key stays in
-    /// the result for the Keychain.
-    nonisolated static func sealedUpload(
-        fileURL: URL, filename: String, contentType: String, mediaType: String, title: String?, socialEnabled: Bool,
-        expiresAt: Date?, allowAnonymousComments: Bool, password: String?, creds: CloudCredentials,
-        progress: (@Sendable (Double) -> Void)?
-    ) async throws -> CloudUploadResult {
-        let worker = normalizeWorkerURL(creds.workerURL)
-        guard CloudShareID.origin(of: worker) != nil else { throw CloudUploadError.encryptedLinkUnverified }
-        let size = try fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size <= CloudShareSeal.maxFileBytes else { throw CloudUploadError.encryptedTooLarge }
-        let sealed = try CloudShareSeal.seal(Data(contentsOf: fileURL, options: .mappedIfSafe),
-                                             filename: filename, contentType: contentType)
-        let metadata = UploadMetadata(
-            filename: filename, contentType: "application/octet-stream", mediaType: mediaType,
-            width: nil, height: nil, duration: nil, title: title, socialEnabled: socialEnabled,
-            expiresAt: expiresAt, allowAnonymousComments: allowAnonymousComments, password: password, encrypted: true
-        )
-        var result = try await streamUpload(data: sealed.combined, metadata: metadata, replacingUploadID: nil,
-                                            creds: creds, progress: progress)
-        guard let target = CloudShareTarget(result.url, worker: worker, uploadID: result.id) else {
-            throw CloudUploadError.encryptedLinkUnverified
-        }
-        result.url = target.url
-        result.seal = (sealed.key, target)
-        return result
     }
 
     /// The upload's JSON answer, the same from PUT /api/upload and a completed multipart upload.
@@ -645,7 +598,7 @@ final class CloudUploader: NSObject {
                 workerBase: workerBase, token: token, canDelete: canDelete, name: metadata.filename)
         }
         guard let id = matchedID,
-              let shareURL = json?["url"] as? String,
+              let shareURL = json?["url"] as? String ?? (metadata.encrypted ? "" : nil),
               let name = json?["filename"] as? String,
               let fileSize = json?["size"] as? Int else {
             throw CloudUploadError.invalidResponse

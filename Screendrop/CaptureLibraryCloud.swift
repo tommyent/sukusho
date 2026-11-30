@@ -551,7 +551,9 @@ final class CloudLibraryModel {
                     id: upload.id, expiresAt: expiry.map { $0.date() }, allowAnonymousComments: allowAnonymousComments,
                     password: password
                 )
-                guard worker == CloudUploader.shared.workerBase else { return }
+                guard try CloudUploadList.shouldApplySettingsReply(
+                    from: worker, currentWorker: CloudUploader.shared.workerBase, password: password
+                ) else { return }
                 if var updated, let index = uploads.firstIndex(where: { $0.id == upload.id }) {
                     // Only the list counts comments and likes; keep the counts PATCH leaves out.
                     updated.commentCount = updated.commentCount ?? uploads[index].commentCount

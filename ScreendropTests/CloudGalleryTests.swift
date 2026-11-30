@@ -20,8 +20,11 @@ nonisolated private final class GalleryURLProtocol: URLProtocol, @unchecked Send
     private static let lock = NSLock()
     nonisolated(unsafe) private static var route: Route = { _, _ in (500, "") }
     nonisolated(unsafe) private static var recorded: [Call] = []
+    nonisolated(unsafe) private static var responseURLs: [String: URL] = [:]
 
-    static func configure(_ route: @escaping Route) { lock.withLock { self.route = route; recorded = [] } }
+    static func configure(responseURLs: [String: URL] = [:], _ route: @escaping Route) {
+        lock.withLock { self.route = route; self.responseURLs = responseURLs; recorded = [] }
+    }
     static var calls: [Call] { lock.withLock { recorded } }
     static var session: URLSession {
         let config = URLSessionConfiguration.ephemeral
@@ -40,11 +43,11 @@ nonisolated private final class GalleryURLProtocol: URLProtocol, @unchecked Send
             stream.close()
         }
         let call = Call(request: request, body: body)
-        let reply = Self.lock.withLock {
+        let (reply, url) = Self.lock.withLock {
             Self.recorded.append(call)
-            return Self.route(call, Self.recorded)
+            return (Self.route(call, Self.recorded), Self.responseURLs[call.line] ?? request.url!)
         }
-        let response = HTTPURLResponse(url: request.url!, statusCode: reply.0, httpVersion: nil,
+        let response = HTTPURLResponse(url: url, statusCode: reply.0, httpVersion: nil,
                                        headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(reply.1.utf8))
@@ -352,6 +355,94 @@ struct CloudGalleryTests {
                 #expect(share == "upload" && reportedID == id)
             }
         }
+    }
+
+    @Test(arguments: [200, 404, 500]) func invalidSealedLinkUsesVerifiedDeletion(status: Int) async throws {
+        let file = try image("sealed.png", width: 2, height: 2)
+        let id = Self.ids[0]
+        let returnedURL = "https://other.example.invalid/" + id
+        GalleryURLProtocol.configure { _, _ in
+            (status, status == 404 ? #"{"error":"Upload not found"}"# : #"{"deleted":true}"#)
+        }
+
+        let error = try await #require(throws: CloudUploadError.self) {
+            try await CloudSealedUpload.sealedUpload(fileURL: file, metadata: sealedMetadata, worker: base,
+                                                    token: "secret", session: GalleryURLProtocol.session) { bytes, metadata in
+                #expect(metadata.encrypted)
+                #expect(metadata.contentType == "application/octet-stream")
+                return CloudUploadResult(id: id, url: returnedURL, filename: metadata.filename, size: bytes.count)
+            }
+        }
+        let calls = GalleryURLProtocol.calls
+        #expect(calls.map(\.line) == ["DELETE /api/upload/\(id)"])
+        #expect(calls.first?.request.url?.host == "worker.example.invalid")
+        #expect(calls.first?.header("Authorization") == "Bearer secret")
+        if status == 500 {
+            #expect(error.localizedDescription.contains(id))
+            #expect(error.localizedDescription.contains("may still"))
+        } else {
+            #expect(error.localizedDescription.contains("removed the upload"))
+        }
+    }
+
+    private var sealedMetadata: UploadMetadata {
+        .init(filename: "sealed.png", contentType: "image/png", mediaType: "image", width: nil, height: nil,
+              duration: nil, title: nil, socialEnabled: false, expiresAt: nil, allowAnonymousComments: false, password: nil)
+    }
+
+    @Test func sealedUploadRejectsAReplyFromAnotherEndpoint() throws {
+        let endpoint = try #require(URL(string: base + "/api/upload"))
+        let redirected = try #require(URL(string: base + "/other"))
+        let encrypted = UploadMetadata(filename: "sealed.png", contentType: "application/octet-stream", mediaType: "image",
+            width: nil, height: nil, duration: nil, title: nil, socialEnabled: false, expiresAt: nil,
+            allowAnonymousComments: false, password: nil, encrypted: true)
+        try CloudSealedUpload.checkResponseURL(endpoint, requestURL: endpoint, metadata: encrypted, replacingUploadID: nil)
+        let error = try #require(throws: CloudUploadError.self) {
+            try CloudSealedUpload.checkResponseURL(redirected, requestURL: endpoint, metadata: encrypted, replacingUploadID: nil)
+        }
+        #expect(error.localizedDescription.contains("sealed.png"))
+    }
+
+    @Test func passwordChangeRejectsRepliesFromAnotherEndpoint() async throws {
+        let id = Self.ids[0]
+        let password: String?? = .some("secret password")
+        let request = try #require(CloudUploadList.patchRequest(workerBase: base, token: "secret", id: id,
+                                                                expiresAt: nil, allowAnonymousComments: nil, password: password))
+        let redirected = try #require(URL(string: base + "/other"))
+        let body = #"{"id":"\#(id)","url":"\#(base)/\#(id)","filename":"a.png","mediaType":"image","createdAt":"2026-10-23T10:00:00Z","hasPassword":true}"#
+        GalleryURLProtocol.configure { _, _ in (200, body) }
+        #expect(try await CloudUploadList.updatedUpload(request, id: id, password: password,
+                                                      session: GalleryURLProtocol.session)?.hasPassword == true)
+        for status in [200, 404] {
+            GalleryURLProtocol.configure(responseURLs: ["PATCH /api/upload/\(id)": redirected]) { _, _ in (status, body) }
+            let error = try await #require(throws: CloudUploadError.self) {
+                try await CloudUploadList.updatedUpload(request, id: id, password: password, session: GalleryURLProtocol.session)
+            }
+            if case .passwordChangeUnconfirmed = error {} else {
+                Issue.record("Expected an unconfirmed password change after a reply from another endpoint")
+            }
+        }
+    }
+
+    @Test func deletionChecksTheReplyEndpoint() async throws {
+        let id = Self.ids[0]
+        let request = CloudGalleryAPI.deleteUploadRequest(workerBase: base, token: "secret", uploadID: id)
+        let redirected = try #require(URL(string: base + "/other"))
+        GalleryURLProtocol.configure(responseURLs: ["DELETE /api/upload/\(id)": redirected]) { _, _ in (200, #"{"deleted":true}"#) }
+        #expect(!(await CloudGalleryAPI.verifiedDeletion(request, kind: .upload, session: GalleryURLProtocol.session)))
+    }
+
+    @Test func switchingWorkersReportsAnUncertainPasswordChange() throws {
+        let current = "https://other.example"
+        for password: String?? in [.some("new password"), .some(nil)] {
+            #expect(try CloudUploadList.shouldApplySettingsReply(from: base, currentWorker: base, password: password))
+            let error = try #require(throws: CloudUploadError.self) {
+                try CloudUploadList.shouldApplySettingsReply(from: base, currentWorker: current, password: password)
+            }
+            #expect(error.localizedDescription.contains("Worker changed"))
+            #expect(error.localizedDescription.contains("couldn’t confirm"))
+        }
+        #expect(try !CloudUploadList.shouldApplySettingsReply(from: base, currentWorker: current, password: nil))
     }
 
     @Test func cleanupWithoutAnUploadIDDoesNotSendADelete() async {
