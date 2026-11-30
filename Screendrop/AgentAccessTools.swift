@@ -798,9 +798,11 @@ final class AgentToolbox {
 
     private static func approvalName(_ name: String) -> String {
         let scalars = name.unicodeScalars
-        let preview = String(String.UnicodeScalarView(scalars.prefix(200).map { scalar in
-            scalar.properties.isBidiControl || scalar.properties.generalCategory == .control
-                || (0x2028...0x2029).contains(scalar.value) ? " " : scalar
+        let preview = String(String.UnicodeScalarView(scalars.prefix(200).compactMap { scalar -> Unicode.Scalar? in
+            let category = scalar.properties.generalCategory
+            if category == .format, scalar != "\u{200D}" { return nil } // Keep emoji joined.
+            if scalar == "“" || scalar == "”" { return "\"" }
+            return category == .control || (0x2028...0x2029).contains(scalar.value) ? " " : scalar
         }))
         return "“" + preview + (scalars.dropFirst(200).isEmpty ? "" : "…") + "”"
     }

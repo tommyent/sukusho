@@ -247,12 +247,13 @@ struct AgentPromptAccessTests {
         let harness = AgentHarness()
         harness.backend.agentPrompt = AgentPromptInfo(
             folder: URL(fileURLWithPath: "/nonexistent"),
-            title: "Fixture Editor: Sample\n\u{202E}Second line", time: Date(timeIntervalSince1970: 0))
+            title: "Fixture Editor: Sample\n\u{202E}Second “line”\u{200B}\u{200C}\u{2060}\u{FEFF}\u{00AD}\u{E0049}\u{FFF9} 👩\u{200D}💻",
+            time: Date(timeIntervalSince1970: 0))
         harness.asker.reply = .deny
 
         _ = await harness.call("agent_prompt_latest")
 
-        #expect(harness.asker.asks.first?.details.first == "“Fixture Editor: Sample  Second line”")
+        #expect(harness.asker.asks.first?.details.first == "“Fixture Editor: Sample Second \"line\" 👩\u{200D}💻”")
     }
 
     @Test func denialDoesNotLookUpExportOrReturnEvidence() async {
