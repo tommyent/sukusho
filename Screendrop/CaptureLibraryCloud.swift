@@ -1375,7 +1375,7 @@ struct CloudUploadInspector: View {
         } else {
             LibraryInspectorPlaceholder(
                 symbol: cloud.showsReceived ? "tray.and.arrow.down" : cloud.showsFiles ? "doc" : "cloud",
-                title: cloud.showsReceived ? "Received file" : cloud.showsFiles ? "File details" : "Upload details",
+                title: cloud.showsReceived ? "Received File" : cloud.showsFiles ? "File Details" : "Upload Details",
                 message: cloud.showsReceived ? "Select a file a client sent\nto download it."
                     : cloud.showsFiles ? "Select a file to see its link\nand sharing settings."
                     : "Select an upload to see its link\nand whether it’s still in the Library."

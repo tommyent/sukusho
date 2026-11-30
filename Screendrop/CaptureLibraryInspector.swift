@@ -16,26 +16,22 @@ struct CaptureLibraryInspector: View {
         Group {
             if items.isEmpty {
                 LibraryInspectorPlaceholder(
-                    symbol: "photo.on.rectangle.angled", title: "Capture details",
+                    symbol: "photo.on.rectangle.angled", title: "Capture Details",
                     message: emptyMessage
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: InspectorMetrics.sectionVerticalPadding) {
+                    VStack(alignment: .leading, spacing: 0) {
                         if items.count == 1, let item = items.first {
-                            header(item)
-                            Divider()
+                            InspectorSection(accessibilityLabel: "Capture") { header(item) }
                             information(item)
                             recognizedText(item)
                         } else {
                             multipleSelection
                         }
-                        Divider()
                         tagsSection
                     }
-                    .padding(.horizontal, InspectorMetrics.horizontalPadding)
-                    .padding(.vertical, InspectorMetrics.sectionVerticalPadding)
                     // The pane's width, as the scroll view proposes it. A container-relative frame kept the width
                     // it first had on macOS 27: a column with gutters in a wider pane, clipped in a narrower one
                     // (sd-h4t8). The Library's GeometryReader keeps selection from resizing the pane.
@@ -109,19 +105,20 @@ struct CaptureLibraryInspector: View {
                     }
                 }
                 if item.isSaved {
-                    Button("Move to Trash…", systemImage: "trash") { model.deleteSelection([.capture(item)]) }
-                        .controlSize(.small).disabled(model.isBusy)
+                    InspectorActionButton("Move to Trash…", systemImage: "trash", role: .destructive) {
+                        model.deleteSelection([.capture(item)])
+                    }
+                    .disabled(model.isBusy)
                 } else {
-                    Button("Move to Saved", systemImage: "star") { model.moveToSaved() }
-                        .controlSize(.small).disabled(model.isBusy)
+                    InspectorActionButton("Move to Saved", systemImage: "star") { model.moveToSaved() }
+                        .disabled(model.isBusy)
                 }
             }
         }
     }
 
     private func information(_ item: CaptureLibraryItem) -> some View {
-        VStack(alignment: .leading, spacing: InspectorMetrics.headerSpacing) {
-            sectionTitle("Information")
+        InspectorSection("Information") {
             VStack(spacing: InspectorMetrics.rowSpacing) {
                 // The name on disk, which exports and drags keep; the title above may be a date.
                 detailRow("File", value: item.ownedURL.lastPathComponent)
@@ -143,15 +140,15 @@ struct CaptureLibraryInspector: View {
                 detailRow("Modified", value: item.modifiedAt.formatted(date: .abbreviated, time: .shortened))
                 if let source = item.source {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text("App").fixedSize(horizontal: true, vertical: false)
+                        Text("App").foregroundStyle(InspectorControlPalette.label).fixedSize(horizontal: true, vertical: false)
                         Spacer(minLength: 0)
                         if let icon = ClipboardHistoryModel.shared.appIcon(source.bundleIdentifier) {
                             Image(nsImage: icon).resizable().frame(width: 14, height: 14)
                                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
                         }
-                        Text(source.appName).foregroundStyle(InspectorControlPalette.label).textSelection(.enabled)
+                        Text(source.appName).foregroundStyle(Palette.label).textSelection(.enabled)
                     }
-                    .font(.system(size: 12))
+                    .font(DS.TypeScale.secondary)
                     if let window = source.windowTitle {
                         detailRow("Window", value: window)
                             .lineLimit(2)
@@ -169,8 +166,9 @@ struct CaptureLibraryInspector: View {
     private func recognizedText(_ item: CaptureLibraryItem) -> some View {
         let index = CaptureLibraryIndex.shared
         if let hit = model.searchHits[item.id] {
-            Divider()
-            hit.highlighted.font(.callout).textSelection(.enabled)
+            InspectorSection(accessibilityLabel: "Search Match") {
+                hit.highlighted.font(.callout).textSelection(.enabled)
+            }
         }
         let all = index.entries[item.id]?.displayParagraphs ?? []
         if !all.isEmpty {
@@ -179,24 +177,20 @@ struct CaptureLibraryInspector: View {
             // About six lines of the inspector's width.
             let isLong = paragraphs.count > preview
                 || paragraphs.prefix(preview).contains { $0.count > 240 || $0.split(separator: "\n").count > 6 }
-            Divider()
-            VStack(alignment: .leading, spacing: InspectorMetrics.headerSpacing) {
-                HStack {
-                    sectionTitle("Text")
-                    Spacer(minLength: 4)
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(all.joined(separator: "\n\n"), forType: .string)
-                        textCopied.show()
-                    } label: {
-                        Image(systemName: textCopied.isShowing ? "checkmark" : "doc.on.doc")
-                            .foregroundStyle(textCopied.isShowing ? Color.green : .secondary)
-                            // The checkmark is shorter; the row mustn't shrink under it.
-                            .frame(width: 16, height: 16)
-                    }
-                    .buttonStyle(.plain)
-                    .actionFeedback(textCopied, label: "Copy Text")
+            InspectorSection("Text", accessory: {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(all.joined(separator: "\n\n"), forType: .string)
+                    textCopied.show()
+                } label: {
+                    Image(systemName: textCopied.isShowing ? "checkmark" : "doc.on.doc")
+                        .foregroundStyle(textCopied.isShowing ? Color.green : .secondary)
+                        // The checkmark is shorter; the row mustn't shrink under it.
+                        .frame(width: 16, height: 16)
                 }
+                .buttonStyle(.plain)
+                .actionFeedback(textCopied, label: "Copy Text")
+            }) {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(paragraphs.prefix(showsAllText ? paragraphs.count : preview).enumerated()), id: \.offset) { _, paragraph in
                         Text(paragraph)
@@ -214,9 +208,7 @@ struct CaptureLibraryInspector: View {
                 }
             }
         } else if index.pendingIDs.contains(item.id) {
-            Divider()
-            VStack(alignment: .leading, spacing: InspectorMetrics.headerSpacing) {
-                sectionTitle("Text")
+            InspectorSection("Text") {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
                     Text("Reading text…").foregroundStyle(.secondary)
@@ -227,8 +219,8 @@ struct CaptureLibraryInspector: View {
     }
 
     private var multipleSelection: some View {
-        VStack(alignment: .leading, spacing: InspectorMetrics.sectionVerticalPadding) {
-            VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 0) {
+            InspectorSection(accessibilityLabel: "Selection Preview") {
                 HStack(spacing: 6) {
                     ForEach(Array(items.prefix(3))) { item in
                         CaptureLibraryThumbnail(item: item)
@@ -242,11 +234,9 @@ struct CaptureLibraryInspector: View {
                     }
                 }
                 Text("\(items.count) captures selected")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(DS.TypeScale.title.weight(.medium))
             }
-            Divider()
-            VStack(alignment: .leading, spacing: InspectorMetrics.headerSpacing) {
-                sectionTitle("Selection")
+            InspectorSection("Selection") {
                 VStack(spacing: InspectorMetrics.rowSpacing) {
                     detailRow("Screenshots", value: "\(items.filter { !$0.isVideo }.count)")
                     detailRow("Recordings", value: "\(items.filter(\.isVideo).count)")
@@ -262,8 +252,7 @@ struct CaptureLibraryInspector: View {
         let shared = items.dropFirst().reduce(Set(items.first?.tags ?? [])) { $0.intersection($1.tags) }
         let tags = (items.first?.tags ?? []).filter(shared.contains)
         let suggestions = model.tags.filter { !shared.contains($0) }
-        return VStack(alignment: .leading, spacing: InspectorMetrics.headerSpacing) {
-            sectionTitle("Tags")
+        return InspectorSection("Tags") {
             ForEach(tags, id: \.self) { tag in
                 HStack(spacing: 6) {
                     Label { Text(tag) } icon: { CaptureTagIcon(tag: tag) }
@@ -342,29 +331,22 @@ struct CaptureLibraryInspector: View {
         }
     }
 
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title)
-            .font(.inspectorSectionHeader)
-            .foregroundStyle(InspectorControlPalette.label)
-    }
-
-    /// Label primary, value secondary, as Preview's Info inspector reads.
     private func detailRow(_ title: String, value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(title).fixedSize(horizontal: true, vertical: false)
+            Text(title).foregroundStyle(InspectorControlPalette.label).fixedSize(horizontal: true, vertical: false)
             Spacer(minLength: 0)
-            Text(value).foregroundStyle(InspectorControlPalette.label).multilineTextAlignment(.trailing).textSelection(.enabled)
+            Text(value).foregroundStyle(Palette.label).multilineTextAlignment(.trailing).textSelection(.enabled)
         }
-        .font(.system(size: 12))
+        .font(DS.TypeScale.secondary)
     }
 
     private func statusBadge(_ title: String, symbol: String) -> some View {
         Label(title, systemImage: symbol)
-            .font(.system(size: 10, weight: .medium))
+            .font(DS.TypeScale.badge)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(Color.primary.opacity(0.055), in: Capsule())
+            .background(Palette.fill, in: Capsule())
     }
 
     private var sizeText: String {
@@ -380,7 +362,7 @@ private struct LibraryInspectorTitle: View {
 
     var body: some View {
         if model.renameSession?.id == item.id, model.renameSession?.location == .inspector {
-            CaptureNameField(id: item.id, location: .inspector, font: .system(size: 16, weight: .semibold), placeholder: item.automaticTitle)
+            CaptureNameField(id: item.id, location: .inspector, font: DS.TypeScale.title.weight(.medium), placeholder: item.automaticTitle)
         } else {
             // A plain button rather than a tap gesture, so assistive
             // technologies can press it too.
@@ -388,7 +370,7 @@ private struct LibraryInspectorTitle: View {
                 model.beginRename(item, at: .inspector)
             } label: {
                 Text(item.title)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(DS.TypeScale.title.weight(.medium))
                     .lineLimit(3)
                     .truncationMode(.tail)
                     .multilineTextAlignment(.leading)

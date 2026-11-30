@@ -131,8 +131,11 @@ struct ClipboardInfo: View {
     let model: ClipboardHistoryModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Information").font(DS.TypeScale.labelSemibold).foregroundStyle(.secondary).padding(.bottom, DS.Space.xs)
+        VStack(alignment: .leading, spacing: InspectorMetrics.rowSpacing) {
+            Text("Information")
+                .font(.inspectorSectionHeader)
+                .foregroundStyle(Palette.label)
+                .accessibilityAddTraits(.isHeader)
             if entry.kind == .snippet {
                 row("Name") { Text(ClipboardList.title(of: entry)) }
                 textRows
@@ -171,7 +174,7 @@ struct ClipboardInfo: View {
                 if entry.lastCopiedAt != entry.firstCopiedAt { row("Last copied") { Text(Self.when(entry.lastCopiedAt)) } }
             }
         }
-        .font(.system(size: 12.5))
+        .font(DS.TypeScale.secondary)
     }
 
     /// Where an image's capture or the copied files are: the file name, its folder and a way to Finder.
@@ -218,20 +221,16 @@ struct ClipboardInfo: View {
     }
 
     private func row(_ label: String, @ViewBuilder value: () -> some View) -> some View {
-        VStack(spacing: 0) {
-            Divider().opacity(0.6)
-            HStack {
-                Text(label).foregroundStyle(.secondary)
-                Spacer(minLength: DS.Space.l)
-                value().lineLimit(1)
-            }
-            .frame(minHeight: 26)
+        HStack(alignment: .firstTextBaseline) {
+            Text(label).foregroundStyle(InspectorControlPalette.label)
+            Spacer(minLength: DS.Space.l)
+            value().foregroundStyle(Palette.label).lineLimit(1)
         }
         .accessibilityElement(children: .combine)
     }
 
     private func badge(_ text: String, _ color: Color) -> some View {
-        Text(text).font(.system(size: 11, weight: .semibold)).foregroundStyle(color)
+        Text(text).font(DS.TypeScale.badge).foregroundStyle(color)
             .padding(.horizontal, 6).padding(.vertical, 1)
             .background(color.opacity(0.15), in: Capsule())
     }

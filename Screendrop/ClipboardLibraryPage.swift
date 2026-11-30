@@ -443,15 +443,20 @@ struct ClipboardLibraryInspector: View {
                             .buttonStyle(.plain)
                             .help("Quick Look")
                         HStack {
-                            Button("Copy") { CaptureLibraryModel.shared.copySelection([.clip(entry)]) }.buttonStyle(.borderedProminent)
-                            if entry.pinnedAt == nil {
-                                Button("Move to Saved", systemImage: "star") { model.moveToSaved([entry]) }
-                            } else {
-                                Button("Delete…", systemImage: "trash") { CaptureLibraryModel.shared.deleteSelection([.clip(entry)]) }
+                            InspectorActionButton("Copy", systemImage: "doc.on.doc") {
+                                CaptureLibraryModel.shared.copySelection([.clip(entry)])
                             }
-                            if entry.kind == .image { Button("Edit") { model.openInEditor(entry) }.help("Open in the editor") }
+                            if entry.pinnedAt == nil {
+                                InspectorActionButton("Move to Saved", systemImage: "star") { model.moveToSaved([entry]) }
+                            } else {
+                                InspectorActionButton("Delete…", systemImage: "trash", role: .destructive) {
+                                    CaptureLibraryModel.shared.deleteSelection([.clip(entry)])
+                                }
+                            }
+                            if entry.kind == .image {
+                                InspectorIconButton(systemName: "pencil", help: "Open in the editor") { model.openInEditor(entry) }
+                            }
                         }
-                        .controlSize(.small)
                         if !entry.earlierVersions.isEmpty { ClipboardVersionList(entry: entry, model: model) }
                         ClipboardInfo(entry: entry, model: model)
                     }
@@ -466,7 +471,7 @@ struct ClipboardLibraryInspector: View {
             // heading in a lighter band (Fable #8; on macOS 26 and on 27.2 alike).
             LibraryInspectorPlaceholder(
                 symbol: model.showsSnippets ? "text.badge.star" : "doc.on.clipboard",
-                title: model.showsSnippets ? "Snippet details" : "Copy details",
+                title: model.showsSnippets ? "Snippet Details" : "Copy Details",
                 message: model.showsSnippets ? "Select a snippet\nto edit it." : "Select a copy\nto see it here."
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -329,7 +329,7 @@ struct LikeInspector: View {
             single(like)
         } else {
             LibraryInspectorPlaceholder(
-                symbol: "heart", title: "Like details",
+                symbol: "heart", title: "Like Details",
                 message: "Select a like to see\nthe upload it’s on."
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)

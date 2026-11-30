@@ -463,7 +463,7 @@ struct CommentInspector: View {
             single(comment)
         } else {
             LibraryInspectorPlaceholder(
-                symbol: "bubble.left.and.bubble.right", title: "Comment details",
+                symbol: "bubble.left.and.bubble.right", title: "Comment Details",
                 message: "Select a comment to read it in full\nand see the upload it’s on."
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
