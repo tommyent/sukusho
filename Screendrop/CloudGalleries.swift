@@ -70,7 +70,7 @@ nonisolated enum CloudGalleryAPI {
         struct Reply: Decodable { let version: String? }
         guard let url = URL(string: workerBase + "/api/version"), url.host != nil else { return nil }
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        guard let (data, response) = try? await session.data(for: request),
+        guard let (data, response) = try? await CloudTransport.data(for: request, session: session),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return (try? JSONDecoder().decode(Reply.self, from: data))?.version
     }
@@ -101,13 +101,16 @@ nonisolated enum CloudGalleryAPI {
         var galleries: [CloudGallery] = []
         var seen: Set<String> = []
         var offset = 0
+        var budget = CloudTransport.Pages()
         while true {
+            try budget.start()
             guard let request = listRequest(workerBase: workerBase, token: token, offset: offset) else {
                 throw CloudUploadError.invalidURL
             }
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await CloudTransport.data(for: request, session: session)
             try expect(200, data, response)
             let page = try decodePage(data)
+            try budget.append(items: page.items.count, bytes: data.count, pageSize: CloudUploadList.pageSize)
             let new = page.items.filter { seen.insert($0.id).inserted }
             galleries += new
             offset += page.items.count
@@ -147,7 +150,7 @@ nonisolated enum CloudGalleryAPI {
         guard let request = deleteRequest(workerBase: workerBase, token: token, galleryID: galleryID) else {
             throw CloudUploadError.invalidURL
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await CloudTransport.data(for: request, session: session)
         if (response as? HTTPURLResponse)?.statusCode == 404 { return }
         try expect(200, data, response)
     }
@@ -169,7 +172,7 @@ nonisolated enum CloudGalleryAPI {
             let deleted: Bool?
             let error: String?
         }
-        guard let request, let (data, response) = try? await session.data(for: request),
+        guard let request, let (data, response) = try? await CloudTransport.data(for: request, session: session),
               let http = response as? HTTPURLResponse, http.url == request.url,
               let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return false }
         let notFound = kind == .upload ? "Upload not found" : "Gallery not found"
@@ -351,7 +354,7 @@ nonisolated struct CloudGalleryShare: Sendable {
         request.httpMethod = "PUT"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         try metadata.apply(to: &request)
-        let (data, response) = try await session.upload(for: request, from: Data(contentsOf: image.fileURL, options: .mappedIfSafe))
+        let (data, response) = try await CloudTransport.data(for: request, session: session, upload: Data(contentsOf: image.fileURL, options: .mappedIfSafe))
         try CloudGalleryAPI.expect(201, data, response)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard let id = json?["id"] as? String, CloudPreviewCache.isSafeID(id), let link = json?["url"] as? String else {
@@ -363,7 +366,7 @@ nonisolated struct CloudGalleryShare: Sendable {
     private func sendPoster(_ jpeg: Data, for item: Item) async throws {
         guard let poster = CloudGalleryAPI.posterRequest(workerBase: workerBase, token: token, uploadID: item.id,
                                                          mediaKey: item.mediaKey, jpeg: jpeg) else { throw CloudUploadError.invalidURL }
-        let (data, response) = try await session.upload(for: poster.request, from: poster.body)
+        let (data, response) = try await CloudTransport.data(for: poster.request, session: session, upload: poster.body)
         try CloudGalleryAPI.expect(200, data, response)
     }
 
@@ -371,7 +374,7 @@ nonisolated struct CloudGalleryShare: Sendable {
         guard let request = CloudGalleryAPI.createRequest(workerBase: workerBase, token: token, uploadIDs: ids, settings: settings) else {
             throw CloudUploadError.invalidURL
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await CloudTransport.data(for: request, session: session)
         try CloudGalleryAPI.expect(201, data, response)
         let gallery = try? CloudUploadList.decoder.decode(CloudGallery.self, from: data)
         if settings.password != nil {

@@ -16,13 +16,6 @@ nonisolated struct CloudPreviewCache: Sendable {
         limit: 1 << 30
     )
 
-    private static let session: URLSession = {
-        let configuration = URLSessionConfiguration.default
-        // This folder is the cache; URLCache would keep a second copy.
-        configuration.urlCache = nil
-        return URLSession(configuration: configuration)
-    }()
-
     /// The share link's origin with /api/media/:id for recordings and sealed
     /// shares, or /api/image/:id for screenshots, the routes the share page reads.
     static func mediaURL(for upload: CloudUpload) -> URL? {
@@ -81,39 +74,36 @@ nonisolated struct CloudPreviewCache: Sendable {
         if upload.encrypted == true, shareKey == nil { throw CloudPreviewError.missingKey }
         let manager = FileManager.default
         let directory = folder.appending(path: upload.id, directoryHint: .isDirectory)
-        let relay = DownloadRelay()
-        let poll = Task {
-            while !Task.isCancelled {
-                if let fraction = relay.fraction(expected: upload.size) { progress(fraction) }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-        }
-        defer { poll.cancel() }
         let request = CloudUploadList.mediaRequest(source, workerBase: owner?.workerBase,
                                                    token: upload.hasPassword == true || upload.isReceived ? owner?.token : nil)
-        let (download, response) = try await Self.session.download(for: request, delegate: relay)
-        defer { try? manager.removeItem(at: download) }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else {
-            // An expired upload's media answers 404 until the daily clean-up deletes it.
-            throw CloudPreviewError.status(upload.expiresAt.map { $0 <= .now } == true ? 410 : status)
-        }
-        let opened = try (upload.encrypted == true ? shareKey : nil).map { try CloudShareSeal.open(Data(contentsOf: download), key: $0) }
-        let named = ((opened?.filename ?? upload.filename) as NSString).pathExtension.filter { $0.isLetter || $0.isNumber }
-        // A received file is served as application/octet-stream; its own name says what it is.
-        let ext = ((upload.isReceived || opened != nil) && !named.isEmpty ? named : nil)
-            ?? response.mimeType.flatMap { UTType(mimeType: $0)?.preferredFilenameExtension }
-            ?? (named.isEmpty ? (upload.isVideo ? "mp4" : "png") : named)
-        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let file = directory.appending(path: Self.fileName(for: upload) + "." + ext)
-        do {
-            if let opened { try opened.bytes.write(to: file) } else { try manager.moveItem(at: download, to: file) }
-            if let mediaKey = upload.mediaKey {
-                try mediaKey.write(to: directory.appending(path: ".media-key"), atomically: true, encoding: .utf8)
+        let sealed = upload.encrypted == true
+        let sealedLimit = CloudShareSeal.maxSealedBytes
+        let limit = sealed ? sealedLimit : upload.isReceived ? Int(CloudFileRequestAPI.maxFileBytes) : CloudTransport.previewBytes
+        let file = try await CloudTransport.download(for: request, limit: limit, workingMemory: sealed ? 3 * sealedLimit : 0,
+                                                     expectedSize: upload.size, progress: progress) { download, response in
+            let status = response.statusCode
+            guard status == 200 else {
+                // An expired upload's media answers 404 until the daily clean-up deletes it.
+                throw CloudPreviewError.status(upload.expiresAt.map { $0 <= .now } == true ? 410 : status)
             }
-        } catch {
-            try? manager.removeItem(at: directory)
-            throw error
+            let opened = try (upload.encrypted == true ? shareKey : nil).map { try CloudShareSeal.open(Data(contentsOf: download), key: $0) }
+            let named = ((opened?.filename ?? upload.filename) as NSString).pathExtension.filter { $0.isLetter || $0.isNumber }
+            // A received file is served as application/octet-stream; its own name says what it is.
+            let ext = ((upload.isReceived || opened != nil) && !named.isEmpty ? named : nil)
+                ?? response.mimeType.flatMap { UTType(mimeType: $0)?.preferredFilenameExtension }
+                ?? (named.isEmpty ? (upload.isVideo ? "mp4" : "png") : named)
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appending(path: Self.fileName(for: upload) + "." + ext)
+            do {
+                if let opened { try opened.bytes.write(to: file) } else { try manager.moveItem(at: download, to: file) }
+                if let mediaKey = upload.mediaKey {
+                    try mediaKey.write(to: directory.appending(path: ".media-key"), atomically: true, encoding: .utf8)
+                }
+            } catch {
+                try? manager.removeItem(at: directory)
+                throw error
+            }
+            return file
         }
         progress(1)
         trim(keeping: kept.union([upload.id]))
@@ -181,22 +171,5 @@ nonisolated enum CloudPreviewError: LocalizedError {
         case .status(410): "Its link has expired."
         case .status(let code): "The Worker answered with HTTP \(code)."
         }
-    }
-}
-
-/// Hands over the task URLSession makes for a download, for its byte counts.
-private nonisolated final class DownloadRelay: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let lock = NSLock()
-    private var task: URLSessionTask?
-
-    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
-        lock.withLock { self.task = task }
-    }
-
-    func fraction(expected size: Int?) -> Double? {
-        guard let task = lock.withLock({ task }) else { return nil }
-        let expected = task.countOfBytesExpectedToReceive > 0 ? task.countOfBytesExpectedToReceive : Int64(size ?? 0)
-        guard expected > 0 else { return nil }
-        return min(1, Double(task.countOfBytesReceived) / Double(expected))
     }
 }

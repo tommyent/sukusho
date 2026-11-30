@@ -1229,7 +1229,7 @@ struct CloudUploadThumbnail: View {
 
 /// Posters and screenshots from the Worker's media routes, downsampled like
 /// the Library's own thumbnails.
-private enum CloudThumbnails {
+enum CloudThumbnails {
     // ponytail: screenshots download in full; a Worker thumbnail route if
     // long lists of large screenshots get slow.
     private static let cache: NSCache<NSURL, CGImage> = {
@@ -1239,18 +1239,32 @@ private enum CloudThumbnails {
     }()
 
     static func image(at url: URL, owner: (workerBase: String, token: String)?) async -> CGImage? {
-        if let image = cache.object(forKey: url as NSURL) { return image }
         let request = CloudUploadList.mediaRequest(url, workerBase: owner?.workerBase, token: owner?.token)
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        let image = await Task.detached(priority: .utility) { () -> CGImage? in
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 640,
-            ] as CFDictionary)
-        }.value
+        return await read(request, limit: CloudTransport.thumbnailBytes, pixels: 640)
+    }
+
+    static func avatar(at url: URL) async -> CGImage? {
+        await read(URLRequest(url: url), limit: 1 << 20, pixels: 128,
+                   destinations: CloudTransport.Destinations { $0.host?.isEmpty == false })
+    }
+
+    private static func read(_ request: URLRequest, limit: Int, pixels: Int,
+                             destinations: CloudTransport.Destinations? = nil) async -> CGImage? {
+        guard let url = request.url else { return nil }
+        if let image = cache.object(forKey: url as NSURL) { return image }
+        let load = Task.detached(priority: .utility) { () -> CGImage? in
+            try? await CloudTransport.download(for: request, limit: limit, destinations: destinations, waitForBudget: true) { file, response in
+                guard response.statusCode == 200, let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+                return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: pixels,
+                ] as CFDictionary)
+            }
+        }
+        let image = await withTaskCancellationHandler {
+            await load.value
+        } onCancel: { load.cancel() }
         if let image { cache.setObject(image, forKey: url as NSURL) }
         return image
     }

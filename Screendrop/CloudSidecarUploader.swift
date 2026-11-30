@@ -391,7 +391,7 @@ nonisolated enum CloudSidecarUploader {
             forHTTPHeaderField: "Content-Type"
         )
 
-        let (responseData, response) = try await URLSession.shared.upload(for: request, from: body)
+        let (responseData, response) = try await CloudTransport.data(for: request, upload: body)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             let bodyText = String(data: responseData, encoding: .utf8) ?? ""
             throw CloudUploadError.serverError(

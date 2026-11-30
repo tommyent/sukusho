@@ -84,7 +84,9 @@ nonisolated enum CloudFileRequestAPI {
     }
 
     static func decodeList(_ data: Data) throws -> [CloudFileRequest] {
-        try CloudUploadList.decoder.decode(List.self, from: data).requests
+        let requests = try CloudUploadList.decoder.decode(List.self, from: data).requests
+        guard requests.count <= CloudTransport.Pages.maximumItems else { throw CloudTransport.Failure.pagination }
+        return requests
     }
 
     static func decodeCreated(_ data: Data) throws -> CloudFileRequest {
@@ -134,15 +136,15 @@ nonisolated enum ReceivedFiles {
 
     /// Downloads a received file with the owner's token into `folder`, never
     /// over a file already there, and marks it as downloaded from the internet.
-    static func download(_ upload: CloudUpload, workerBase: String, token: String, into folder: URL) async throws -> URL {
+    static func download(_ upload: CloudUpload, workerBase: String, token: String, into folder: URL,
+                         session: URLSession = .shared) async throws -> URL {
         guard let request = CloudFileRequestAPI.downloadRequest(workerBase: workerBase, token: token, id: upload.id) else {
             throw CloudPreviewError.badLink
         }
-        let (download, response) = try await URLSession.shared.download(for: request)
-        defer { try? FileManager.default.removeItem(at: download) }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else { throw CloudPreviewError.status(status) }
-        return try save(download, as: upload.filename, in: folder)
+        return try await CloudTransport.download(for: request, session: session, limit: Int(CloudFileRequestAPI.maxFileBytes)) { download, response in
+            guard response.statusCode == 200 else { throw CloudPreviewError.status(response.statusCode) }
+            return try save(download, as: upload.filename, in: folder)
+        }
     }
 
     /// Moves a downloaded file into `folder` under `destination`'s name and marks it as

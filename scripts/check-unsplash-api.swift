@@ -1,7 +1,7 @@
 import Foundation
 
 // swiftc -parse-as-library -default-isolation MainActor scripts/check-unsplash-api.swift \
-//   Screendrop/UnsplashAPI.swift -o /private/tmp/check-unsplash-api && /private/tmp/check-unsplash-api
+//   Screendrop/UnsplashAPI.swift Screendrop/CloudTransport.swift -o /private/tmp/check-unsplash-api && /private/tmp/check-unsplash-api
 
 // Unsplash search parsing, file names and status mapping, with no network or app.
 @main

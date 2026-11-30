@@ -110,17 +110,19 @@ struct CloudBranding: Decodable {
     }
 
     static func read(_ request: URLRequest, limit: Int) async throws -> (Data, Int) {
-        let (bytes, response) = try await URLSession.shared.bytes(
-            for: request, delegate: request.value(forHTTPHeaderField: "Authorization") == nil ? nil : BrandingNoRedirect()
-        )
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await CloudTransport.data(
+                for: request, limit: limit, followRedirects: request.value(forHTTPHeaderField: "Authorization") == nil
+            )
+        } catch CloudTransport.Failure.tooLarge {
+            throw BrandingError.imageTooLarge
+        } catch CloudTransport.Failure.invalidResponse {
+            throw BrandingError.invalidResponse
+        }
         guard let http = response as? HTTPURLResponse else { throw BrandingError.invalidResponse }
         if http.statusCode == 404 { throw BrandingError.updateWorker }
-        guard response.expectedContentLength <= Int64(limit) else { throw BrandingError.imageTooLarge }
-        var data = Data()
-        for try await byte in bytes {
-            guard data.count < limit else { throw BrandingError.imageTooLarge }
-            data.append(byte)
-        }
         return (data, http.statusCode)
     }
 }
@@ -181,15 +183,6 @@ enum BrandingError: LocalizedError {
         case .imageTooLarge: "Each image must be at most 1 MiB."
         case .server(let status): "The Worker could not save or load branding (HTTP \(status))."
         }
-    }
-}
-
-private final class BrandingNoRedirect: NSObject, URLSessionTaskDelegate {
-    nonisolated func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
     }
 }
 

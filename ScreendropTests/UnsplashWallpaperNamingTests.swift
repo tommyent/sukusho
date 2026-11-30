@@ -3,6 +3,15 @@ import Testing
 
 @MainActor
 struct UnsplashWallpaperNamingTests {
+    @Test(arguments: ["https://api.unsplash.com:444/download", "https://user@api.unsplash.com/download"])
+    func downloadPingRefusesOtherOrigins(_ location: String) throws {
+        let url = try #require(URL(string: location))
+        let image = URL(string: "https://images.unsplash.com/photo-test")!
+        let result = UnsplashAPI.Photo(id: "test", thumbURL: image, fullURL: image, downloadLocation: url,
+                                       photographer: "Test", profileURL: image, altText: "Photo")
+        #expect(UnsplashAPI.downloadPing(for: result, accessKey: "fixture") == nil)
+    }
+
     private func photo(id: String, credit: String) -> UnsplashAPI.Photo {
         let url = URL(string: "https://images.unsplash.com/photo-test")!
         return .init(id: id, thumbURL: url, fullURL: url, downloadLocation: url,

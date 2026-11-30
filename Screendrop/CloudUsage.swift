@@ -42,7 +42,7 @@ nonisolated struct CloudUsage: Decodable, Equatable, Sendable {
         guard let request = request(workerBase: workerBase, token: token) else {
             throw CloudUploadError.invalidURL
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await CloudTransport.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw CloudUploadError.invalidResponse }
         if http.statusCode == 404 { return nil }
         guard http.statusCode == 200 else {

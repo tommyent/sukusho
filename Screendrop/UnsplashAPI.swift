@@ -36,6 +36,13 @@ nonisolated enum UnsplashAPI {
     static let utmSource = "sukusho"
     static let unsplashURL = URL(string: "https://unsplash.com/?utm_source=\(utmSource)&utm_medium=referral")!
     static let applicationsURL = URL(string: "https://unsplash.com/oauth/applications")!
+    static let api = CloudTransport.Destinations { $0.host?.lowercased() == "api.unsplash.com" }
+    static let images = CloudTransport.Destinations {
+        ["images.unsplash.com", "plus.unsplash.com"].contains($0.host?.lowercased() ?? "")
+    }
+    private static let credits = CloudTransport.Destinations {
+        ["unsplash.com", "www.unsplash.com"].contains($0.host?.lowercased() ?? "")
+    }
 
     static func searchRequest(query: String, accessKey: String) -> URLRequest? {
         var components = URLComponents(string: "https://api.unsplash.com/search/photos")!
@@ -58,12 +65,12 @@ nonisolated enum UnsplashAPI {
     /// The pick report Unsplash requires. The key goes only to Unsplash's
     /// own API host, whatever the response said the link was.
     static func downloadPing(for photo: Photo, accessKey: String) -> URLRequest? {
-        guard photo.downloadLocation.scheme == "https", photo.downloadLocation.host == "api.unsplash.com" else { return nil }
+        guard api.check(photo.downloadLocation) else { return nil }
         return authorized(URLRequest(url: photo.downloadLocation), accessKey: accessKey)
     }
 
     static func check(_ response: URLResponse) throws {
-        guard let http = response as? HTTPURLResponse else { return }
+        guard let http = response as? HTTPURLResponse else { throw CloudTransport.Failure.invalidResponse }
         switch http.statusCode {
         case 200...299: return
         case 401: throw Failure.rejectedKey
@@ -121,7 +128,8 @@ nonisolated enum UnsplashAPI {
         let user: User
 
         var photo: Photo? {
-            guard var full = URLComponents(url: urls.raw, resolvingAgainstBaseURL: false) else { return nil }
+            guard UnsplashAPI.images.check(urls.small), UnsplashAPI.images.check(urls.raw),
+                  var full = URLComponents(url: urls.raw, resolvingAgainstBaseURL: false) else { return nil }
             full.queryItems = (full.queryItems ?? []) + [
                 URLQueryItem(name: "w", value: "3840"),
                 URLQueryItem(name: "fm", value: "jpg"),
@@ -134,7 +142,7 @@ nonisolated enum UnsplashAPI {
                 fullURL: fullURL,
                 downloadLocation: links.downloadLocation,
                 photographer: user.name,
-                profileURL: UnsplashAPI.referral(user.links.html),
+                profileURL: UnsplashAPI.credits.check(user.links.html) ? UnsplashAPI.referral(user.links.html) : UnsplashAPI.unsplashURL,
                 altText: altDescription ?? "Photo by \(user.name)"
             )
         }

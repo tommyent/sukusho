@@ -191,7 +191,7 @@ final class FileRequestsModel {
 
     /// A 2xx answer's body; otherwise the Worker's own error text.
     nonisolated private static func send(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await CloudTransport.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if (200..<300).contains(status) { return data }
         if status == 404, request.url?.path == "/api/requests" { throw FileRequestError.unavailable }

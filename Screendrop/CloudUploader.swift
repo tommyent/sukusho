@@ -363,27 +363,7 @@ final class CloudUploader: NSObject {
         }
         let workerBase = Self.normalizeWorkerURL(creds.workerURL)
         let token = creds.uploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        var uploads: [CloudUpload] = []
-        var offset: Int? = 0
-        while let current = offset {
-            guard let request = CloudUploadList.request(workerBase: workerBase, token: token, offset: current, received: received) else {
-                throw CloudUploadError.invalidURL
-            }
-            let (responseData, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw CloudUploadError.invalidResponse
-            }
-            if http.statusCode == 404 { throw CloudUploadError.listUnavailable }
-            guard http.statusCode == 200 else {
-                let body = String(data: responseData, encoding: .utf8) ?? ""
-                throw CloudUploadError.serverError(http.statusCode, body)
-            }
-            let page = try CloudUploadList.decode(responseData)
-            uploads += page.uploads
-            // Only forward, so a confused Worker can't loop the app.
-            offset = page.next.flatMap { $0 > current ? $0 : nil }
-        }
-        return CloudUploadList.deduplicated(uploads)
+        return try await CloudUploadList.list(workerBase: workerBase, token: token, received: received)
     }
 
     // MARK: - Comments
@@ -450,25 +430,10 @@ final class CloudUploader: NSObject {
         request makeRequest: (String, String, Int) -> URLRequest?,
         decode: (Data) throws -> (items: [Item], next: Int?)
     ) async throws -> [Item] {
-        var items: [Item] = []
-        var offset: Int? = 0
-        while let current = offset {
-            guard let request = makeRequest(workerBase, token, current) else {
-                throw CloudUploadError.invalidURL
-            }
-            let (responseData, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw CloudUploadError.invalidResponse
-            }
-            if http.statusCode == 404 { throw unavailable }
-            guard http.statusCode == 200 else {
-                let body = String(data: responseData, encoding: .utf8) ?? ""
-                throw CloudUploadError.serverError(http.statusCode, body)
-            }
-            let page = try decode(responseData)
-            items += page.items
-            // Only forward, so a confused Worker can't loop the app.
-            offset = page.next.flatMap { $0 > current ? $0 : nil }
+        let items = try await CloudUploadList.offsetList(unavailable: unavailable) { offset in
+            makeRequest(workerBase, token, offset)
+        } decode: { data in
+            try decode(data)
         }
         // Offsets aren't a snapshot: an item added between pages repeats.
         var seen: Set<String> = []
@@ -489,7 +454,7 @@ final class CloudUploader: NSObject {
         ) else {
             throw CloudUploadError.invalidURL
         }
-        let (responseData, response) = try await URLSession.shared.data(for: request)
+        let (responseData, response) = try await CloudTransport.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw CloudUploadError.invalidResponse
         }
@@ -518,7 +483,7 @@ final class CloudUploader: NSObject {
         request.timeoutInterval = 30
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-        let (responseData, response) = try await URLSession.shared.data(for: request)
+        let (responseData, response) = try await CloudTransport.data(for: request)
 
         guard let http = response as? HTTPURLResponse else {
             throw CloudUploadError.invalidResponse
@@ -556,17 +521,10 @@ final class CloudUploader: NSObject {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         try metadata.apply(to: &request)
 
-        let progressDelegate = UploadProgressDelegate { sent, expected in
+        let (responseData, response) = try await CloudTransport.data(for: request, upload: data) { sent, expected in
             guard expected > 0 else { return }
             progress?(min(1, Double(sent) / Double(expected)))
         }
-
-        try Task.checkCancellation()
-        let (responseData, response) = try await URLSession.shared.upload(
-            for: request,
-            from: data,
-            delegate: progressDelegate
-        )
 
         guard let http = response as? HTTPURLResponse else {
             throw CloudUploadError.invalidResponse
@@ -639,7 +597,7 @@ final class CloudUploader: NSObject {
         create.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         try metadata.apply(to: &create)
         create.setValue(String(size), forHTTPHeaderField: "X-Size")
-        let (createData, createResponse) = try await URLSession.shared.data(for: create)
+        let (createData, createResponse) = try await CloudTransport.data(for: create)
         let createStatus = (createResponse as? HTTPURLResponse)?.statusCode
         if createStatus == 404 { throw CloudUploadError.multipartUnavailable }
         guard createStatus == 201 else {
@@ -669,11 +627,10 @@ final class CloudUploader: NSObject {
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
                 let alreadySent = sent
-                let delegate = UploadProgressDelegate { partSent, _ in
+                let (data, response) = try await sendPart(request, chunk) { partSent, _ in
                     guard size > 0 else { return }
                     progress?(min(1, Double(alreadySent + Int(partSent)) / Double(size)))
                 }
-                let (data, response) = try await sendPart(request, chunk, delegate: delegate)
                 guard (response as? HTTPURLResponse)?.statusCode == 200,
                       let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let etag = json["etag"] as? String else {
@@ -691,7 +648,7 @@ final class CloudUploader: NSObject {
             complete.setValue("application/json", forHTTPHeaderField: "Content-Type")
             complete.httpBody = try JSONSerialization.data(withJSONObject: ["parts": parts])
             completionSent = true
-            let (data, response) = try await URLSession.shared.data(for: complete)
+            let (data, response) = try await CloudTransport.data(for: complete)
             guard (response as? HTTPURLResponse)?.statusCode == 201 else {
                 throw CloudUploadError.serverError((response as? HTTPURLResponse)?.statusCode ?? 0,
                                                    String(data: data, encoding: .utf8) ?? "")
@@ -709,7 +666,7 @@ final class CloudUploader: NSObject {
                 abort.httpMethod = "DELETE"
                 abort.timeoutInterval = 30
                 abort.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                _ = try? await URLSession.shared.data(for: abort)
+                _ = try? await CloudTransport.data(for: abort)
                 if completionSent { try? await performDelete(uploadID: id, creds: creds) }
             }
             throw error
@@ -719,11 +676,11 @@ final class CloudUploader: NSObject {
     /// One part, tried up to three times when the network drops, so a long
     /// upload doesn't start over for one bad moment.
     nonisolated private static func sendPart(_ request: URLRequest, _ chunk: Data,
-                                             delegate: UploadProgressDelegate) async throws -> (Data, URLResponse) {
+                                             progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> (Data, URLResponse) {
         var attempt = 1
         while true {
             do {
-                return try await URLSession.shared.upload(for: request, from: chunk, delegate: delegate)
+                return try await CloudTransport.data(for: request, upload: chunk, onUpload: progress)
             } catch let error as URLError where error.code != .cancelled && attempt < 3 {
                 attempt += 1
                 try await Task.sleep(for: .seconds(2 * attempt))
@@ -802,25 +759,5 @@ extension CloudGalleryShare {
             let result = try await CloudUploader.multipartUpload(fileURL: file, size: size, metadata: metadata, creds: creds, progress: nil)
             return CloudGalleryShare.Item(id: result.id, url: result.url, mediaKey: result.mediaKey)
         }))
-    }
-}
-
-// MARK: - Upload Progress Delegate
-
-private final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, Sendable {
-    private let onProgress: @Sendable (Int64, Int64) -> Void
-
-    init(onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
-        self.onProgress = onProgress
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didSendBodyData bytesSent: Int64,
-        totalBytesSent: Int64,
-        totalBytesExpectedToSend: Int64
-    ) {
-        onProgress(totalBytesSent, totalBytesExpectedToSend)
     }
 }

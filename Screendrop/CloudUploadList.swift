@@ -141,6 +141,37 @@ nonisolated enum CloudUploadList {
         try decoder.decode(Page.self, from: data)
     }
 
+    static func list(workerBase: String, token: String, received: Bool, session: URLSession = .shared) async throws -> [CloudUpload] {
+        let uploads = try await offsetList(session: session, unavailable: .listUnavailable) { offset in
+            request(workerBase: workerBase, token: token, offset: offset, received: received)
+        } decode: { data in
+            let page = try decode(data)
+            return (page.uploads, page.next)
+        }
+        return deduplicated(uploads)
+    }
+
+    static func offsetList<Item>(session: URLSession = .shared, unavailable: CloudUploadError? = nil,
+                                 request: (Int) -> URLRequest?,
+                                 decode: (Data) throws -> (items: [Item], next: Int?)) async throws -> [Item] {
+        var items: [Item] = []
+        var offset: Int? = 0
+        var budget = CloudTransport.Pages()
+        while let current = offset {
+            try budget.start()
+            guard let request = request(current) else { throw CloudUploadError.invalidURL }
+            let (data, response) = try await CloudTransport.data(for: request, session: session)
+            if (response as? HTTPURLResponse)?.statusCode == 404, let unavailable { throw unavailable }
+            try CloudGalleryAPI.expect(200, data, response)
+            let page = try decode(data)
+            try budget.append(items: page.items.count, bytes: data.count, pageSize: pageSize)
+            items += page.items
+            // A stale or repeated offset ends the list.
+            offset = page.next.flatMap { $0 > current ? $0 : nil }
+        }
+        return items
+    }
+
     /// Offset pages can repeat an upload when a new one arrives between requests.
     static func deduplicated(_ uploads: [CloudUpload]) -> [CloudUpload] {
         var seen: Set<String> = []
@@ -163,7 +194,7 @@ nonisolated enum CloudUploadList {
 
     static func updatedUpload(_ request: URLRequest, id: String, password: String??,
                               session: URLSession = .shared) async throws -> CloudUpload? {
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await CloudTransport.data(for: request, session: session)
         guard let http = response as? HTTPURLResponse else { throw CloudUploadError.invalidResponse }
         if password != nil, http.url != request.url { throw CloudUploadError.passwordChangeUnconfirmed }
         if http.statusCode == 404 || http.statusCode == 405 { throw CloudUploadError.shareSettingsUnavailable }

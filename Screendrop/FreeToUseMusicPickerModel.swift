@@ -25,7 +25,7 @@ final class FreeToUseMusicPickerModel {
 
     init(api: FreeToUseMusicAPI = FreeToUseMusicAPI(), preview: FreeToUseMusicPreview? = nil) {
         self.api = api
-        self.preview = preview ?? FreeToUseMusicPreview()
+        self.preview = preview ?? FreeToUseMusicPreview(api: api)
     }
 
     func loadCategories() async {

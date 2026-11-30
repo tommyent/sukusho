@@ -400,15 +400,12 @@ struct CloudFeedThumbnail: View {
 private struct CommentAuthorAvatar: View {
     let comment: CloudComment
     let size: CGFloat
+    @State private var avatar: CGImage?
 
     var body: some View {
         Group {
-            if let link = comment.authorAvatar, let url = URL(string: link), url.scheme == "https" {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    initials
-                }
+            if let avatar {
+                Image(decorative: avatar, scale: 1).resizable().scaledToFill()
             } else {
                 initials
             }
@@ -416,6 +413,12 @@ private struct CommentAuthorAvatar: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .accessibilityHidden(true)
+        .task(id: comment.authorAvatar) {
+            avatar = nil
+            guard let link = comment.authorAvatar, let url = URL(string: link) else { return }
+            let loaded = await CloudThumbnails.avatar(at: url)
+            if !Task.isCancelled { avatar = loaded }
+        }
     }
 
     private var initials: some View {

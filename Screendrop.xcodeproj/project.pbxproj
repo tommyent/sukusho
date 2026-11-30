@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AE6200000000000000000001 /* Screendrop/CloudTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE6200000000000000000002 /* Screendrop/CloudTransport.swift */; };
 		0F7100000000000000000005 /* Screendrop/OptimizedMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F7100000000000000000006 /* Screendrop/OptimizedMark.swift */; };
 		0F7100000000000000000009 /* Screendrop/ScreenshotEditFileTransaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F710000000000000000000A /* Screendrop/ScreenshotEditFileTransaction.swift */; };
 		0F710000000000000000000B /* Screendrop/ScheduledOnce.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F710000000000000000000C /* Screendrop/ScheduledOnce.swift */; };
@@ -253,6 +254,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		AE6200000000000000000002 /* Screendrop/CloudTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/CloudTransport.swift; sourceTree = SOURCE_ROOT; };
 		AB0C00000000000000000001 /* sukusho-mcp */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "sukusho-mcp"; sourceTree = BUILT_PRODUCTS_DIR; };
 		0F7100000000000000000006 /* Screendrop/OptimizedMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/OptimizedMark.swift; sourceTree = SOURCE_ROOT; };
 		0F710000000000000000000A /* Screendrop/ScreenshotEditFileTransaction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ScreenshotEditFileTransaction.swift; sourceTree = SOURCE_ROOT; };
@@ -671,6 +673,7 @@
 				AA61000000000000000000F3 /* Screendrop/PixelInspection.swift */,
 				AA61000000000000000000F4 /* Screendrop/CloudCommentList.swift */,
 				AA61000000000000000000F5 /* Screendrop/CloudUploadList.swift */,
+				AE6200000000000000000002 /* Screendrop/CloudTransport.swift */,
 				AA61000000000000000000F6 /* Screendrop/CloudPreviewCache.swift */,
 				AA61000000000000000000F7 /* Screendrop/CaptureTagField.swift */,
 				AA61000000000000000000F8 /* Screendrop/CaptureTagStyles.swift */,
@@ -880,9 +883,6 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
-/* Begin PBXShellScriptBuildPhase section */
-/* End PBXShellScriptBuildPhase section */
-
 /* Begin PBXSourcesBuildPhase section */
 		316389192F9DC05A002A7AF3 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -1015,6 +1015,7 @@
 				AA610000000000000000008F /* Screendrop/PixelInspection.swift in Sources */,
 				AA6100000000000000000090 /* Screendrop/CloudCommentList.swift in Sources */,
 				AA6100000000000000000091 /* Screendrop/CloudUploadList.swift in Sources */,
+				AE6200000000000000000001 /* Screendrop/CloudTransport.swift in Sources */,
 				AA6100000000000000000092 /* Screendrop/CloudPreviewCache.swift in Sources */,
 				AA6100000000000000000093 /* Screendrop/CaptureTagField.swift in Sources */,
 				AA6100000000000000000094 /* Screendrop/CaptureTagStyles.swift in Sources */,

@@ -1,6 +1,9 @@
 import Foundation
 
 nonisolated struct FreeToUseMusicAPI: Sendable {
+    static let catalogue = CloudTransport.Destinations { $0.host?.lowercased() == "api.freetouse.com" }
+    static let media = CloudTransport.Destinations { $0.host?.lowercased().hasSuffix(".data.freetouse.com") == true }
+
     struct Category: Decodable, Identifiable, Hashable, Sendable {
         let id: String
         let name: String
@@ -45,9 +48,7 @@ nonisolated struct FreeToUseMusicAPI: Sendable {
         var displayName: String { "\(title) — \(artist)" }
         var credit: String { "“\(title)” by \(artist) · Music from Free To Use: https://freetouse.com/music" }
         var mp3URL: URL? {
-            guard let url = files.mp3, url.scheme == "https",
-                  let host = url.host, host.hasSuffix(".data.freetouse.com"),
-                  url.user == nil, url.password == nil, url.port == nil || url.port == 443 else { return nil }
+            guard let url = files.mp3, FreeToUseMusicAPI.media.check(url) else { return nil }
             return url
         }
         var isUsable: Bool {
@@ -70,8 +71,8 @@ nonisolated struct FreeToUseMusicAPI: Sendable {
         let pagination: Pagination
 
         var nextOffset: Int? {
-            let next = pagination.offset + data.count
-            return !data.isEmpty && next < pagination.count ? next : nil
+            let (next, overflow) = pagination.offset.addingReportingOverflow(data.count)
+            return !overflow && !data.isEmpty && next < pagination.count ? next : nil
         }
     }
 
@@ -107,8 +108,11 @@ nonisolated struct FreeToUseMusicAPI: Sendable {
     func categories() async throws -> [Category] {
         var result: [Category] = []
         var offset = 0
+        var pages = CloudTransport.Pages()
         repeat {
-            let page: Page<Category> = try await fetch(path: "music/categories/all", offset: offset, limit: 50)
+            try pages.start()
+            let (page, bytes): (Page<Category>, Int) = try await fetch(path: "music/categories/all", offset: offset, limit: 50)
+            try pages.append(items: page.data.count, bytes: bytes, pageSize: 50)
             result += page.data
             guard let next = page.nextOffset else { break }
             offset = next
@@ -125,7 +129,7 @@ nonisolated struct FreeToUseMusicAPI: Sendable {
         case .category(let category): path = "music/categories/\(category.id)/tracks"
         case .search(let text): path = "music/tracks/search"; query = text
         }
-        return try await fetch(path: path, query: query, offset: offset, limit: 25)
+        return try await fetch(path: path, query: query, offset: offset, limit: 25).0
     }
 
     static func request(path: String, query: String? = nil, offset: Int, limit: Int) -> URLRequest {
@@ -139,32 +143,35 @@ nonisolated struct FreeToUseMusicAPI: Sendable {
         return request
     }
 
-    private func fetch<Item>(path: String, query: String? = nil, offset: Int, limit: Int) async throws -> Page<Item> {
-        let (data, response) = try await session.data(for: Self.request(path: path, query: query, offset: offset, limit: limit))
+    private func fetch<Item>(path: String, query: String? = nil, offset: Int, limit: Int) async throws -> (Page<Item>, Int) {
+        let (data, response) = try await CloudTransport.data(
+            for: Self.request(path: path, query: query, offset: offset, limit: limit),
+            session: session, limit: 1 << 20, destinations: Self.catalogue
+        )
         try Task.checkCancellation()
         try Self.check(response)
         let page: Page<Item>
         do { page = try JSONDecoder().decode(Page<Item>.self, from: data) }
         catch { throw Failure.invalidResponse }
-        guard page.ok, page.pagination.offset == offset, page.pagination.count >= 0,
+        guard page.ok, page.pagination.offset == offset, page.pagination.count >= 0, page.data.count <= limit,
               !page.data.isEmpty || offset >= page.pagination.count else { throw Failure.invalidResponse }
-        return page
+        return (page, data.count)
     }
 
     func download(_ track: Track) async throws -> URL {
         guard track.isUsable, let url = track.mp3URL else { throw Failure.unavailableTrack }
-        let (temporaryURL, response) = try await session.download(from: url)
-        defer { try? FileManager.default.removeItem(at: temporaryURL) }
-        try Task.checkCancellation()
-        try Self.check(response)
-        guard ["audio/mpeg", "audio/mp3", "application/octet-stream"].contains(response.mimeType ?? ""),
-              (try temporaryURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0 else {
-            throw Failure.invalidAudio
+        return try await CloudTransport.download(for: URLRequest(url: url), session: session, limit: 128 << 20,
+                                                 destinations: Self.media) { temporaryURL, response in
+            try Self.check(response)
+            guard ["audio/mpeg", "audio/mp3", "application/octet-stream"].contains(response.mimeType ?? ""),
+                  (try temporaryURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0 else {
+                throw Failure.invalidAudio
+            }
+            let destination = FileManager.default.temporaryDirectory
+                .appendingPathComponent("freetouse-\(UUID().uuidString).mp3")
+            try FileManager.default.moveItem(at: temporaryURL, to: destination)
+            return destination
         }
-        let destination = FileManager.default.temporaryDirectory
-            .appendingPathComponent("freetouse-\(UUID().uuidString).mp3")
-        try FileManager.default.moveItem(at: temporaryURL, to: destination)
-        return destination
     }
 
     static func check(_ response: URLResponse) throws {

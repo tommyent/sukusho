@@ -21,15 +21,21 @@ final class FreeToUseMusicPreview {
     }
 
     @ObservationIgnored private let player: AVPlayer
+    @ObservationIgnored private let api: FreeToUseMusicAPI
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var previewFile: URL?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var statusObserver: NSKeyValueObservation?
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var seekID: UUID?
 
-    init(player: AVPlayer = AVPlayer()) { self.player = player }
+    init(player: AVPlayer = AVPlayer(), api: FreeToUseMusicAPI = FreeToUseMusicAPI()) {
+        self.player = player
+        self.api = api
+    }
 
     func toggle(_ track: FreeToUseMusicAPI.Track) {
-        guard track.isUsable, let url = track.mp3URL else { return }
+        guard track.isUsable else { return }
         if trackID == track.id {
             if isPlaying { player.pause(); isPlaying = false }
             else {
@@ -41,6 +47,27 @@ final class FreeToUseMusicPreview {
         }
         stop()
         trackID = track.id
+        isPlaying = true
+        // Play a bounded local file so AVPlayer cannot independently follow a media redirect.
+        loadTask = Task { [weak self, api] in
+            do {
+                let url = try await api.download(track)
+                guard !Task.isCancelled, let self else {
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
+                self.previewFile = url
+                self.playFile(url, track: track)
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.error = "Couldn't preview this track. Check your connection and retry."
+                self.isPlaying = false
+            }
+            self?.loadTask = nil
+        }
+    }
+
+    private func playFile(_ url: URL, track: FreeToUseMusicAPI.Track) {
         let item = AVPlayerItem(url: url)
         player.replaceCurrentItem(with: item)
         statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
@@ -68,8 +95,8 @@ final class FreeToUseMusicPreview {
                 self.isPlaying = false
             }
         }
-        player.play()
-        isPlaying = true
+        if position > 0 { seek(to: position) }
+        if isPlaying { player.play() }
     }
 
     func retry(_ track: FreeToUseMusicAPI.Track) {
@@ -97,6 +124,8 @@ final class FreeToUseMusicPreview {
     }
 
     func stop() {
+        loadTask?.cancel()
+        loadTask = nil
         player.pause()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
@@ -104,6 +133,8 @@ final class FreeToUseMusicPreview {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
         player.replaceCurrentItem(with: nil)
+        if let previewFile { try? FileManager.default.removeItem(at: previewFile) }
+        previewFile = nil
         trackID = nil
         position = 0
         selectionPosition = 0

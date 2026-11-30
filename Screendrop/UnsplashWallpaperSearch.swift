@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Observation
 import SwiftUI
 
@@ -47,7 +48,7 @@ final class UnsplashWallpaperSearch {
         errorMessage = nil
         searchTask = Task {
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await CloudTransport.data(for: request, limit: 1 << 20, destinations: UnsplashAPI.api)
                 try UnsplashAPI.check(response)
                 let photos = try UnsplashAPI.photos(from: data)
                 guard !Task.isCancelled else { return }
@@ -73,10 +74,12 @@ final class UnsplashWallpaperSearch {
         errorMessage = nil
         do {
             if let ping = UnsplashAPI.downloadPing(for: photo, accessKey: accessKey) {
-                _ = try? await URLSession.shared.data(for: ping)
+                _ = try? await CloudTransport.data(for: ping, limit: 64 << 10, destinations: UnsplashAPI.api)
             }
 
-            let (data, response) = try await URLSession.shared.data(from: photo.fullURL)
+            let (data, response) = try await CloudTransport.data(
+                for: URLRequest(url: photo.fullURL), limit: 24 << 20, destinations: UnsplashAPI.images
+            )
             try UnsplashAPI.check(response)
             guard response.mimeType?.hasPrefix("image/") == true else { throw UnsplashAPI.Failure.notAnImage }
             let directory = AnnotationWallpaperStore.wallpapersDirectory
@@ -88,6 +91,34 @@ final class UnsplashWallpaperSearch {
         } catch {
             errorMessage = error.localizedDescription
             return nil
+        }
+    }
+
+    nonisolated static func thumbnail(at url: URL) async -> CGImage? {
+        guard let (data, response) = try? await CloudTransport.data(
+            for: URLRequest(url: url), limit: 2 << 20, destinations: UnsplashAPI.images
+        ), (response as? HTTPURLResponse)?.statusCode == 200, response.mimeType?.hasPrefix("image/") == true,
+           let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 400,
+        ] as CFDictionary)
+    }
+}
+
+private struct UnsplashThumbnail: View {
+    let url: URL
+    @State private var image: CGImage?
+
+    var body: some View {
+        Group {
+            if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() }
+            else { Color.secondary.opacity(0.15) }
+        }
+        .task(id: url) {
+            let loaded = await UnsplashWallpaperSearch.thumbnail(at: url)
+            if !Task.isCancelled { image = loaded }
         }
     }
 }
@@ -164,11 +195,7 @@ struct UnsplashWallpaperSearchView: View {
                         Color.clear
                             .aspectRatio(1.35, contentMode: .fit)
                             .overlay {
-                                AsyncImage(url: photo.thumbURL) { image in
-                                    image.resizable().scaledToFill()
-                                } placeholder: {
-                                    Color.secondary.opacity(0.15)
-                                }
+                                UnsplashThumbnail(url: photo.thumbURL)
                             }
                             .clipShape(RoundedRectangle(cornerRadius: InspectorMetrics.tileRadius, style: .continuous))
                             .overlay {

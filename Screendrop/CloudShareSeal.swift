@@ -23,6 +23,7 @@ nonisolated enum CloudShareSeal {
     /// One seal is decrypted whole, in memory, in the recipient's tab.
     static let maxFileBytes = 32 * 1024 * 1024
     static let maxHeaderBytes = 4096
+    static let maxSealedBytes = maxFileBytes + maxHeaderBytes + 4 + 12 + 16
     /// Shown where the option can't be used: Studio, recordings, and files over the cap.
     static let unavailableNote = "End-to-end encryption is for images and files up to 32 MB for now."
 
@@ -63,6 +64,7 @@ nonisolated enum CloudShareSeal {
 
     /// A wrong key and altered bytes fail alike, by GCM's tag.
     static func open(_ combined: Data, key: String) throws -> Opened {
+        guard combined.count <= maxSealedBytes else { throw Failure.tooLarge }
         guard let keyData = decodedKey(key) else { throw Failure.wrongKey }
         let plaintext: Data
         do {
@@ -90,6 +92,7 @@ nonisolated enum CloudShareSeal {
         guard bytes.count == 4 else { throw Failure.unreadable }
         let length = bytes.reduce(0) { $0 << 8 | Int($1) }
         guard length <= maxHeaderBytes, 4 + length <= plaintext.count else { throw Failure.unreadable }
+        guard plaintext.count - 4 - length <= maxFileBytes else { throw Failure.tooLarge }
         let start = plaintext.startIndex
         let header = plaintext[(start + 4)..<(start + 4 + length)]
         guard String(data: header, encoding: .utf8) != nil,

@@ -388,8 +388,9 @@ struct FreeToUseMusicTests {
         let track = try firstTrack()
         let mp3 = try #require(track.mp3URL).absoluteString
         let before = try musicTemporaryFiles()
-        let preview = FreeToUseMusicPreview(player: SilentMusicPlayer())
-        let model = FreeToUseMusicPickerModel(api: client([mp3: (503, Data())]), preview: preview)
+        let api = client([mp3: (503, Data())])
+        let preview = FreeToUseMusicPreview(player: SilentMusicPlayer(), api: api)
+        let model = FreeToUseMusicPickerModel(api: api, preview: preview)
         defer { model.close() }
         preview.toggle(track)
         preview.updatePlaybackPosition(10, duration: track.duration)
