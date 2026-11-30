@@ -1878,6 +1878,42 @@ struct RecordingExportRegressionChecks {
         print("PASS: a moved recording with an unavailable legacy wallpaper renders, opens and saves without a wallpaper")
     }
 
+    /// A package from outside the Library names a readable file elsewhere on the Mac as its wallpaper.
+    /// The renderer and Studio must not use it, and a save must not copy it into the package.
+    static func externalWallpaperStaysOut(in directory: URL) async throws {
+        var outsideImage = wallpaperPNG
+        outsideImage.append(contentsOf: Array("outside the package".utf8)) // Still decodes as a PNG; its bytes are its own.
+        var problems: [String] = []
+        for (index, (name, bytes)) in [("outside-image.png", outsideImage), ("outside-key", Data("not a picture".utf8))].enumerated() {
+            let source = directory.appendingPathComponent(name)
+            try bytes.write(to: source)
+            let package = RecordingSession(directoryURL: directory.appendingPathComponent("external-wallpaper-\(index).sukushorec"))
+            try FileManager.default.createDirectory(at: package.directoryURL, withIntermediateDirectories: false)
+            try await movie(at: package.screenURL)
+            var style = RecordingStudioStyle()
+            style.background = .customWallpaper(AnnotationCustomWallpaper(url: source))
+            try package.writeEditDocument(RecordingEditDocument(style: style, zoomEnabled: false, zoomCues: []))
+
+            let configuration = try await RecordingSessionRenderer.makeConfiguration(for: package)
+            if configuration.style.background != .none { problems.append("the renderer used \(name)") }
+            let model = RecordingStudioModel(url: package.directoryURL)
+            await model.load()
+            defer { model.teardown() }
+            try check(model.isLoaded, "Studio did not open the external recording")
+            if model.style.background != .none { problems.append("Studio showed \(name)") }
+            model.style.padding = 0.07
+            model.flushDraft()
+            try check(model.saveProject(reportingFailure: false), "Studio could not save the external recording")
+            let media = (try? FileManager.default.contentsOfDirectory(at: package.mediaDirectoryURL, includingPropertiesForKeys: nil)) ?? []
+            if media.contains(where: { (try? Data(contentsOf: $0)) == bytes }) { problems.append("saving copied \(name) into media/") }
+            if case .customWallpaper(let path)? = package.loadEditDocument()?.style.background, path == source.path {
+                problems.append("the saved edit still names \(name)")
+            }
+        }
+        try check(problems.isEmpty, "An external package reached a file outside it: \(problems.joined(separator: "; "))")
+        print("PASS: an external package's absolute wallpaper, an image or not, stays out of the renderer, Studio and its saves")
+    }
+
     static func revertMediaCleanup(in directory: URL) throws {
         let session = RecordingSession(directoryURL: directory.appendingPathComponent("revert-media.sukushorec"))
         try FileManager.default.createDirectory(at: session.mediaDirectoryURL, withIntermediateDirectories: true)
@@ -2243,6 +2279,7 @@ struct RecordingExportRegressionChecks {
         try await canonicalStudioRegistry(in: directory)
         try await importedEvidence(in: directory)
         try await packageWallpaper(in: directory)
+        try await externalWallpaperStaysOut(in: directory)
         try revertMediaCleanup(in: directory)
         try await teardownReleasesUndoMedia(in: directory)
         try await chapterMarkerDrag(in: directory)
