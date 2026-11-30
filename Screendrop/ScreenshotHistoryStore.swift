@@ -430,8 +430,7 @@ final class ScreenshotHistoryStore {
 
     func setCloudURL(for fileURL: URL, cloudURL: String) {
         guard let index = index(for: fileURL) else { return }
-        items[index].cloudURL = cloudURL
-        items[index].updatedAt = Date()
+        items[index].setLibraryCloudURL(cloudURL)
         saveMetadata()
     }
 
@@ -511,9 +510,14 @@ final class ScreenshotHistoryStore {
         saveMetadata()
     }
 
-    func recordCloudUpload(id: UUID, cloudURL: String, redactions: [RecordingRedaction]?) {
-        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-        items[index].recordCloudUpload(url: cloudURL, redactions: redactions)
+    func recordCloudUpload(id: UUID, fileURL: URL, cloudURL: String,
+                           redactions: [RecordingRedaction]?, omitsNarration: Bool) {
+        // Preview uploads use the card’s ID, so fall back to the recording package’s History row.
+        let historyIndex = items.firstIndex { $0.id == id } ?? index(for: fileURL).flatMap {
+            items[$0].recordingSessionPath != nil ? $0 : nil
+        }
+        guard let index = historyIndex else { return }
+        items[index].recordCloudUpload(url: cloudURL, redactions: redactions, omitsNarration: omitsNarration)
         saveMetadata()
     }
 

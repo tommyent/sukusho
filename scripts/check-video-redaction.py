@@ -26,7 +26,9 @@ command = [
     "-module-name", "Screendrop", "-target", "arm64-apple-macos27.0", "-default-isolation", "MainActor",
     "-enable-upcoming-feature", "MemberImportVisibility",
     "-enable-upcoming-feature", "NonisolatedNonsendingByDefault", "-D", "DEBUG",
-    "-I", str(products), str(products / "DockProgress.o"), "@" + str(source_list), "-o", str(binary),
+    "-I", str(products), "-F", str(products), "-framework", "Sparkle",
+    "-Xlinker", "-rpath", "-Xlinker", str(products),
+    str(products / "DockProgress.o"), "@" + str(source_list), "-o", str(binary),
 ]
 with (build / "compile.log").open("w") as log:
     result = subprocess.run(command, cwd=repo, stdout=log, stderr=subprocess.STDOUT)

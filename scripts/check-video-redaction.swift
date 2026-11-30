@@ -159,6 +159,11 @@ struct VideoRedactionChecks {
     }
 
     static func frozenChapterSidecars(in home: URL) async throws {
+        struct SharedChapter: Decodable, Equatable {
+            let title: String
+            let start: Double
+        }
+
         let session = RecordingSession(directoryURL: home.appendingPathComponent("chapter-fixture.sukushorec"))
         try FileManager.default.createDirectory(at: session.directoryURL, withIntermediateDirectories: true)
         try session.writeCaptureManifest(CaptureManifest(duration: 3, pixelWidth: 384, pixelHeight: 216))
@@ -168,10 +173,16 @@ struct VideoRedactionChecks {
         var document = RecordingEditDocument(style: .init(), zoomEnabled: false, zoomCues: [],
             clipTimeline: .full(sourceDuration: 3), exportSettings: .init())
         try session.writeRenderStamp(document)
-        let original = CloudSidecarUploader.chapterData(sessionDirectory: session.directoryURL, uploadedFileURL: session.finalURL)
+        guard let original = CloudSidecarUploader.chapterData(sessionDirectory: session.directoryURL, uploadedFileURL: session.finalURL) else {
+            throw Failure.check("Original chapter payload missing")
+        }
         document.redactions = [.init(start: 0, end: 3, rect: CGRect(x: 0, y: 0, width: 0.5, height: 0.5))]
         try session.writeRenderStamp(document)
-        try check(CloudSidecarUploader.chapterData(sessionDirectory: session.directoryURL, uploadedFileURL: session.finalURL) == original,
+        guard let redacted = CloudSidecarUploader.chapterData(sessionDirectory: session.directoryURL, uploadedFileURL: session.finalURL) else {
+            throw Failure.check("Redacted chapter payload missing")
+        }
+        let decoder = JSONDecoder()
+        try check(decoder.decode([SharedChapter].self, from: redacted) == decoder.decode([SharedChapter].self, from: original),
                   "Redaction-only replacement changed chapters")
 
         let cut = RecordingClipTimeline(segments: [.init(sourceStart: 0, sourceEnd: 1, speed: 2), .init(sourceStart: 2, sourceEnd: 3)])
@@ -181,21 +192,24 @@ struct VideoRedactionChecks {
         // A newer draft must not change the cut whose movie is being uploaded.
         try session.writeDraftDocument(RecordingEditDocument(style: .init(), zoomEnabled: false, zoomCues: [],
             clipTimeline: .full(sourceDuration: 3), exportSettings: .init()))
-        guard let frozen = CloudSidecarUploader.chapterData(sessionDirectory: session.directoryURL, uploadedFileURL: session.finalURL),
-              let chapters = try JSONSerialization.jsonObject(with: frozen) as? [[String: Any]] else {
+        guard let frozen = CloudSidecarUploader.chapterData(sessionDirectory: session.directoryURL, uploadedFileURL: session.finalURL) else {
             throw Failure.check("Frozen chapter payload missing")
         }
-        try check(chapters.compactMap { $0["title"] as? String } == ["First", "Later"], "Cut chapter was retained")
-        try check(abs((chapters.last?["start"] as? Double ?? -1) - 0.7) < 0.000_001, "Cut/speed chapter time was not remapped")
+        let chapters = try decoder.decode([SharedChapter].self, from: frozen)
+        try check(chapters.map(\.title) == ["First", "Later"], "Cut chapter was retained")
+        try check(abs((chapters.last?.start ?? -1) - 0.7) < 0.000_001, "Cut/speed chapter time was not remapped")
         try session.updateProjectMetadata { $0.chapters = [] }
         try session.writeRenderStamp(nil)
 
-        try check(URLProtocol.registerClass(ChapterAssetProtocol.self), "Chapter transport fixture registration")
-        defer { URLProtocol.unregisterClass(ChapterAssetProtocol.self) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ChapterAssetProtocol.self]
+        let transport = URLSession(configuration: configuration)
+        defer { transport.invalidateAndCancel() }
         let revision = "replacements/abcd1234/frozen-cut"
         try await CloudSidecarUploader.uploadVideoSidecars(uploadID: "abcd1234", uploadedFileURL: session.finalURL,
             transcriptData: nil, chapterData: frozen, createdAt: .distantPast, mediaKey: revision, replacingVideo: true,
-            creds: CloudCredentials(workerURL: "https://chapter-upload.invalid", uploadToken: "synthetic-test-token"))
+            creds: CloudCredentials(workerURL: "https://chapter-upload.invalid", uploadToken: "synthetic-test-token"),
+            session: transport)
         guard let sent = ChapterAssetProtocol.payload() else { throw Failure.check("Chapter sidecar request missing") }
         try check(sent.mediaKey == revision && sent.body.contains("name=\"chapters\"")
                   && sent.body.contains(String(decoding: frozen, as: UTF8.self)), "Frozen chapters or media revision changed during sidecar upload")
@@ -245,9 +259,10 @@ struct VideoRedactionChecks {
         editor.seek(to: 0.5)
         editor.beginRedaction(); editor.workingVideoCropRect = bounds; editor.addRedaction()
         try check(editor.redactions.count == 1 && session.loadDraftDocument()?.redactions.count == 1, "Add/draft")
-        try check(editor.needsSharedVideoReplacement, "Legacy shared link must warn after Add")
+        let redactionReason = "The shared video doesn’t have your current redactions."
+        try check(editor.sharedVideoReplacementReason == redactionReason, "Legacy shared link must warn after Add")
         editor.undo(); try check(editor.redactions.isEmpty, "Undo redaction")
-        try check(!editor.needsSharedVideoReplacement, "Undo Add clears the notice")
+        try check(editor.sharedVideoReplacementReason == nil, "Undo Add clears the notice")
         editor.redo(); try check(editor.redactions.count == 1, "Redo redaction")
         var region = editor.redactions[0]
         region.end = 1.5; region.strength = 1
@@ -266,9 +281,10 @@ struct VideoRedactionChecks {
         let reopened = RecordingStudioModel(url: root)
         await reopened.load()
         try check(reopened.isLoaded && reopened.redactions == [region], "Reopen masks")
-        try check(reopened.needsSharedVideoReplacement, "Reopening must keep the stale-share notice")
-        ScreenshotHistoryStore.shared.recordCloudUpload(id: historyItem.id, cloudURL: sharedLink, redactions: [region])
-        try check(!reopened.needsSharedVideoReplacement, "Successful replacement clears the notice")
+        try check(reopened.sharedVideoReplacementReason == redactionReason, "Reopening must keep the stale-share notice")
+        ScreenshotHistoryStore.shared.recordCloudUpload(id: historyItem.id, fileURL: session.screenURL, cloudURL: sharedLink,
+                                                       redactions: [region], omitsNarration: false)
+        try check(reopened.sharedVideoReplacementReason == nil, "Successful replacement clears the notice")
         let storedItem = ScreenshotHistoryStore.shared.items.first { $0.id == historyItem.id }!
         let diskItems = try JSONDecoder().decode([ScreenshotHistoryItem].self, from: Data(contentsOf:
             ScreendropStorage.applicationSupportDirectory.appendingPathComponent("history.json")))
@@ -282,11 +298,11 @@ struct VideoRedactionChecks {
         try check(legacyHistory.cloudRedactions == nil && legacyHistory.cloudURL == sharedLink, "Legacy History still loads conservatively")
         var changedRegion = region; changedRegion.strength = 0.7
         reopened.updateRedaction(changedRegion)
-        try check(reopened.needsSharedVideoReplacement, "Editing a shared mask warns again")
+        try check(reopened.sharedVideoReplacementReason == redactionReason, "Editing a shared mask warns again")
         reopened.undo()
-        try check(!reopened.needsSharedVideoReplacement, "Undo to the uploaded masks clears the notice")
+        try check(reopened.sharedVideoReplacementReason == nil, "Undo to the uploaded masks clears the notice")
         ScreenshotHistoryStore.shared.setLibraryCloudURL(id: historyItem.id, cloudURL: nil)
-        try check(!reopened.needsSharedVideoReplacement, "Deleting the link clears the notice")
+        try check(reopened.sharedVideoReplacementReason == nil, "Deleting the link clears the notice")
         print("PASS shared-video notice add/undo/reopen/replace/edit/delete and History legacy/snapshot persistence")
         for _ in 0..<200 where reopened.isPreparingRedactionPreview { try await Task.sleep(for: .milliseconds(10)) }
         try check(reopened.screenPlayer.currentItem?.videoComposition != nil, "Studio preview filter missing")

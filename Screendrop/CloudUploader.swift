@@ -243,7 +243,8 @@ final class CloudUploader: NSObject {
                                       transcriptData: transcriptData, chapterData: frozenChapters,
                                       shareText: shareText, sealed: result.seal != nil, title: result.sharedTitle, mediaKey: result.mediaKey, creds: creds)
             }
-            ScreenshotHistoryStore.shared.recordCloudUpload(id: itemID, cloudURL: result.url, redactions: redactions)
+            ScreenshotHistoryStore.shared.recordCloudUpload(id: itemID, fileURL: fileURL, cloudURL: result.url,
+                                                           redactions: redactions, omitsNarration: result.omitsNarration)
             // The Library's storage bar; a video's sidecars land in the next reading.
             if replacingUploadID != nil { CloudLibraryModel.shared.refresh() }
             else { CloudLibraryModel.shared.refreshUsage() }

@@ -227,6 +227,10 @@ struct RecordingExportRegressionChecks {
         try check(CloudSidecarUploader.resolvedTitle("Typed share title", isSuggested: false,
                         omittingNarration: true, createdAt: date) == "Typed share title",
                   "A protected upload lost the title typed in Share Options")
+        ScreenshotHistoryStore.shared.removeTrashedItems(ids: [item.id])
+        try check(CloudUploader.videoShareDate(itemID: nil, fileURL: session.screenURL) != capturedAt
+                  && package.suggestedShareTitle(libraryTitle: "Narration title") == expectedTitle,
+                  "Studio looked up the recording date again after resolving its protected title")
 
         let bare = RecordingStudioModel(url: directory.appendingPathComponent("Fixture clip.mov"))
         defer { bare.teardown() }
@@ -242,6 +246,54 @@ struct RecordingExportRegressionChecks {
                   && options.shareMessage(omittingNarration: false) == "Draft from narration",
                   "Copy included a stale drafted message or dropped an allowed one")
         print("PASS: protected shares use the recording date, bare movies keep their filename, and Copy filters stale drafts")
+    }
+
+    static func cloudShareReplacementBanner(in directory: URL) async throws {
+        let session = RecordingSession(directoryURL: directory.appendingPathComponent("cloud-replace.sukushorec"))
+        try FileManager.default.createDirectory(at: session.directoryURL, withIntermediateDirectories: false)
+        try await movie(at: session.screenURL)
+        let history = ScreenshotHistoryStore.shared
+        await history.importRecordingSession(session)
+        guard let item = history.item(for: session.screenURL) else {
+            throw Failure(description: "Missing recording history fixture")
+        }
+        let model = RecordingStudioModel(url: session.directoryURL)
+        defer { model.teardown() }
+        await model.load()
+        try check(model.isLoaded && model.sharedVideoReplacementReason == nil,
+                  "An unshared recording offered Replace")
+
+        let link = "https://example.invalid/share"
+        history.setLibraryCloudURL(id: item.id, cloudURL: link)
+        try check(model.sharedVideoReplacementReason == nil, "An unchanged legacy share offered Replace")
+
+        let hiddenReason = "The share may still include narration you’ve turned off."
+        let restoredReason = "The share still omits narration you’ve turned back on."
+        let redactionReason = "The shared video doesn’t have your current redactions."
+        model.showsSubtitles = false
+        model.audioVolume = 0
+        try check(model.sharedVideoReplacementReason == hiddenReason,
+                  "Hiding and muting narration did not offer Replace for a legacy share")
+        model.addRedaction(atEditorTime: 1)
+        try check(model.sharedVideoReplacementReason == "\(redactionReason) \(hiddenReason)",
+                  "Replace did not explain both the redaction and narration changes")
+
+        history.recordCloudUpload(id: UUID(), fileURL: session.screenURL, cloudURL: link,
+                                  redactions: model.redactions, omitsNarration: true)
+        history.setCloudURL(for: session.screenURL, cloudURL: link)
+        try check(model.sharedVideoReplacementReason == nil, "History lost the protected share made with a preview ID")
+
+        model.showsSubtitles = true
+        try check(model.sharedVideoReplacementReason == restoredReason,
+                  "Turning narration back on did not offer Replace for a protected share")
+        history.recordCloudUpload(id: item.id, fileURL: session.screenURL, cloudURL: link,
+                                  redactions: model.redactions, omitsNarration: false)
+        try check(model.sharedVideoReplacementReason == nil, "A matching unprotected replacement still offered Replace")
+
+        model.showsSubtitles = false
+        history.setLibraryCloudURL(id: item.id, cloudURL: nil)
+        try check(model.sharedVideoReplacementReason == nil, "Deleting a stale link left Replace available")
+        print("PASS: the replacement banner explains both narration directions, legacy shares, and combined changes")
     }
 
     static func cloudShareNarrationFollowsAudioAndVisibility(in directory: URL) throws {
@@ -2526,6 +2578,7 @@ struct RecordingExportRegressionChecks {
             try await musicDelivery(in: directory)
             return
         }
+        try await cloudShareReplacementBanner(in: directory)
         try await cloudShareTitleAndDraft(in: directory)
         try cloudShareNarrationFollowsAudioAndVisibility(in: directory)
         try await savedCaptionsFollowAudioAndVisibility(in: directory)

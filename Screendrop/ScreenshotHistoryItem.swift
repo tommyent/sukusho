@@ -11,6 +11,7 @@ struct ScreenshotHistoryItem: Identifiable, Codable, Equatable, SavedMarkRow {
     var duration: Double?
     var cloudURL: String?
     var cloudRedactions: [RecordingRedaction]?
+    var cloudOmitsNarration: Bool?
     /// Whether this screenshot has an editable annotation sidecar document.
     var hasEdits: Bool
     /// Absolute path to the non-destructive recording package, when this video
@@ -31,7 +32,7 @@ struct ScreenshotHistoryItem: Identifiable, Codable, Equatable, SavedMarkRow {
     /// Every key but `librarySavedAt`, so history.json no longer carries it.
     enum CodingKeys: String, CodingKey {
         case id, createdAt, updatedAt, fileName, pixelWidth, pixelHeight, kind, duration, cloudURL, cloudRedactions,
-             hasEdits, recordingSessionPath, displayName, tags, source
+             cloudOmitsNarration, hasEdits, recordingSessionPath, displayName, tags, source
     }
 
     private enum LegacyKeys: String, CodingKey { case librarySavedAt }
@@ -52,6 +53,7 @@ struct ScreenshotHistoryItem: Identifiable, Codable, Equatable, SavedMarkRow {
         duration = try container.decodeIfPresent(Double.self, forKey: .duration)
         cloudURL = try container.decodeIfPresent(String.self, forKey: .cloudURL)
         cloudRedactions = try container.decodeIfPresent([RecordingRedaction].self, forKey: .cloudRedactions)
+        cloudOmitsNarration = try container.decodeIfPresent(Bool.self, forKey: .cloudOmitsNarration)
         hasEdits = try container.decodeIfPresent(Bool.self, forKey: .hasEdits) ?? false
         // Rows imported from Screendrop point at its folder; use this app's copy.
         recordingSessionPath = try container.decodeIfPresent(String.self, forKey: .recordingSessionPath)
@@ -104,14 +106,18 @@ struct ScreenshotHistoryItem: Identifiable, Codable, Equatable, SavedMarkRow {
     }
 
     mutating func setLibraryCloudURL(_ url: String?) {
-        if cloudURL != url { cloudRedactions = nil }
+        if cloudURL != url {
+            cloudRedactions = nil
+            cloudOmitsNarration = nil
+        }
         cloudURL = url
         updatedAt = .now
     }
 
-    mutating func recordCloudUpload(url: String, redactions: [RecordingRedaction]?) {
+    mutating func recordCloudUpload(url: String, redactions: [RecordingRedaction]?, omitsNarration: Bool) {
         cloudURL = url
         cloudRedactions = redactions
+        cloudOmitsNarration = omitsNarration
         updatedAt = .now
     }
 }

@@ -3646,10 +3646,11 @@ final class RecordingStudioModel {
         isApplyingDocument = false
     }
 
-    /// Every edit in the editor, as a storable document.
     private var replacementAudioFileName: String? {
         replacementAudio?.url.lastPathComponent ?? replacementAudioReference?.fileName
     }
+
+    @ObservationIgnored private lazy var protectedShareDate = CloudUploader.videoShareDate(itemID: nil, fileURL: screenURL)
 
     var omitsShareNarration: Bool {
         RecordingEditDocument.omitsNarration(showsSubtitles: showsSubtitles, audioVolume: Double(audioVolume),
@@ -3657,12 +3658,12 @@ final class RecordingStudioModel {
     }
 
     func suggestedShareTitle(libraryTitle: @autoclosure () -> String) -> String {
-        guard let session else { return projectDisplayName }
+        guard session != nil else { return projectDisplayName }
         guard omitsShareNarration else { return libraryTitle() }
-        return CloudSidecarUploader.defaultTitle(for: CloudUploader.videoShareDate(
-            itemID: historyItemID(for: session), fileURL: session.screenURL))
+        return CloudSidecarUploader.defaultTitle(for: protectedShareDate)
     }
 
+    /// Every edit in the editor, as a storable document.
     func currentDocument() -> RecordingEditDocument {
         var document = RecordingEditDocument(
             style: style,
@@ -7834,7 +7835,7 @@ final class RecordingStudioModel {
         case .finished: return "uploaded: edit it to upload again"
         case .idle, .failed: break
         }
-        if isLoaded, !isReadOnlyNewerFormat, !hasUnreadableDraft, needsSharedVideoReplacement {
+        if !isReadOnlyNewerFormat, !hasUnreadableDraft, sharedVideoReplacementReason != nil {
             return "replace or delete the shared video first"
         }
         return deliveryUnavailableReason
@@ -7854,9 +7855,19 @@ final class RecordingStudioModel {
         return ScreenshotHistoryStore.shared.items.first { $0.id == id }
     }
 
-    var needsSharedVideoReplacement: Bool {
-        sharedHistoryItem?.cloudURL != nil
-            && RecordingRedaction.needsSharedReplacement(redactions, shared: sharedHistoryItem?.cloudRedactions)
+    var sharedVideoReplacementReason: String? {
+        guard isLoaded, let item = sharedHistoryItem, item.cloudURL != nil else { return nil }
+        var reasons: [String] = []
+        if RecordingRedaction.needsSharedReplacement(redactions, shared: item.cloudRedactions) {
+            reasons.append("The shared video doesn’t have your current redactions.")
+        }
+        let omitsNarration = omitsShareNarration
+        if omitsNarration != (item.cloudOmitsNarration ?? false) {
+            reasons.append(omitsNarration
+                ? "The share may still include narration you’ve turned off."
+                : "The share still omits narration you’ve turned back on.")
+        }
+        return reasons.isEmpty ? nil : reasons.joined(separator: " ")
     }
 
     private var sharedUploadID: String? {

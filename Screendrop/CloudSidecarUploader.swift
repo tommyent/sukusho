@@ -65,7 +65,8 @@ nonisolated enum CloudSidecarUploader {
         omitsNarration: Bool = false,
         shareText: CloudShareText.Payload? = nil,
         sealed: Bool = false,
-        creds: CloudCredentials
+        creds: CloudCredentials,
+        session: URLSession = .shared
     ) async throws {
         var fields: [(name: String, value: String)] = []
         var files: [(name: String, filename: String, contentType: String, data: Data)] = []
@@ -101,11 +102,11 @@ nonisolated enum CloudSidecarUploader {
         let textFields = CloudShareText.fields(shareText, workerVersion: version, sealed: sealed)
         try Task.checkCancellation()
         do {
-            try await postAssets(uploadID: uploadID, fields: fields + textFields, files: files, mediaKey: mediaKey, creds: creds)
+            try await postAssets(uploadID: uploadID, fields: fields + textFields, files: files, mediaKey: mediaKey, creds: creds, session: session)
         } catch CloudUploadError.serverError(400, _) where !textFields.isEmpty {
             // A refused summary or translation mustn't cost the poster, transcript or a Replace.
             print("Summary or translated captions refused for \(uploadID); sending the rest without them")
-            try await postAssets(uploadID: uploadID, fields: fields, files: files, mediaKey: mediaKey, creds: creds)
+            try await postAssets(uploadID: uploadID, fields: fields, files: files, mediaKey: mediaKey, creds: creds, session: session)
         }
     }
 
@@ -372,7 +373,8 @@ nonisolated enum CloudSidecarUploader {
         fields: [(name: String, value: String)],
         files: [(name: String, filename: String, contentType: String, data: Data)],
         mediaKey: String?,
-        creds: CloudCredentials
+        creds: CloudCredentials,
+        session: URLSession
     ) async throws {
         guard !fields.isEmpty || !files.isEmpty else { return }
 
@@ -415,7 +417,7 @@ nonisolated enum CloudSidecarUploader {
             forHTTPHeaderField: "Content-Type"
         )
 
-        let (responseData, response) = try await CloudTransport.data(for: request, upload: body)
+        let (responseData, response) = try await CloudTransport.data(for: request, session: session, upload: body)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             let bodyText = String(data: responseData, encoding: .utf8) ?? ""
             throw CloudUploadError.serverError(

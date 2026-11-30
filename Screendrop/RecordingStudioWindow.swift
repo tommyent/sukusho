@@ -105,9 +105,9 @@ private struct RecordingStudioContent: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.orange.opacity(0.12))
                 }
-                if model.needsSharedVideoReplacement {
+                if let reason = model.sharedVideoReplacementReason {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("This recording is shared; the link still shows the unredacted version")
+                        Text(reason)
                         HStack {
                             Button("Delete link", role: .destructive) { confirmsSharedLinkDeletion = true }
                             Button("Replace shared video") { model.replaceSharedVideo() }
