@@ -196,8 +196,13 @@ struct AgentSocketTests {
             peer.send(["id": 1, "method": "tools/list", "params": [:]])
             replies.append(peer.line() ?? [:])
             peer.send(["id": 2, "method": "tools/call", "params": ["name": "library_search", "arguments": ["query": "receipt"]]])
-            replies.append(peer.line() ?? [:])
-            peer.send(["id": 3, "method": "tools/call", "params": ["name": "share", "arguments": ["ids": ["a"]]]])
+            let searchReply = peer.line() ?? [:]
+            replies.append(searchReply)
+            let result = searchReply["result"] as? [String: Any]
+            let content = result?["structuredContent"] as? [String: Any]
+            let items = content?["items"] as? [[String: Any]]
+            let captureID = items?.first?["id"] as? String ?? ""
+            peer.send(["id": 3, "method": "tools/call", "params": ["name": "share", "arguments": ["ids": [captureID]]]])
             replies.append(peer.line() ?? [:])
             peer.send(["id": 4, "method": "nope", "params": [:]])
             replies.append(peer.line() ?? [:])

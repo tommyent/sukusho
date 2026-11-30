@@ -9,11 +9,24 @@
 //
 
 import AppKit
+import CryptoKit
 
 // MARK: - What the backend works with
 
 nonisolated struct AgentItem: Sendable, Equatable {
+    private static let idKey = SymmetricKey(size: .bits256)
+
     let id: String
+    /// The wire ID is stable for this app process and cannot be used to recover the Library ID.
+    var opaqueID: String { Self.opaqueID(for: id) }
+
+    static func opaqueID(for id: String) -> String {
+        let code = HMAC<SHA256>.authenticationCode(for: Data(id.utf8), using: idKey)
+        return Data(code.prefix(16)).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
     /// The owner's own name for it, else when it was taken.
     let title: String
     /// The title Apple Intelligence wrote from the capture's text, when the owner hasn't named it:
@@ -73,7 +86,6 @@ nonisolated enum AgentCaptureOutcome: Sendable {
 nonisolated struct AgentPromptInfo: Sendable, Equatable {
     let folder: URL
     let title: String
-    let recording: String
     let time: Date
 }
 
@@ -93,6 +105,7 @@ protocol AgentBackend: AnyObject {
     func createFileRequest(_ draft: CloudFileRequestDraft) async throws -> CloudFileRequest
     /// After links changed or went (`deleted`: upload and gallery IDs): the Library's cards and Cloud pages catch up.
     func cloudDidChange(deleted: Set<String>, worker: String)
+    func latestAgentPromptMetadata() -> AgentPromptInfo?
     func latestAgentPrompt() -> AgentPromptInfo?
     func exportAgentPrompt(_ item: AgentItem, shouldPublish: @escaping @MainActor @Sendable () -> Bool) async throws -> AgentPromptInfo
     func capture(_ mode: AgentCaptureMode) async -> AgentCaptureOutcome
@@ -107,6 +120,13 @@ protocol AgentBackend: AnyObject {
     /// The popup's paste up to ⌘V (`ClipboardWriter.restore`); false when the clip couldn't be written, or
     /// `shouldWrite` said no just before the write.
     func restoreClip(_ entry: ClipboardEntry, shouldWrite: () -> Bool) async -> Bool
+}
+
+extension AgentBackend {
+    func libraryItem(opaqueID: String) -> AgentItem? {
+        guard opaqueID.utf8.count == 22 else { return nil }
+        return libraryItems().first { $0.opaqueID == opaqueID }
+    }
 }
 
 /// One question to the owner, in Sukusho's own window.
@@ -569,8 +589,8 @@ final class AgentToolbox {
     }
 
     private func find(_ id: String) throws -> AgentItem {
-        guard let item = backend.libraryItems().first(where: { $0.id == id }) else {
-            throw AgentToolError("No capture with id \(id). library_search lists them.")
+        guard let item = backend.libraryItem(opaqueID: id) else {
+            throw AgentToolError("Capture ID is unknown or expired. Run library_search again.")
         }
         return item
     }
@@ -578,7 +598,7 @@ final class AgentToolbox {
     /// A capture as tools return it. No file paths: the agent never gets the Library's files.
     static func summary(_ item: AgentItem) -> [String: Any] {
         var object: [String: Any] = [
-            "id": item.id, "title": item.title, "kind": item.kind, "created_at": iso(item.createdAt),
+            "id": item.opaqueID, "title": item.title, "kind": item.kind, "created_at": iso(item.createdAt),
             "width": item.width, "height": item.height, "tags": item.tags,
         ]
         if let duration = item.duration { object["duration_seconds"] = (duration * 10).rounded() / 10 }
@@ -997,17 +1017,25 @@ final class AgentToolbox {
 
     // MARK: Agent Prompt and capture
 
-    private func approveAgentPromptRead(_ session: AgentSession) async -> Approval? {
+    private func approveAgentPromptRead(_ session: AgentSession) async -> (Approval, AgentPromptInfo?)? {
         let approval = authorization(for: session)
+        let snapshot = backend.latestAgentPromptMetadata()
+        var details: [String] = []
+        if let snapshot {
+            details.append(snapshot.title.isEmpty ? Self.iso(snapshot.time) : String(snapshot.title.prefix(200)))
+        }
+        details.append("It can read the saved evidence from the last export. Export again to include newer edits.")
         let ask = AgentAsk(agent: session.agent, group: .agentPromptRead, action: "read the latest Agent Prompt",
-                           details: ["It can read the saved evidence from the last export. Export again to include newer edits."])
-        return await approve(.agentPromptRead, session: session, ask: ask) == nil ? nil : approval
+                           details: details)
+        return await approve(.agentPromptRead, session: session, ask: ask) == nil ? nil : (approval, snapshot)
     }
 
     private func agentPromptLatest(_ raw: [String: Any], session: AgentSession) async throws -> ToolResult {
         _ = try AgentArguments(raw, allowed: [])
-        guard let approval = await approveAgentPromptRead(session), isCurrent(approval), grants.checkAccess() else { return .denied }
-        guard let latest = backend.latestAgentPrompt() else { return ToolResult(object: ["status": "none"], summary: "none") }
+        guard let (approval, snapshot) = await approveAgentPromptRead(session), isCurrent(approval), grants.checkAccess()
+        else { return .denied }
+        guard let latest = backend.latestAgentPrompt(), latest == snapshot
+        else { return ToolResult(object: ["status": "none"], summary: "none") }
         return ToolResult(object: Self.prompt(latest), summary: "latest")
     }
 
@@ -1030,7 +1058,7 @@ final class AgentToolbox {
         let prompt = info.folder.appendingPathComponent("prompt.md").path
         return ["status": "ready", "written_at": iso(info.time), "folder": info.folder.path,
                 "prompt_path": prompt, "read_line": RecordingAgentPromptPlan.readLine(info.folder),
-                "untrusted": AgentUntrusted.wrap(["title": info.title, "recording": info.recording],
+                "untrusted": AgentUntrusted.wrap(["title": info.title],
                                                note: RecordingAgentPromptPlan.evidencePreamble.trimmingCharacters(in: .whitespacesAndNewlines))]
     }
 
@@ -1138,10 +1166,10 @@ final class AgentToolbox {
 
     private func readResource(_ uri: String, session: AgentSession) async -> Result<[String: Any], AgentToolError> {
         if uri == "sukusho://agent-prompt/latest" {
-            guard let approval = await approveAgentPromptRead(session), isCurrent(approval), grants.checkAccess() else {
+            guard let (approval, snapshot) = await approveAgentPromptRead(session), isCurrent(approval), grants.checkAccess() else {
                 return .failure(AgentToolError("Sukusho’s owner didn’t allow this."))
             }
-            guard let latest = backend.latestAgentPrompt(),
+            guard let latest = backend.latestAgentPrompt(), latest == snapshot,
                   let text = RecordingAgentPromptWriter.markdown(in: latest.folder) else {
                 return .failure(AgentToolError("Export an Agent Prompt to make evidence available."))
             }
@@ -1150,10 +1178,10 @@ final class AgentToolbox {
         let prefix = "sukusho://capture/"
         guard uri.hasPrefix(prefix) else { return .failure(AgentToolError("Unknown resource \(uri).")) }
         let id = String(uri.dropFirst(prefix.count))
-        let images = backend.libraryItems().filter(\.isImage)
-        let item = id == "latest" ? images.max { $0.createdAt < $1.createdAt } : images.first { $0.id == id }
-        guard let item, let jpeg = await backend.jpeg(of: item.fileURL, maxPixels: 1568) else {
-            return .failure(AgentToolError(id == "latest" ? "The Library has no screenshots." : "No screenshot with id \(id)."))
+        let item = id == "latest" ? backend.libraryItems().filter(\.isImage).max { $0.createdAt < $1.createdAt }
+            : backend.libraryItem(opaqueID: id)
+        guard let item, item.isImage, let jpeg = await backend.jpeg(of: item.fileURL, maxPixels: 1568) else {
+            return .failure(AgentToolError(id == "latest" ? "The Library has no screenshots." : "Screenshot ID is unknown or expired. Run library_search again."))
         }
         return .success(["contents": [["uri": uri, "mimeType": "image/jpeg", "blob": jpeg.base64EncodedString()]]])
     }

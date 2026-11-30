@@ -207,16 +207,27 @@ final class AgentLiveBackend: AgentBackend {
         Task { await FileRequestsModel.shared.refreshRequests() }
     }
 
-    func latestAgentPrompt() -> AgentPromptInfo? {
+    private static var latestAgentPromptFolder: URL? {
         let directory = RecordingAgentPromptWriter.directoryURL()
         guard let latest = RecordingAgentPromptWriter.latest(in: directory), latest.path.hasPrefix("/") else { return nil }
-        return Self.promptInfo(at: URL(fileURLWithPath: latest.path, isDirectory: true))
+        return URL(fileURLWithPath: latest.path, isDirectory: true)
+    }
+
+    func latestAgentPromptMetadata() -> AgentPromptInfo? {
+        guard let folder = Self.latestAgentPromptFolder,
+              let ownership = RecordingAgentPromptWriter.managedOwnership(of: folder, in: RecordingAgentPromptWriter.directoryURL())
+        else { return nil }
+        return AgentPromptInfo(folder: folder, title: ownership.title, time: ownership.time)
+    }
+
+    func latestAgentPrompt() -> AgentPromptInfo? {
+        Self.latestAgentPromptFolder.flatMap(Self.promptInfo)
     }
 
     private static func promptInfo(at folder: URL) -> AgentPromptInfo? {
         let directory = RecordingAgentPromptWriter.directoryURL()
         guard let ownership = RecordingAgentPromptWriter.evidenceOwnership(of: folder, in: directory) else { return nil }
-        return AgentPromptInfo(folder: folder, title: ownership.title, recording: ownership.recording, time: ownership.time)
+        return AgentPromptInfo(folder: folder, title: ownership.title, time: ownership.time)
     }
 
     /// The Library's Agent Prompt export, which also plays the ready chime.
