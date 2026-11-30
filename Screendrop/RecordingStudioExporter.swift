@@ -713,10 +713,17 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
             if tickEntry.hasVideo && provenance.editorRange == tickEntry.editorRange {
                 // A sparse sample can back many output frames. Time the mask
                 // on the playback clock, as Studio's preview does.
-                redactionInterval = tickEntry.sourceInterval(
+                let tick = tickEntry.sourceInterval(
                     at: editorCMTime,
                     frameDuration: timing.frameInterval
                 )
+                if CMTimeCompare(selectedSample.pts, editorCMTime) > 0 {
+                    // After a cut, the next decoded sample can appear before its timestamp.
+                    let sample = provenance.sourceInterval(at: selectedSample.pts, frameDuration: timing.frameInterval)
+                    redactionInterval = (min(tick.start, sample.start), max(tick.end, sample.end))
+                } else {
+                    redactionInterval = tick
+                }
             } else {
                 // Held frame during an uncovered empty video gap: mask based on
                 // the actual source moment of the pixels being displayed.

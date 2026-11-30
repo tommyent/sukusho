@@ -42,7 +42,7 @@ struct VideoRedactionChecks {
         guard try condition() else { throw Failure.check(message) }
     }
 
-    static func buffer(width: Int = 384, height: Int = 216) throws -> CVPixelBuffer {
+    static func buffer(width: Int = 384, height: Int = 216, hasDetailInMask: Bool = true) throws -> CVPixelBuffer {
         var result: CVPixelBuffer?
         try check(CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                                       [kCVPixelBufferIOSurfacePropertiesKey: [:], kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary,
@@ -54,14 +54,15 @@ struct VideoRedactionChecks {
         for y in 0..<height {
             for x in 0..<width {
                 let index = y * CVPixelBufferGetBytesPerRow(result) + x * 4
-                let value: UInt8 = (x / 3 + y / 3) % 2 == 0 ? 240 : 16
+                let checker: UInt8 = (x / 3 + y / 3) % 2 == 0 ? 240 : 16
+                let value: UInt8 = !hasDetailInMask && x < width / 2 && y < height / 2 ? 128 : checker
                 pixels[index] = value; pixels[index + 1] = value; pixels[index + 2] = value; pixels[index + 3] = 255
             }
         }
         return result
     }
 
-    static func movie(at url: URL, duration: Double = 3) async throws {
+    static func movie(at url: URL, duration: Double = 3, frames: [(time: Double, hasDetailInMask: Bool)]? = nil) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 384, AVVideoHeightKey: 216
@@ -70,11 +71,14 @@ struct VideoRedactionChecks {
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
         try check(writer.startWriting(), "Fixture writer start")
         writer.startSession(atSourceTime: .zero)
-        let source = try buffer()
         // Sparse capture: the same frame is held across both redaction boundaries.
-        for time in [0.0, duration - 0.1] {
+        let frames = frames ?? [(0, true), (duration - 0.1, true)]
+        let detailed = try buffer()
+        let plain = frames.allSatisfy { $0.hasDetailInMask } ? detailed : try buffer(hasDetailInMask: false)
+        for (time, hasDetailInMask) in frames {
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
-            try check(adaptor.append(source, withPresentationTime: CMTime(seconds: time, preferredTimescale: 600)), "Fixture append")
+            try check(adaptor.append(hasDetailInMask ? detailed : plain,
+                                     withPresentationTime: CMTime(seconds: time, preferredTimescale: 600)), "Fixture append")
         }
         writer.endSession(atSourceTime: CMTime(seconds: duration, preferredTimescale: 600))
         input.markAsFinished()
@@ -82,12 +86,16 @@ struct VideoRedactionChecks {
         try check(writer.status == .completed, "Fixture writer finish")
     }
 
-    static func image(_ url: URL, time: Double, composition: AVVideoComposition? = nil) async throws -> CGImage {
+    static func imageGenerator(_ url: URL, composition: AVVideoComposition? = nil) -> AVAssetImageGenerator {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.videoComposition = composition
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        return try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
+        return generator
+    }
+
+    static func image(_ url: URL, time: Double, composition: AVVideoComposition? = nil) async throws -> CGImage {
+        try await imageGenerator(url, composition: composition).image(at: CMTime(seconds: time, preferredTimescale: 600)).image
     }
 
     static func detail(_ image: CGImage, rect: CGRect) -> Double {
@@ -227,6 +235,68 @@ struct VideoRedactionChecks {
         try check(sent.mediaKey == revision && sent.body.contains("name=\"chapters\"")
                   && sent.body.contains(String(decoding: frozen, as: UTF8.self)), "Frozen chapters or media revision changed during sidecar upload")
         print("PASS frozen chapter sidecars: redaction-only unchanged, cuts/speed remapped, later draft/metadata ignored, revision-bound multipart verified")
+    }
+
+    static func earlySampleRedactions(in root: URL, style: RecordingStudioStyle, settings: VideoCompressionSettings) async throws {
+        let fixtures: [(name: String, frames: [(Double, Bool)], clips: [RecordingClipSegment], mask: Range<Double>)] = [
+            ("cut-early-next", [(0, false), (2.9, true)],
+             [.init(sourceStart: 0, sourceEnd: 0.8), .init(sourceStart: 1.2, sourceEnd: 3)], 2.85..<3),
+            ("cut-speed-early", [(0, false), (2, true), (2.1, false), (2.9, false)],
+             [.init(sourceStart: 0, sourceEnd: 1, speed: 2), .init(sourceStart: 1.5, sourceEnd: 3)], 1.95..<2.15),
+        ]
+        let interior = CGRect(x: 0.05, y: 0.05, width: 0.4, height: 0.4)
+        let outside = CGRect(x: 0.6, y: 0.6, width: 0.3, height: 0.3)
+        let bounds = CGRect(x: 0, y: 0, width: 0.5, height: 0.5)
+        var failures: [String] = []
+        defer { unsetenv("SCREENDROP_EXPORT_RENDERER") }
+
+        for fixture in fixtures {
+            let directory = root.appendingPathComponent("\(fixture.name).sukushorec")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let session = RecordingSession(directoryURL: directory)
+            try await movie(at: session.screenURL, frames: fixture.frames)
+            let detailedTime = fixture.frames.first { $0.1 }!.0
+            let control = try await image(session.screenURL, time: detailedTime)
+            let sourceDetail = detail(control, rect: interior)
+            let outsideDetail = detail(control, rect: outside)
+            try check(sourceDetail > 40 && outsideDetail > 40, "\(fixture.name): missing source detail")
+
+            let timeline = RecordingClipTimeline(segments: fixture.clips)
+            var document = RecordingEditDocument(style: style, zoomEnabled: false, zoomCues: [],
+                                                 clipTimeline: timeline, exportSettings: settings)
+            for (renderer, mode) in [("cpu", RecordingRedaction.Mode.blur), ("metal", .pixelate)] {
+                document.redactions = [.init(start: fixture.mask.lowerBound, end: fixture.mask.upperBound,
+                                             rect: bounds, mode: mode, strength: 1)]
+                try session.writeEditDocument(document)
+                var configuration = try await RecordingSessionRenderer.makeConfiguration(for: session)
+                configuration.exportSettings.container = renderer == "cpu" ? .mov : .mp4
+                setenv("SCREENDROP_EXPORT_RENDERER", renderer, 1)
+                let output = try await RecordingStudioExporter().export(configuration) { _ in }
+                let generator = imageGenerator(output)
+                var movieLeaks: [Int] = []
+                for index in 0..<Int((timeline.duration * 30).rounded()) {
+                    let frame = try await generator.image(at: CMTime(value: Int64(index), timescale: 30)).image
+                    if detail(frame, rect: interior) >= sourceDetail * 0.4 { movieLeaks.append(index) }
+                    try check(detail(frame, rect: outside) > outsideDetail * 0.7,
+                              "\(fixture.name) \(renderer): missing picture outside mask at frame \(index)")
+                }
+                let gif = directory.appendingPathComponent("\(renderer).gif")
+                try await RecordingGIFExport.write(movie: output, to: gif, frameRate: .fps10, width: .original)
+                let gifSource = CGImageSourceCreateWithURL(gif as CFURL, nil)!
+                var gifLeaks: [Int] = []
+                for index in 0..<CGImageSourceGetCount(gifSource) {
+                    let frame = CGImageSourceCreateImageAtIndex(gifSource, index, nil)!
+                    if detail(frame, rect: interior) >= sourceDetail * 0.4 { gifLeaks.append(index) }
+                }
+                let label = "\(fixture.name) \(renderer) \(mode)"
+                if movieLeaks.isEmpty && gifLeaks.isEmpty {
+                    print("PASS \(label): early sample masked in movie and GIF")
+                } else {
+                    failures.append("\(label): movie frames \(movieLeaks), GIF frames \(gifLeaks)")
+                }
+            }
+        }
+        try check(failures.isEmpty, "Unmasked early samples: \(failures.joined(separator: "; "))")
     }
 
     @MainActor static func main() async throws {
@@ -391,5 +461,6 @@ struct VideoRedactionChecks {
         do { _ = try await RecordingSessionRenderer.ensureDeliverable(for: session); throw Failure.check("Invalid region rendered") }
         catch is RecordingRedactionError { }
         print("PASS unreadable/invalid edits reject deliverable and poster; original bytes unchanged")
+        try await earlySampleRedactions(in: root, style: style, settings: settings)
     }
 }
