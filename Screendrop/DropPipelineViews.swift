@@ -433,10 +433,23 @@ struct DropPipelineRunCard: View {
     }
 
     private func summaryBanner(_ summary: DropPipelineRun.Summary) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: summary.isFailure ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+        let icon: String
+        let tint: Color
+        if case .stopped = run.phase {
+            icon = "stop.circle"
+            tint = Palette.secondaryLabel
+        } else if summary.isFailure {
+            icon = "exclamationmark.triangle.fill"
+            tint = Palette.warning
+        } else {
+            icon = "checkmark.circle.fill"
+            tint = Palette.success
+        }
+        return HStack(spacing: 6) {
+            Image(systemName: icon)
                 .font(.system(size: 12))
-                .foregroundStyle(summary.isFailure ? Palette.warning : Palette.success)
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
             Text("\(summary.title) · \(summary.detail)")
                 .font(DS.TypeScale.label.weight(.medium))
                 .foregroundStyle(Palette.label)
@@ -445,8 +458,7 @@ struct DropPipelineRunCard: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
-        .background((summary.isFailure ? Palette.warning : Palette.success).opacity(0.14),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     @ViewBuilder private func resultActions(_ summary: DropPipelineRun.Summary) -> some View {
@@ -621,9 +633,7 @@ private struct DropPipelineFileRowView: View {
                 .font(DS.TypeScale.caption)
                 .foregroundStyle(Palette.secondaryLabel)
         case .stopped:
-            Text("Stopped")
-                .font(DS.TypeScale.caption)
-                .foregroundStyle(Palette.secondaryLabel)
+            EmptyView()
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 12))
