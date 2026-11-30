@@ -18,53 +18,25 @@ struct AppearanceSettingsPane: View {
     /// The slot where Picture was chosen before there was any picture to show.
     @State private var pictureWaits: String?
     @CurrentTheme private var theme
-    @Environment(\.overGlassPicture) private var overGlassPicture
 
     var body: some View {
         Form {
             Section("Theme") {
-                if overGlassPicture {
-                    LabeledContent {
-                        InspectorSegmented(
-                            options: AppAppearance.allCases,
-                            isSelected: { $0 == mode },
-                            onTap: { mode = $0 },
-                            label: { Text($0.title).font(.system(size: 12, weight: .medium)) },
-                            height: 26,
-                            equalWidths: false
-                        )
-                        .fixedSize()
-                    } label: {
-                        SettingsControlLabel(
-                            "Mode",
-                            detail: "System follows macOS."
-                        )
-                    }
-                    .onChange(of: mode) { AppAppearance.apply() }
-                } else {
-                    SettingsControlLabel(
-                        "Mode",
-                        detail: "System follows macOS."
-                    ).control { label in
-                        Picker(selection: $mode) {
-                            ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
-                        } label: {
-                            label
-                        }
-                        .pickerStyle(.segmented)
-                        .fixedSize()
-                    }
-                    .onChange(of: mode) { AppAppearance.apply() }
+                LabeledContent {
+                    appearanceSegments("Mode", options: AppAppearance.allCases, selection: $mode, title: \.title)
+                } label: {
+                    SettingsControlLabel("Mode", detail: "System follows macOS.")
                 }
+                .onChange(of: mode) { AppAppearance.apply() }
                 themePicker("Light theme", dark: false, selection: $lightTheme)
                 themePicker("Dark theme", dark: true, selection: $darkTheme)
             }
 
             Section("Background") {
-                Picker("Applies to", selection: $destination) {
-                    ForEach(BackgroundDestination.allCases) { Text($0.rawValue).tag($0) }
+                LabeledContent("Applies to") {
+                    appearanceSegments("Applies to", options: BackgroundDestination.allCases,
+                                       selection: $destination, title: \.rawValue)
                 }
-                .pickerStyle(.segmented)
                 Text(destination == .app ? "Library, Settings, and other app windows." : "Image editor and Studio.")
                     .font(.caption).foregroundStyle(.secondary)
                 // This destination's, even when a picture copied in for it lands after Applies to has changed.
@@ -76,17 +48,17 @@ struct AppearanceSettingsPane: View {
                 Toggle("Use a different background at night", isOn: choices.usesNight)
                 .accessibilityLabel("Use a different background at night")
                 if choices.wrappedValue.usesNight {
-                    Picker("Edit background", selection: $editingNight) {
-                        Text("Day").tag(false)
-                        Text("Night").tag(true)
+                    LabeledContent("Edit background") {
+                        appearanceSegments("Edit background", options: [false, true], selection: $editingNight) {
+                            $0 ? "Night" : "Day"
+                        }
                     }
-                    .pickerStyle(.segmented)
                 }
                 let night = choices.wrappedValue.usesNight && editingNight
                 let choice = night ? choices.night : choices.day
                 let slot = destination.slot(night: night)
                 let option = pictureWaits == slot ? .picture : choice.wrappedValue.option
-                Picker("Style", selection: Binding(get: { option }, set: { picked in
+                let style = Binding(get: { option }, set: { picked in
                     LatestPick.for(slot).supersede()
                     if picked == .wallpaper { GlassPicture.askAboutDesktopPictures() }
                     var changed = choice.wrappedValue
@@ -97,10 +69,10 @@ struct AppearanceSettingsPane: View {
                         // Picture before any picture: its tiles, and the background stays as it is until one is picked.
                         pictureWaits = slot
                     }
-                })) {
-                    ForEach(WorkspaceBackground.Option.allCases) { Text($0.title).tag($0) }
+                })
+                LabeledContent("Style") {
+                    appearanceSegments("Style", options: WorkspaceBackground.Option.allCases, selection: style, title: \.title)
                 }
-                .pickerStyle(.segmented)
                 .onChange(of: choice.wrappedValue) { pictureWaits = nil }
                 if [.wallpaper, .transparent, .picture].contains(option) {
                     WorkspaceWallpaperSettings(choice: choice, option: option, destination: destination, identity: slot)
@@ -126,6 +98,30 @@ struct AppearanceSettingsPane: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .contentMargins(.top, 8, for: .scrollContent)
+    }
+
+    private func appearanceSegments<Option: Hashable>(
+        _ label: String,
+        options: [Option],
+        selection: Binding<Option>,
+        title: @escaping (Option) -> String
+    ) -> some View {
+        InspectorSegmented(
+            options: options,
+            isSelected: { $0 == selection.wrappedValue },
+            onTap: { option in
+                if option != selection.wrappedValue { selection.wrappedValue = option }
+            },
+            label: { Text(title($0)).font(DS.TypeScale.secondary.weight(.medium)).lineLimit(1) },
+            height: 26,
+            equalWidths: false
+        )
+        .accessibilityRepresentation {
+            Picker(label, selection: selection) {
+                ForEach(options, id: \.self) { Text(title($0)).tag($0) }
+            }
+            .pickerStyle(.segmented)
+        }
     }
 
     private func timePicker(_ title: String, minute: Binding<Int>, other: Int) -> some View {

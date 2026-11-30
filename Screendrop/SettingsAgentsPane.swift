@@ -30,7 +30,7 @@ struct AgentsSettingsPane: View {
             }
 
             if access.isEnabled {
-                Section("Add Sukusho to an app") {
+                Section("Add Sukusho to an App") {
                     HStack(alignment: .firstTextBaseline) {
                         Text(access.addCommand)
                             .font(.system(.callout, design: .monospaced))
@@ -55,7 +55,7 @@ struct AgentsSettingsPane: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Section("Connected now") {
+                Section("Connected Now") {
                     if access.server.sessions.isEmpty {
                         Text("No app is connected.").foregroundStyle(.secondary)
                     }
@@ -115,6 +115,7 @@ struct AgentsSettingsPane: View {
         .formStyle(.grouped)
         // As every other pane: the form's own ground would cover Glass's picture.
         .scrollContentBackground(.hidden)
+        .contentMargins(.top, 8, for: .scrollContent)
     }
 }
 
