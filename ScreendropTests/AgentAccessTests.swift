@@ -315,7 +315,7 @@ struct AgentToolArgumentTests {
         #expect((shared.object["untrusted"] as? [String: Any])?["title"] as? String == injected)
         let plain = await harness.call("share", ["ids": ["named"]])
         #expect(plain.object["title"] as? String == "Quarterly invoice")
-        #expect(plain.object["untrusted"] == nil)
+        #expect((plain.object["untrusted"] as? [String: Any])?["title"] == nil)
     }
 
     @Test func aDraftedMessageReachesTheAgentAsUntrustedBesideTheReadyDraft() async throws {
@@ -330,7 +330,8 @@ struct AgentToolArgumentTests {
         #expect(agentStatus(shared) == "shared")
         // Share Options offered Draft message from the recording's summary and chapters.
         #expect(harness.asker.asks.last?.messageSource == source)
-        let email = try #require(shared.object["email"] as? [String: Any])
+        let fields = try #require(shared.object["untrusted"] as? [String: Any])
+        let email = try #require(fields["email"] as? [String: Any])
         let untrusted = try #require(email["untrusted"] as? [String: Any])
         #expect(untrusted["message"] as? String == drafted)
         #expect(untrusted["note"] as? String == AgentUntrusted.note)
@@ -341,7 +342,8 @@ struct AgentToolArgumentTests {
         harness.asker.draftedMessage = nil
         let plain = await harness.call("share", ["ids": ["rec"]])
         #expect(agentStatus(plain) == "shared")
-        #expect((plain.object["email"] as? [String: Any])?["untrusted"] == nil)
+        let plainFields = try #require(plain.object["untrusted"] as? [String: Any])
+        #expect((plainFields["email"] as? [String: Any])?["untrusted"] == nil)
     }
 
     @Test func textReadFromACaptureIsUntrusted() async throws {
@@ -374,10 +376,11 @@ struct AgentToolArgumentTests {
         harness.addItem("a", title: "Bug <3>")
         let result = await harness.call("share", ["ids": ["a"], "expires_in_days": 7])
         #expect(agentStatus(result) == "shared")
-        #expect(result.object["url"] as? String == "https://share.example/v/up1")
+        let fields = try #require(result.object["untrusted"] as? [String: Any])
+        #expect(result.object["url"] == nil && fields["url"] as? String == "https://share.example/v/up1")
         #expect(result.object["has_password"] as? Bool == false)
         #expect(result.object["expires_at"] as? String == "1970-01-08T00:00:00Z")
-        let email = try #require(result.object["email"] as? [String: String])
+        let email = try #require(fields["email"] as? [String: String])
         #expect(email["text"]?.contains("https://share.example/v/up1") == true)
         #expect(email["html"]?.contains("Bug &lt;3&gt;") == true)
         #expect(email["html"]?.contains("<img src=\"https://share.example/api/image/up1\"") == true)
@@ -385,7 +388,8 @@ struct AgentToolArgumentTests {
         let mcp = result.mcp
         #expect((mcp["content"] as? [[String: Any]])?.first?["type"] as? String == "text")
         #expect(mcp["isError"] as? Bool == false)
-        #expect((mcp["structuredContent"] as? [String: Any])?["url"] as? String == "https://share.example/v/up1")
+        let structured = try #require(mcp["structuredContent"] as? [String: Any])
+        #expect((structured["untrusted"] as? [String: Any])?["url"] as? String == "https://share.example/v/up1")
     }
 
     @Test func emailBlocksSayPasswordAndExpiry() {
@@ -667,12 +671,14 @@ struct AgentGrantTests {
         #expect(harness.backend.shared.isEmpty && harness.backend.requestsCreated == 0)
     }
 
-    @Test func fileRequestsAskAndReturnTheirLink() async {
+    @Test func fileRequestsAskAndReturnTheirLink() async throws {
         let harness = AgentHarness()
         let result = await harness.call("file_request_create", ["message": "Logos", "expires_in_days": 30, "max_files": 5])
         #expect(agentStatus(result) == "created")
-        #expect(result.object["url"] as? String == "https://share.example/r/secret")
-        #expect((result.object["email"] as? [String: String])?["html"]?.contains("https://share.example/r/secret") == true)
+        let fields = try #require(result.object["untrusted"] as? [String: Any])
+        #expect(result.object["url"] == nil && fields["url"] as? String == "https://share.example/r/secret")
+        #expect(fields["message"] as? String == "Logos")
+        #expect((fields["email"] as? [String: String])?["html"]?.contains("https://share.example/r/secret") == true)
         #expect(harness.asker.asks.count == 1)
         #expect(harness.backend.requestsCreated == 1)
     }

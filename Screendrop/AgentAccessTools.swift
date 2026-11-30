@@ -275,8 +275,8 @@ final class AgentToolbox {
             guard let name = params["name"] as? String else { return .failure(AgentToolError("name is required.")) }
             let arguments = params["arguments"] as? [String: Any] ?? [:]
             let result = await call(name, arguments, session: session)
-            // A failed clipboard call logs its status alone: its message can echo what the caller sent, copied text included.
-            let summary = result.isError && name.hasPrefix("clipboard_") ? result.object["status"] as? String ?? "error" : result.summary
+            let statusOnly = result.isError && (Self.cloudTools.contains(name) || name.hasPrefix("clipboard_"))
+            let summary = statusOnly ? result.object["status"] as? String ?? "error" : result.summary
             log.add(agent: session.agent.displayName, tool: name, result: summary, now: now())
             return .success(result.mcp)
         default:
@@ -340,8 +340,33 @@ final class AgentToolbox {
         } catch let error as AgentToolError {
             return .error(error.message)
         } catch {
+            if Self.cloudTools.contains(name) { return .error(Self.cloudError(error)) }
             return .error(error.localizedDescription)
         }
+    }
+
+    private static let cloudTools: Set<String> = [
+        "share", "share_status", "links_list", "link_update", "link_delete", "file_request_create",
+        "file_requests_list", "file_request_close", "received_list", "received_download", "feedback_list",
+    ]
+
+    fileprivate static func cloudError(_ error: Error) -> String {
+        if let error = error as? AgentToolError { return error.message }
+        if let error = error as? CloudTransport.Failure { return error.localizedDescription }
+        if let error = error as? CloudUploadError {
+            switch error {
+            case .serverError(let status, _): return "Sukusho’s Cloud Worker returned HTTP \(status)."
+            case .passwordCleanupUnconfirmed, .encryptedLinkCleanupUnconfirmed:
+                return "Sukusho couldn’t verify the share or its removal. Check the Library’s Uploads page."
+            case .networkError: return "Sukusho couldn’t reach its Cloud Worker."
+            default: return error.localizedDescription
+            }
+        }
+        if error is CloudGalleryError {
+            return "Sukusho couldn’t share the gallery or remove all its images. Check the Library’s Uploads page."
+        }
+        if let error = error as? CloudPreviewError { return error.localizedDescription }
+        return "Sukusho couldn’t complete the Cloud request."
     }
 
     // MARK: Approval
@@ -557,7 +582,6 @@ final class AgentToolbox {
             "width": item.width, "height": item.height, "tags": item.tags,
         ]
         if let duration = item.duration { object["duration_seconds"] = (duration * 10).rounded() / 10 }
-        if let link = item.cloudURL { object["cloud_url"] = link }
         // Window titles come from other apps and web pages, and a model's title from the capture's text.
         var untrusted: [String: Any] = [:]
         if let source = item.source {
@@ -565,7 +589,12 @@ final class AgentToolbox {
             if let window = source.windowTitle { untrusted["window"] = window }
         }
         if let modelTitle = item.modelTitle { untrusted["title"] = modelTitle }
-        if !untrusted.isEmpty { object["untrusted"] = AgentUntrusted.wrap(untrusted) }
+        if let link = AgentUntrusted.cloudURL(item.cloudURL) {
+            untrusted["cloud_url"] = link
+            object["untrusted"] = AgentUntrusted.wrap(untrusted, note: AgentUntrusted.cloudNote)
+        } else if !untrusted.isEmpty {
+            object["untrusted"] = AgentUntrusted.wrap(untrusted)
+        }
         return object
     }
 
@@ -656,25 +685,30 @@ final class AgentToolbox {
         })
             : try await backend.shareGallery(items, settings: settings)
         backend.cloudDidChange(deleted: [], worker: cloud.workerBase)
-        var email: [String: Any] = AgentEmail.share(title: shared.title, url: shared.url, expiresAt: shared.expiresAt,
-                                                    hasPassword: shared.hasPassword, thumbnailURL: shared.thumbnailURL, count: items.count)
-        // The model wrote it from the capture's text and summary: outside text, kept out of the ready-made draft.
-        if let message = settings.message { email["untrusted"] = AgentUntrusted.wrap(["message": message]) }
         var object: [String: Any] = [
-            "status": "shared", "id": shared.id, "kind": shared.isGallery ? "gallery" : "upload", "url": shared.url,
-            "title": shared.title, "has_password": shared.hasPassword, "expires_at": shared.expiresAt.map(Self.iso) ?? NSNull(),
-            "email": email,
+            "status": "shared", "kind": shared.isGallery ? "gallery" : "upload",
+            "has_password": shared.hasPassword, "expires_at": shared.expiresAt.map(Self.iso) ?? NSNull(),
         ]
-        // A link named after a model's title carries that title as outside text.
-        if items.count == 1, let modelTitle = items[0].modelTitle, shared.title == modelTitle {
-            object["title"] = nil
-            object["untrusted"] = AgentUntrusted.wrap(["title": modelTitle])
+        object["id"] = Self.cloudID(shared.id)
+        let title = AgentUntrusted.cloudText(shared.title)
+        let thumbnail = AgentUntrusted.cloudURL(shared.thumbnailURL)
+        var fields: [String: Any] = [:]
+        if shared.isGallery || items.first?.modelTitle == shared.title { fields["title"] = title }
+        else { object["title"] = title }
+        fields["thumbnail_url"] = thumbnail
+        if let url = AgentUntrusted.cloudURL(shared.url) {
+            fields["url"] = url
+            var email: [String: Any] = AgentEmail.share(title: title, url: url, expiresAt: shared.expiresAt,
+                                                       hasPassword: shared.hasPassword, thumbnailURL: thumbnail, count: items.count)
+            // Model-generated text stays outside the draft body.
+            if let message = settings.message { email["untrusted"] = AgentUntrusted.wrap(["message": AgentUntrusted.cloudText(message)]) }
+            fields["email"] = email
+            if url.contains("#") {
+                object["note"] = "End-to-end encrypted: the key is the part after #, so send the whole link. The server can’t open it."
+            }
         }
-        if let thumbnail = shared.thumbnailURL { object["thumbnail_url"] = thumbnail }
+        object["untrusted"] = AgentUntrusted.wrap(fields, note: AgentUntrusted.cloudNote)
         if shared.isGallery { object["images"] = items.count }
-        if shared.url.contains("#") {
-            object["note"] = "End-to-end encrypted: the key is the part after #, so send the whole link. The server can’t open it."
-        }
         return ToolResult(object: object, summary: shared.isGallery ? "gallery of \(items.count)" : "shared")
     }
 
@@ -713,26 +747,35 @@ final class AgentToolbox {
 
     static func link(_ upload: CloudUpload) -> [String: Any] {
         var object: [String: Any] = [
-            "id": upload.id, "kind": upload.isGallery ? "gallery" : upload.isReceived ? "received" : upload.mediaType,
+            "kind": upload.isGallery ? "gallery" : upload.isReceived ? "received" : upload.isVideo ? "video"
+                : upload.mediaType == "image" ? "image" : "file",
             "created_at": iso(upload.createdAt), "expires_at": upload.expiresAt.map(iso) ?? NSNull(),
             "has_password": upload.hasPassword ?? false,
         ]
-        if !upload.isReceived { object["url"] = upload.url }
+        object["id"] = cloudID(upload.id)
         if let views = upload.views { object["views"] = views }
         if let count = upload.commentCount { object["comments"] = count }
         if let count = upload.likeCount { object["likes"] = count }
         if let size = upload.size { object["size_bytes"] = size }
-        if let gallery = upload.galleryId { object["gallery_id"] = gallery }
-        if let images = upload.galleryItemIDs { object["image_ids"] = images }
+        object["gallery_id"] = cloudID(upload.galleryId)
+        if let images = upload.galleryItemIDs { object["image_ids"] = images.prefix(CloudGalleryAPI.maxImages).compactMap(cloudID) }
         if upload.encrypted == true { object["encrypted"] = true }
         if upload.isReceived {
-            object["request_id"] = upload.requestId
-            // The client named the file.
-            object["untrusted"] = AgentUntrusted.wrap(["filename": upload.filename, "title": upload.title ?? NSNull()])
+            object["request_id"] = cloudID(upload.requestId)
+            object["untrusted"] = AgentUntrusted.wrap([
+                "filename": AgentUntrusted.cloudText(upload.filename), "title": upload.title.map(AgentUntrusted.cloudText) ?? NSNull(),
+            ])
         } else {
-            object["title"] = upload.title ?? upload.filename
+            var fields: [String: Any] = ["title": AgentUntrusted.cloudText(upload.title ?? upload.filename)]
+            fields["url"] = AgentUntrusted.cloudURL(upload.url)
+            object["untrusted"] = AgentUntrusted.wrap(fields, note: AgentUntrusted.cloudNote)
         }
         return object
+    }
+
+    private static func cloudID(_ id: String?) -> String? {
+        guard let id, CloudShareID.isSafeID(id) else { return nil }
+        return id
     }
 
     private func linkUpdate(_ raw: [String: Any], _ session: AgentSession) async throws -> ToolResult {
@@ -827,22 +870,34 @@ final class AgentToolbox {
     private func createRequest(_ draft: CloudFileRequestDraft, cloud: AgentCloud) async throws -> ToolResult {
         guard cloud.matchesAccount(backend.cloud) else { throw Self.cloudChanged }
         let created = try await backend.createFileRequest(draft)
-        guard let url = created.url else { throw AgentToolError("The Worker made the request but sent no link.") }
-        return ToolResult(object: [
-            "status": "created", "id": created.id, "url": url, "message": created.message, "expires_at": Self.iso(created.expiresAt),
+        guard let url = AgentUntrusted.cloudURL(created.url) else { throw AgentToolError("The Worker made the request but sent no usable link.") }
+        let message = AgentUntrusted.cloudText(created.message)
+        var object: [String: Any] = [
+            "status": "created", "expires_at": Self.iso(created.expiresAt),
             "has_password": created.hasPassword, "max_files": created.maxFiles, "max_file_bytes": created.maxFileBytes,
             "max_total_bytes": created.maxTotalBytes,
-            "email": AgentEmail.fileRequest(url: url, message: created.message, expiresAt: created.expiresAt, hasPassword: created.hasPassword),
-        ], summary: "created")
+            "untrusted": AgentUntrusted.wrap([
+                "url": url, "message": message,
+                "email": AgentEmail.fileRequest(url: url, message: message, expiresAt: created.expiresAt, hasPassword: created.hasPassword),
+            ], note: AgentUntrusted.cloudNote),
+        ]
+        object["id"] = Self.cloudID(created.id)
+        return ToolResult(object: object, summary: "created")
     }
 
     private func fileRequestsList(_ raw: [String: Any]) async throws -> ToolResult {
         _ = try AgentArguments(raw, allowed: [])
         let requests = try await cloud().fileRequests()
         return ToolResult(object: ["count": requests.count, "requests": requests.map { request in
-            ["id": request.id, "message": request.message, "has_password": request.hasPassword, "expires_at": Self.iso(request.expiresAt),
-             "max_files": request.maxFiles, "files_received": request.filesReceived, "bytes_received": request.bytesReceived,
-             "max_total_bytes": request.maxTotalBytes] as [String: Any]
+            var fields: [String: Any] = ["message": AgentUntrusted.cloudText(request.message)]
+            fields["url"] = AgentUntrusted.cloudURL(request.url)
+            var object: [String: Any] = [
+                "has_password": request.hasPassword, "expires_at": Self.iso(request.expiresAt),
+                "max_files": request.maxFiles, "files_received": request.filesReceived, "bytes_received": request.bytesReceived,
+                "max_total_bytes": request.maxTotalBytes, "untrusted": AgentUntrusted.wrap(fields, note: AgentUntrusted.cloudNote),
+            ]
+            object["id"] = Self.cloudID(request.id)
+            return object
         }], summary: "\(requests.count) open")
     }
 
@@ -888,8 +943,10 @@ final class AgentToolbox {
         var saved: [[String: Any]] = []
         for file in targets {
             // Never over a file already there; the name is made safe and numbered.
-            let url = try await ReceivedFiles.download(file, workerBase: cloud.workerBase, token: cloud.token, into: folder)
-            saved.append(["id": file.id, "path": url.path])
+            let url = try await ReceivedFiles.download(file, workerBase: cloud.workerBase, token: cloud.token, into: folder, session: cloud.session)
+            var result: [String: Any] = ["untrusted": AgentUntrusted.wrap(["path": AgentUntrusted.cloudText(url.path)], note: AgentUntrusted.cloudNote)]
+            result["id"] = Self.cloudID(file.id)
+            saved.append(result)
         }
         return ToolResult(object: ["status": "downloaded", "files": saved,
                                    "note": "Files from clients aren’t scanned for malware; they’re marked as downloaded from the internet."],
@@ -908,17 +965,25 @@ final class AgentToolbox {
         let likes = try await cloud.likes().filter { keep($0.createdAt, $0.uploadId) }
         return ToolResult(object: [
             "comments": comments.map { comment in
-                var object: [String: Any] = [
-                    "id": comment.id, "upload_id": comment.uploadId, "created_at": Self.iso(comment.createdAt),
-                    "upload": ["title": comment.upload.title ?? comment.upload.filename, "url": comment.upload.shareUrl],
-                    "untrusted": AgentUntrusted.wrap(["author": comment.authorName, "text": comment.text]),
-                ]
+                var object: [String: Any] = ["created_at": Self.iso(comment.createdAt)]
+                object["id"] = Self.cloudID(comment.id)
+                object["upload_id"] = Self.cloudID(comment.uploadId)
+                var upload = ["title": AgentUntrusted.cloudText(comment.upload.title ?? comment.upload.filename)]
+                upload["url"] = AgentUntrusted.cloudURL(comment.upload.shareUrl)
+                object["untrusted"] = AgentUntrusted.wrap([
+                    "author": AgentUntrusted.cloudText(comment.authorName), "text": AgentUntrusted.cloudText(comment.text), "upload": upload,
+                ], note: AgentUntrusted.cloudNote)
                 if let at = comment.timestamp { object["video_seconds"] = at }
                 return object
             },
             "likes": likes.map { like in
-                ["id": like.id, "upload_id": like.uploadId, "created_at": Self.iso(like.createdAt),
-                 "upload": ["title": like.uploadName, "url": like.upload.shareUrl]] as [String: Any]
+                var upload = ["title": AgentUntrusted.cloudText(like.uploadName)]
+                upload["url"] = AgentUntrusted.cloudURL(like.upload.shareUrl)
+                var object: [String: Any] = ["created_at": Self.iso(like.createdAt)]
+                object["id"] = Self.cloudID(like.id)
+                object["upload_id"] = Self.cloudID(like.uploadId)
+                object["untrusted"] = AgentUntrusted.wrap(["upload": upload], note: AgentUntrusted.cloudNote)
+                return object
             },
         ], summary: "\(comments.count) comments, \(likes.count) likes")
     }
@@ -1228,7 +1293,7 @@ final class AgentHandoff {
             } catch is AgentApprovalEnded {
                 state = .cancelled
             } catch {
-                state = .failed(error.localizedDescription)
+                state = .failed(AgentToolbox.cloudError(error))
             }
         }
     }
@@ -1267,20 +1332,7 @@ nonisolated struct AgentCloud: Sendable {
     func version() async -> String? { await CloudGalleryAPI.workerVersion(workerBase: workerBase, session: session) }
 
     func uploads(received: Bool = false) async throws -> [CloudUpload] {
-        var uploads: [CloudUpload] = []
-        var offset: Int? = 0
-        while let current = offset {
-            guard let request = CloudUploadList.request(workerBase: workerBase, token: token, offset: current, received: received) else {
-                throw CloudUploadError.invalidURL
-            }
-            let (data, response) = try await session.data(for: request)
-            try CloudGalleryAPI.expect(200, data, response)
-            let page = try CloudUploadList.decode(data)
-            uploads += page.uploads
-            // Only forward, so a confused Worker can't loop the app.
-            offset = page.next.flatMap { $0 > current ? $0 : nil }
-        }
-        return CloudUploadList.deduplicated(uploads)
+        try await CloudUploadList.list(workerBase: workerBase, token: token, received: received, session: session)
     }
 
     func galleries() async throws -> [CloudGallery] {
@@ -1292,7 +1344,7 @@ nonisolated struct AgentCloud: Sendable {
                                                          expiresAt: expiresAt, allowAnonymousComments: anonymousComments) else {
             throw CloudUploadError.invalidURL
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await CloudTransport.data(for: request, session: session)
         try CloudGalleryAPI.expect(200, data, response)
         return try? CloudUploadList.decodeUpload(data)
     }
@@ -1301,7 +1353,7 @@ nonisolated struct AgentCloud: Sendable {
         guard let request = CloudGalleryAPI.deleteUploadRequest(workerBase: workerBase, token: token, uploadID: id) else {
             throw CloudUploadError.invalidURL
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await CloudTransport.data(for: request, session: session)
         if (response as? HTTPURLResponse)?.statusCode == 404 { return }
         try CloudGalleryAPI.expect(200, data, response)
     }
@@ -1312,7 +1364,7 @@ nonisolated struct AgentCloud: Sendable {
 
     func fileRequests() async throws -> [CloudFileRequest] {
         guard let request = CloudFileRequestAPI.listRequest(workerBase: workerBase, token: token) else { throw CloudUploadError.invalidURL }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await CloudTransport.data(for: request, session: session)
         try CloudGalleryAPI.expect(200, data, response)
         return try CloudFileRequestAPI.decodeList(data)
     }
@@ -1321,7 +1373,7 @@ nonisolated struct AgentCloud: Sendable {
         guard let request = CloudFileRequestAPI.createRequest(workerBase: workerBase, token: token, draft: draft) else {
             throw CloudUploadError.invalidURL
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await CloudTransport.data(for: request, session: session)
         try CloudGalleryAPI.expect(201, data, response)
         return try CloudFileRequestAPI.decodeCreated(data)
     }
@@ -1330,7 +1382,7 @@ nonisolated struct AgentCloud: Sendable {
         guard let request = CloudFileRequestAPI.closeRequest(workerBase: workerBase, token: token, id: id) else {
             throw CloudUploadError.invalidURL
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await CloudTransport.data(for: request, session: session)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { try CloudGalleryAPI.expect(200, data, response); return }
     }
@@ -1351,16 +1403,7 @@ nonisolated struct AgentCloud: Sendable {
 
     private func feed<Item: CloudFeedItem>(_ makeRequest: (Int) -> URLRequest?,
                                            decode: (Data) throws -> (items: [Item], next: Int?)) async throws -> [Item] {
-        var items: [Item] = []
-        var offset: Int? = 0
-        while let current = offset {
-            guard let request = makeRequest(current) else { throw CloudUploadError.invalidURL }
-            let (data, response) = try await session.data(for: request)
-            try CloudGalleryAPI.expect(200, data, response)
-            let page = try decode(data)
-            items += page.items
-            offset = page.next.flatMap { $0 > current ? $0 : nil }
-        }
+        let items = try await CloudUploadList.offsetList(session: session, request: makeRequest, decode: decode)
         var seen: Set<String> = []
         return items.filter { seen.insert($0.id).inserted }
     }

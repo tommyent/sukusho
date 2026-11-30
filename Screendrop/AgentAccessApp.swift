@@ -185,7 +185,7 @@ final class AgentLiveBackend: AgentBackend {
     func createFileRequest(_ draft: CloudFileRequestDraft) async throws -> CloudFileRequest {
         let model = FileRequestsModel.shared
         guard let created = await model.create(draft) else {
-            throw AgentToolError(model.errorMessage ?? "Sukusho couldn’t make the request.")
+            throw AgentToolError("Sukusho couldn’t make the file request. Check the Library’s File Requests page.")
         }
         return created
     }
