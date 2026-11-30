@@ -268,8 +268,8 @@ struct ClipboardListRow: View {
         } line1: {
             Text(ClipboardList.cardTitle(of: entry) ?? ClipboardList.title(of: entry))
                 .font(ClipboardList.looksLikeCode(entry)
-                    ? .system(size: 12, weight: .medium, design: .monospaced)
-                    : .system(size: 13, weight: .medium))
+                    ? DS.TypeScale.body.monospaced()
+                    : DS.TypeScale.body)
                 .lineLimit(1)
                 .truncationMode(.tail)
         } line2: {

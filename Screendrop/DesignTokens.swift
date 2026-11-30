@@ -33,11 +33,13 @@ enum DS {
     /// Text roles, smallest first, on macOS's own text sizes.
     enum TypeScale {
         static let caption = Font.system(size: 10)
+        static let badge = Font.system(size: 10, weight: .medium)
         static let label = Font.system(size: 11)
         static let labelMedium = Font.system(size: 11, weight: .medium)
         static let labelSemibold = Font.system(size: 11, weight: .semibold)
         static let secondary = Font.system(size: 12)
         static let body = Font.system(size: 13)
+        static let cardTitle = Font.system(size: 13, weight: .medium)
         static let headline = Font.system(size: 13, weight: .semibold)
         static let title = Font.system(size: 15, weight: .semibold)
     }

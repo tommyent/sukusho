@@ -495,7 +495,7 @@ struct CommentInspector: View {
                     CloudFeedThumbnail(isVideo: comment.isVideo, upload: upload, local: cloud.localItems[comment.uploadId])
                         .aspectRatio(1.45, contentMode: .fit)
                         .clipShape(.rect(cornerRadius: 11))
-                    Text(comment.uploadName).font(.system(size: 13, weight: .medium)).lineLimit(2).truncationMode(.middle)
+                    Text(comment.uploadName).font(DS.TypeScale.body).lineLimit(2).truncationMode(.middle)
                     let link = CloudShareLinks.shown(comment.upload.shareUrl, uploadID: comment.uploadId, encrypted: comment.upload.encrypted == true)
                     Text(link.link).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
                     if link.missingKey {

@@ -797,7 +797,7 @@ struct LibraryCellContent: View {
                                                saveAction: item.isSaved ? nil : { CaptureLibraryModel.shared.moveToSaved([item]) },
                                                saveDisabled: CaptureLibraryModel.shared.isBusy, capture: item) {
                                 if isRenaming(item) {
-                                    CaptureNameField(id: item.id, location: .card, font: .system(size: 13, weight: .medium),
+                                    CaptureNameField(id: item.id, location: .card, font: DS.TypeScale.cardTitle,
                                                      placeholder: item.gridTitle)
                                 } else {
                                     Text(item.gridTitle).onGeometryChange(for: CGRect.self) {
@@ -868,10 +868,10 @@ struct LibraryCellContent: View {
         } line1: {
             HStack(spacing: 5) {
                 if isRenaming(item) {
-                    CaptureNameField(id: item.id, location: .card, font: .system(size: 13, weight: .medium), placeholder: item.gridTitle)
+                    CaptureNameField(id: item.id, location: .card, font: DS.TypeScale.body, placeholder: item.gridTitle)
                 } else {
                     Text(item.gridTitle)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(DS.TypeScale.body)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.cellSpace)) } action: { onTitleFrame($0) }
@@ -1143,7 +1143,7 @@ private struct CardPill: ViewModifier {
     @CurrentTheme private var theme
 
     func body(content: Content) -> some View {
-        content.font(.system(size: 10, weight: .semibold))
+        content.font(DS.TypeScale.badge)
             .padding(.horizontal, 6).padding(.vertical, 3)
             .foregroundStyle(tint ?? theme.marks.ink.color)
             .cardMark(Capsule())
@@ -1154,9 +1154,6 @@ extension View {
     func libraryCardChip(radius: CGFloat, height: CGFloat, usesTextWell: Bool) -> some View {
         modifier(LibraryCardChip(usesTextWell: usesTextWell, radius: radius, height: height))
     }
-
-    /// Caption text pressed up from the card: a faint shade one point under the letters (owner's pick, subtle).
-    func libraryRaisedText() -> some View { modifier(LibraryRaisedText()) }
 
     /// A caption's app icon with the picture's raised edge: a shade under its own shape, a light edge on top. A light
     /// icon (`IconLightness`) also gets a hairline ring around its shape, or a white one vanishes on a light card.
@@ -1213,16 +1210,6 @@ private struct LibraryCardChip: ViewModifier {
                     shape.fill(well).shadow(color: .black.opacity((dark ? 0.55 : 0.20) * strength), radius: 0.75, y: 1)
                 }
             }
-    }
-}
-
-private struct LibraryRaisedText: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-
-    func body(content: Content) -> some View {
-        colorScheme == .dark
-            ? content.shadow(color: .black.opacity(0.55), radius: 0.5, y: 1)
-            : content.shadow(color: .black.opacity(0.16), radius: 0.25, y: 1)
     }
 }
 

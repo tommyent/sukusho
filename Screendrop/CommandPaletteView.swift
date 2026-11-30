@@ -195,7 +195,7 @@ struct CommandPaletteView: View {
             leading(row, ink: onFill ? .white : enabled ? ink.opacity(0.75) : ink.opacity(0.32), onFill: onFill)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
-                    Text(marked(row, onFill: onFill)).font(.system(size: 13, weight: .medium)).foregroundStyle(titleInk)
+                    Text(marked(row, onFill: onFill)).font(DS.TypeScale.body).foregroundStyle(titleInk)
                         .lineLimit(1).truncationMode(.middle)
                     if !row.detail.isEmpty {
                         Text(row.detail).font(.system(size: 11)).foregroundStyle(muted).lineLimit(1)

@@ -917,7 +917,7 @@ private struct CloudUploadCard: View {
         } line1: {
             HStack(spacing: 5) {
                 Text(isCompactTile ? CloudUploadText.title(upload, local: local) : CloudUploadText.gridTitle(upload, local: local))
-                    .font(.system(size: 13, weight: .medium))
+                    .font(DS.TypeScale.body)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if let status = rowMarks.line1Status {

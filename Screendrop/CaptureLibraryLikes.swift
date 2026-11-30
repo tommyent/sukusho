@@ -353,7 +353,7 @@ struct LikeInspector: View {
                     CloudFeedThumbnail(isVideo: like.isVideo, upload: upload, local: cloud.localItems[like.uploadId])
                         .aspectRatio(1.45, contentMode: .fit)
                         .clipShape(.rect(cornerRadius: 11))
-                    Text(like.uploadName).font(.system(size: 13, weight: .medium)).lineLimit(2).truncationMode(.middle)
+                    Text(like.uploadName).font(DS.TypeScale.body).lineLimit(2).truncationMode(.middle)
                     let link = CloudShareLinks.shown(like.upload.shareUrl, uploadID: like.uploadId, encrypted: like.upload.encrypted == true)
                     Text(link.link).font(.system(size: 12)).foregroundStyle(InspectorControlPalette.label).textSelection(.enabled)
                     if link.missingKey {

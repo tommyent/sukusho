@@ -429,7 +429,7 @@ private struct HotkeyKeyCap: View {
 struct BetaTag: View {
     var body: some View {
         Text("Beta")
-            .font(.caption2.weight(.medium))
+            .font(DS.TypeScale.badge)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 5)
             .padding(.vertical, 1)

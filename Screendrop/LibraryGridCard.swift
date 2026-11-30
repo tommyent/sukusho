@@ -298,11 +298,10 @@ struct LibraryGridCaption<Title: View>: View {
     @ViewBuilder let title: () -> Title
 
     var body: some View {
-        let fonts: (title: Font, date: Font) = (.system(size: 14, weight: .medium), .system(size: 11))
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
                 title()
-                    .font(fonts.title).lineLimit(1).truncationMode(.tail).libraryRaisedText()
+                    .font(DS.TypeScale.cardTitle).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
                 if capture?.hasDraft == true {
                     Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.orange).libraryRaisedIcon()
@@ -316,9 +315,9 @@ struct LibraryGridCaption<Title: View>: View {
                         .libraryRaisedIcon(ringed: sourceIcon.ringed)
                 }
                 if let capture, let hit = CaptureLibraryModel.shared.searchHits[capture.id] {
-                    hit.compact.highlighted.lineLimit(1).libraryRaisedText()
+                    hit.compact.highlighted.lineLimit(1)
                 } else {
-                    Text(density.showsFullDate ? CaptureLibraryItem.dateTitle(date) : date.formatted(date: .omitted, time: .shortened)).lineLimit(1).libraryRaisedText()
+                    Text(density.showsFullDate ? CaptureLibraryItem.dateTitle(date) : date.formatted(date: .omitted, time: .shortened)).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 if let saveAction {
@@ -337,7 +336,7 @@ struct LibraryGridCaption<Title: View>: View {
                     .accessibilityLabel("Move to Saved")
                 }
             }
-            .font(fonts.date).foregroundStyle(.secondary)
+            .font(DS.TypeScale.label).foregroundStyle(.secondary)
         }
     }
 }

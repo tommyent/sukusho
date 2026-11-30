@@ -443,7 +443,6 @@ struct LibraryListClipTile: View {
 /// Zone B Line 1 status pill: orange draft dot or quiet "Edited" / "Ed" pill.
 struct LibraryListLine1Status: View {
     let status: LibraryListRowMarks.Line1Status
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         switch status {
@@ -454,11 +453,11 @@ struct LibraryListLine1Status: View {
                 .help("Unsaved draft")
         case .edited(let short):
             Text(short ? "Ed" : "Edited")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(scheme == .dark ? Color(red: 0.51, green: 0.77, blue: 1) : Color(red: 0, green: 0.4, blue: 0.84))
+                .font(DS.TypeScale.badge)
+                .foregroundStyle(.secondary)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
-                .background(Color.accentColor.opacity(scheme == .dark ? 0.18 : 0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .background(Palette.fill, in: Capsule())
                 .help("Edited")
         }
     }
