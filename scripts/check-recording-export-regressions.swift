@@ -837,7 +837,7 @@ struct RecordingExportRegressionChecks {
         let refreshed = try await RecordingSessionRenderer.ensureDeliverable(for: session, editDocument: document)
         _ = try await pixels(in: refreshed, at: 1)
         try check(session.freshFinalURL(matching: document) == refreshed, "Fresh render was not reusable")
-        print("PASS: version-2 cache rejected, re-rendered, and version-3 cache reused")
+        print("PASS: version-2 cache rejected and replaced with a reusable render")
     }
 
     final class Gate {
