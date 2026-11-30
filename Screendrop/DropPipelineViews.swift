@@ -391,8 +391,7 @@ struct DropPipelineRunCard: View {
             }
             Spacer(minLength: 4)
             if run.phase == .running {
-                Button("Stop") { run.stop() }
-                    .controlSize(.small)
+                GlassCapsuleButton(title: "Stop", height: GlassMetrics.compactHeight) { run.stop() }
                     .help("Keep what's finished; stop remaining files")
             } else if let totalDelta = totalSavingsLabel {
                 Text(totalDelta)
@@ -538,7 +537,7 @@ private struct DropPipelineFileRowView: View {
                         .truncationMode(.middle)
                     if row.hasNewSecondaryFile {
                         Text("+ opt")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(DS.TypeScale.badge)
                             .foregroundStyle(Palette.secondaryLabel)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
