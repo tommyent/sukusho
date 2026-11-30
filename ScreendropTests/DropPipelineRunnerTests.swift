@@ -444,6 +444,71 @@ struct DropPipelineRunnerTests {
     }
 
     @MainActor
+    @Test func copyingCompletedUploadOmitsEditedSourcesAndPreservesResults() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineResultCopy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let edited = try makeTempFile(named: "edited.png", byteCount: 4_000, in: dir)
+        let stable = try makeTempFile(named: "stable.png", byteCount: 4_000, in: dir)
+        let editedOutput = try makeTempFile(named: "edited.webp", byteCount: 1_000, in: dir)
+        let stableOutput = try makeTempFile(named: "stable.webp", byteCount: 1_000, in: dir)
+        let outputs = [edited: editedOutput, stable: stableOutput]
+        let recorder = Recorder()
+        let executor = DropPipelineExecutor(
+            defaultWebPLossless: { false },
+            webPQuality: { 63 },
+            jpegQuality: { 75 },
+            effort: { .balanced },
+            defaultExportFolder: { dir },
+            resizeImage: { _, _ in nil },
+            optimizeFile: { url, _, _ in
+                let output = try #require(outputs[url])
+                return .synthetic(url: output, outcome: .converted, originalByteCount: 4_000, resultByteCount: 1_000,
+                                  source: FileIdentity(url), output: FileIdentity(output))
+            },
+            optimizeImage: { _, _, _, _ in nil },
+            recognizeText: { _ in "Drop Zone text" },
+            saveFile: { result, _, _, _, _, _ in .saved(result) },
+            copyFiles: { _ in },
+            copyText: { _ in },
+            uploadFiles: { files, _, _ in
+                for file in files { recorder.log(file.lastPathComponent) }
+                return (files.count, false)
+            },
+            canShareGallery: { _ in false }
+        )
+        let run = DropPipelineRun(
+            files: [edited, stable],
+            pipeline: DropPipeline(name: "WebP & Upload", format: .webP, extractOCRText: true, finish: .uploadNow),
+            executor: executor
+        )
+        run.start()
+        await waitUntilSettled(run)
+        guard case .completed(let summary) = run.phase else {
+            Issue.record("Expected a completed upload")
+            return
+        }
+        #expect(summary.copiedLinkCount == 2)
+        #expect(recorder.events == [editedOutput.lastPathComponent, stableOutput.lastPathComponent])
+        #expect(run.rows.map(\.status) == [.done, .done])
+
+        try Data(repeating: 0x6B, count: 4_000).write(to: edited)
+        let partialCopy = await run.filesForResultCopy()
+        #expect(partialCopy.files == [stableOutput])
+        #expect(partialCopy.omittedSourceCount == 1)
+
+        try Data(repeating: 0x6B, count: 4_000).write(to: stable)
+        let emptyCopy = await run.filesForResultCopy()
+        #expect(emptyCopy.files.isEmpty)
+        #expect(emptyCopy.omittedSourceCount == 2)
+        #expect(run.rows.map(\.status) == [.done, .done])
+        #expect(run.rows.map(\.displayResultBytes) == [1_000, 1_000])
+        #expect(run.rows.map(\.extractedText) == ["Drop Zone text", "Drop Zone text"])
+        #expect(run.phase == .completed(summary))
+    }
+
+    @MainActor
     @Test func saveToFolderCreatesMissingDestinationDirectory() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineFolder-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -453,14 +453,25 @@ struct DropPipelineRunCard: View {
         if !summary.savedURLs.isEmpty || run.rows.contains(where: { $0.primaryResult != nil && !$0.status.isSkipped }) {
             Button {
                 Task {
-                    let urls = await run.filesForResultCopy()
-                    guard !urls.isEmpty else { return }
-                    try? VideoFileActions.copyFilesToClipboard(from: urls)
-                    CaptureTextFeedbackPresenter.shared.showDone(
-                        urls.count == 1 ? "File Copied" : "\(urls.count) Files Copied",
-                        detail: "Ready to paste",
-                        displayID: ActiveDisplayResolver.activeDisplayID(preferPointer: true)
-                    )
+                    let (urls, omitted) = await run.filesForResultCopy()
+                    guard !Task.isCancelled else { return }
+                    let feedback = CaptureTextFeedbackPresenter.shared
+                    let displayID = ActiveDisplayResolver.activeDisplayID(preferPointer: true)
+                    let skipped = omitted == 1
+                        ? "Skipped 1 original that changed or couldn’t be verified."
+                        : "Skipped \(omitted) originals that changed or couldn’t be verified."
+                    guard !urls.isEmpty else {
+                        feedback.showFailed("Nothing to Copy", detail: omitted == 0 ? "No files are available." : skipped,
+                                            displayID: displayID)
+                        return
+                    }
+                    do {
+                        try VideoFileActions.copyFilesToClipboard(from: urls)
+                        feedback.showDone(urls.count == 1 ? "File Copied" : "\(urls.count) Files Copied",
+                                          detail: omitted == 0 ? "Ready to paste" : skipped, displayID: displayID)
+                    } catch {
+                        feedback.showFailed("Couldn’t Copy", detail: error.localizedDescription, displayID: displayID)
+                    }
                 }
             } label: {
                 Label("Copy Files", systemImage: "doc.on.doc")

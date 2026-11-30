@@ -463,9 +463,11 @@ final class DropPipelineRun: Identifiable {
         }
     }
 
-    func filesForResultCopy() async -> [URL] {
-        if let files = summary?.savedURLs, !files.isEmpty { return files }
-        return await handoverFiles()
+    func filesForResultCopy() async -> (files: [URL], omittedSourceCount: Int) {
+        if let files = summary?.savedURLs, !files.isEmpty { return (files, 0) }
+        let handovers = await checkedHandovers(includingSecondary: false)
+        guard !Task.isCancelled else { return ([], 0) }
+        return (handovers.flatMap { $0.files }, handovers.count { $0.skipReason != nil })
     }
 
     /// Deletes owned temporary encoder directories unless handed off to a background upload.
@@ -842,11 +844,15 @@ final class DropPipelineRun: Identifiable {
         rows.count { $0.extractedText?.isEmpty == false }
     }
 
-    private func handoverFiles(includingSecondary: Bool = false) async -> [URL] {
+    private func checkedHandovers(includingSecondary: Bool) async -> [(files: [URL], skipReason: String?)] {
         let snapshot = rows
-        let handovers = await Task.detached(priority: .utility) {
+        return await Task.detached(priority: .utility) {
             snapshot.map { $0.checkedHandover(includingSecondary: includingSecondary) }
         }.value
+    }
+
+    private func handoverFiles(includingSecondary: Bool = false) async -> [URL] {
+        let handovers = await checkedHandovers(includingSecondary: includingSecondary)
         guard !Task.isCancelled else { return [] }
         for (index, handover) in handovers.enumerated() {
             if let reason = handover.skipReason {
