@@ -12,6 +12,7 @@ final class AgentFakeBackend: AgentBackend {
     var items: [AgentItem] = []
     var texts: [String: String] = [:]
     var shared: [(ids: [String], settings: AgentShareSettings)] = []
+    var cloudDeletions: [(ids: Set<String>, worker: String)] = []
     var requestsCreated = 0
     var captures = 0
     var cloud: AgentCloud? = AgentCloud(workerBase: "http://127.0.0.1:9", token: "not-a-token")
@@ -84,7 +85,9 @@ final class AgentFakeBackend: AgentBackend {
                          filesReceived: 0, bytesReceived: 0, url: "https://share.example/r/secret")
     }
 
-    func cloudDidChange(deleted: Set<String>) {}
+    func cloudDidChange(deleted: Set<String>, worker: String) {
+        if !deleted.isEmpty { cloudDeletions.append((deleted, worker)) }
+    }
     func latestAgentPrompt() -> AgentPromptInfo? { nil }
     func exportAgentPrompt(_ item: AgentItem) async throws -> AgentPromptInfo { throw AgentToolError("not here") }
 

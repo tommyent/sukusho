@@ -491,4 +491,26 @@ struct CloudGalleryTests {
             try await CloudGalleryAPI.delete(galleryID: Self.galleryID, workerBase: base, token: "secret", session: GalleryURLProtocol.session)
         }
     }
+
+    @Test func anAgentGalleryDeleteReportsTheWorkerAndAllDeletedIDs() async {
+        GalleryURLProtocol.configure { call, _ in
+            switch call.line {
+            case "GET /api/galleries": (200, #"{"items":[\#(Self.galleryJSON())],"total":1}"#)
+            case "DELETE /api/galleries/\(Self.galleryID)": (200, #"{"deleted":true}"#)
+            default: (500, "")
+            }
+        }
+        let harness = AgentHarness()
+        harness.backend.cloud = AgentCloud(workerBase: base, token: "test-token", session: GalleryURLProtocol.session)
+        harness.asker.reply = .deny
+        #expect(agentStatus(await harness.call("link_delete", ["id": Self.galleryID])) == "denied")
+        #expect(harness.backend.cloudDeletions.isEmpty)
+
+        harness.asker.reply = .allow(.once)
+        #expect(agentStatus(await harness.call("link_delete", ["id": Self.galleryID])) == "deleted")
+        #expect(GalleryURLProtocol.calls.filter { $0.method == "DELETE" }.count == 1)
+        #expect(harness.backend.cloudDeletions.count == 1)
+        #expect(harness.backend.cloudDeletions.first?.worker == base)
+        #expect(harness.backend.cloudDeletions.first?.ids == Set([Self.galleryID] + Self.ids))
+    }
 }

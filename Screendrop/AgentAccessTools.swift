@@ -92,7 +92,7 @@ protocol AgentBackend: AnyObject {
     func shareGallery(_ items: [AgentItem], settings: AgentShareSettings) async throws -> AgentShareResult
     func createFileRequest(_ draft: CloudFileRequestDraft) async throws -> CloudFileRequest
     /// After links changed or went (`deleted`: upload and gallery IDs): the Library's cards and Cloud pages catch up.
-    func cloudDidChange(deleted: Set<String>)
+    func cloudDidChange(deleted: Set<String>, worker: String)
     func latestAgentPrompt() -> AgentPromptInfo?
     func exportAgentPrompt(_ item: AgentItem) async throws -> AgentPromptInfo
     func capture(_ mode: AgentCaptureMode) async -> AgentCaptureOutcome
@@ -655,7 +655,7 @@ final class AgentToolbox {
             self.isCurrent(approval) && self.grants.checkAccess() && cloud.matchesAccount(self.backend.cloud)
         })
             : try await backend.shareGallery(items, settings: settings)
-        backend.cloudDidChange(deleted: [])
+        backend.cloudDidChange(deleted: [], worker: cloud.workerBase)
         var email: [String: Any] = AgentEmail.share(title: shared.title, url: shared.url, expiresAt: shared.expiresAt,
                                                     hasPassword: shared.hasPassword, thumbnailURL: shared.thumbnailURL, count: items.count)
         // The model wrote it from the capture's text and summary: outside text, kept out of the ready-made draft.
@@ -754,7 +754,7 @@ final class AgentToolbox {
         let ask = AgentAsk(agent: session.agent, group: .publish, action: "change “\(upload.title ?? upload.filename)”", details: details)
         guard await approve(.publish, session: session, ask: ask) != nil else { return .denied }
         let updated = try await cloud.update(id: id, expiresAt: expiry.map { $0.date(from: now()) }, anonymousComments: anonymous)
-        backend.cloudDidChange(deleted: [])
+        backend.cloudDidChange(deleted: [], worker: cloud.workerBase)
         return ToolResult(object: ["status": "updated", "link": Self.link(updated ?? upload)], summary: "updated")
     }
 
@@ -779,7 +779,7 @@ final class AgentToolbox {
         }
         // A gallery goes with its images, as the Library's own delete takes them.
         let removed = Set([id] + (gallery?.uploadIds ?? []))
-        backend.cloudDidChange(deleted: removed)
+        backend.cloudDidChange(deleted: removed, worker: cloud.workerBase)
         return ToolResult(object: ["status": "deleted", "id": id], summary: "deleted")
     }
 
@@ -858,7 +858,7 @@ final class AgentToolbox {
                                      "\(request.filesReceived) files received stay."])
         guard await approve(.publish, session: session, ask: ask) != nil else { return .denied }
         try await cloud.closeFileRequest(id)
-        backend.cloudDidChange(deleted: [])
+        backend.cloudDidChange(deleted: [], worker: cloud.workerBase)
         return ToolResult(object: ["status": "closed", "id": id], summary: "closed")
     }
 

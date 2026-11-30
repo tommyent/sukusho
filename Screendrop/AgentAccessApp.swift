@@ -191,14 +191,14 @@ final class AgentLiveBackend: AgentBackend {
     }
 
     /// As the Uploads page's own delete: the cards lose those links, a gallery's images included.
-    func cloudDidChange(deleted: Set<String>) {
+    func cloudDidChange(deleted: Set<String>, worker: String) {
         if !deleted.isEmpty {
             let history = ScreenshotHistoryStore.shared
             for row in history.items where CloudUploadList.uploadID(of: row.cloudURL).map(deleted.contains) == true {
                 history.setLibraryCloudURL(id: row.id, cloudURL: nil)
             }
             for id in deleted {
-                CloudShareLinks.forget(uploadID: id)
+                CloudShareLinks.forget(uploadID: id, worker: worker)
                 CloudPreviewCache.shared.remove(id)
             }
             CaptureLibraryModel.shared.refresh()
