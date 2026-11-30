@@ -439,6 +439,24 @@ struct RecordingAgentPromptTests {
         #expect(json["read_line"]?.contains("Find the problem") == false)
     }
 
+    @Test func dateNamedFoldersStayTypeableWhenTheTitleHasANarrowSpace() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let date = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 17, hour: 7, minute: 33)))
+        #expect(RecordingAgentPromptWriter.folderStem(for: date) == "2026-11-17_07-33")
+        let movie = directory.appendingPathComponent("fixture.mov")
+        try await makeMovie(at: movie)
+        let title = "Nov 17, 7:33\u{202F}AM" // The Library's date title, as macOS formats it
+        let plan = RecordingAgentPromptPlan(title: title, timeline: .full(sourceDuration: 3), cues: [], words: [], capture: nil)
+        let folder = try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory,
+                                                               name: RecordingAgentPromptWriter.folderStem(for: date))
+        #expect(folder.lastPathComponent == "2026-11-17_07-33_agent-prompt")
+        let typeable = RecordingAgentPromptPlan.readLine(folder).unicodeScalars.allSatisfy(\.isASCII)
+        #expect(typeable)
+        #expect(RecordingAgentPromptWriter.markdown(in: folder)?.contains("# Nov 17, 7:33 AM") == true) // The heading folds its spaces
+    }
+
     @Test func promptsGoToAnOwnerOnlyAgentPromptsFolderThatNotesTheNewest() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)

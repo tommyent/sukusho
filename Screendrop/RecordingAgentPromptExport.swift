@@ -30,10 +30,13 @@ enum RecordingAgentPromptExport {
         includesMicrophone && document?.audioVolume != 0 && document?.replacementAudioFileName?.isEmpty != false
     }
 
-    private static func dateTitle(for session: RecordingSession, manifest: CaptureManifest?) -> String {
-        let created = manifest?.createdAt ?? SukushoFileNames.recordingDate(inName: session.packageName)
+    private static func createdDate(for session: RecordingSession, manifest: CaptureManifest?) -> Date? {
+        manifest?.createdAt ?? SukushoFileNames.recordingDate(inName: session.packageName)
             ?? (try? session.directoryURL.resourceValues(forKeys: [.creationDateKey]).creationDate)
-        return created.map(CaptureLibraryItem.dateTitle) ?? "Recording"
+    }
+
+    private static func dateTitle(for session: RecordingSession, manifest: CaptureManifest?) -> String {
+        createdDate(for: session, manifest: manifest).map(CaptureLibraryItem.dateTitle) ?? "Recording"
     }
 
     static func hiddenAudio(in document: RecordingEditDocument?) -> [Range<Double>] {
@@ -133,7 +136,8 @@ enum RecordingAgentPromptExport {
         let plan = plan(for: session, document: document, timeline: timeline, transcript: narration.transcript,
                         transcriptionFailure: narration.failure, hasCuts: hasCuts)
         return try await RecordingAgentPromptWriter.write(
-            movie: nil, plan: plan, to: directory, name: session.customName ?? dateTitle(for: session, manifest: manifest),
+            movie: nil, plan: plan, to: directory, name: session.customName
+                ?? createdDate(for: session, manifest: manifest).map(RecordingAgentPromptWriter.folderStem) ?? "Recording",
             master: screen, redactions: redactions, crop: crop,
             prerendered: await prerendered, recording: session.packageName, recordingID: recordingID,
             prepareAttachments: { staging in

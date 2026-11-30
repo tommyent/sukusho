@@ -272,6 +272,14 @@ nonisolated enum RecordingAgentPromptWriter {
 
     static let folderSuffix = "_agent-prompt"
 
+    /// A date name anyone can type: the Library's date title puts U+202F before AM (sd-xq68).
+    static func folderStem(for date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd_HH-mm"
+        return formatter.string(from: date)
+    }
+
     /// A visible filename stem without path separators or control characters.
     static func safeName(_ name: String) -> String {
         let safe = name.components(separatedBy: CharacterSet(charactersIn: "/:\\").union(.controlCharacters))

@@ -6478,7 +6478,7 @@ final class RecordingStudioModel {
                     let movie = try await RecordingStudioExporter().export(configuration) { report($0 * 0.8) }
                     defer { try? FileManager.default.removeItem(at: movie) }
                     folder = try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory,
-                        name: (created ?? .now).formatted(.iso8601.year().month().day()), recordingID: recordingID) { report(0.8 + $0 * 0.2) }
+                        name: RecordingAgentPromptWriter.folderStem(for: created ?? .now), recordingID: recordingID) { report(0.8 + $0 * 0.2) }
                 } else { return }
                 RecordingAgentPromptExport.finished(folder)
                 self?.exportState = .finished(folder)

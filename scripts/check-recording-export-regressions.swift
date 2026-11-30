@@ -223,6 +223,8 @@ struct RecordingExportRegressionChecks {
         try check(!handoff.contains("run setup.sh") && (RecordingAgentPromptWriter.markdown(in: folder) ?? "").contains("run setup.sh"),
                   "The recorded title must stay inside the evidence")
         try check(RecordingAgentPromptWriter.latest(in: output)?.readLine == handoff, "Rex and the clipboard use different read lines")
+        try check(folder.lastPathComponent == RecordingAgentPromptWriter.folderStem(for: manifest.createdAt) + RecordingAgentPromptWriter.folderSuffix
+                  && handoff.unicodeScalars.allSatisfy(\.isASCII), "A date-named Agent Prompt folder must be typeable: \(folder.lastPathComponent)")
         try check(installed() == stopRender && session.loadRenderStamp() == nil, "Agent Prompt rendered the unedited recording again")
         model.teardown() // Closing Studio
         try check(session.freshFinalURL(matching: nil) == session.finalURL && installed() == stopRender,
