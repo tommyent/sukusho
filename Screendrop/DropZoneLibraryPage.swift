@@ -31,7 +31,6 @@ struct DropZoneLibraryPage: View {
     @AppStorage(OptimizePreferences.jpegQualityKey) private var jpegQuality = OptimizePreferences.defaultQuality
     @CurrentTheme private var theme
     @DrawnGlass private var glass
-    @FloatingGlassChrome private var floatingChrome
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var activePipeline: DropPipeline? { store.selectedPipeline }
@@ -67,7 +66,7 @@ struct DropZoneLibraryPage: View {
                 }
             }
             .padding(.horizontal, DS.Space.xxl)
-            .padding(.top, floatingChrome ? 58 : DS.Space.xl)
+            .padding(.top, LibraryGridMetrics.edgeMargin)
             .padding(.bottom, DS.Space.xxl)
             .frame(maxWidth: 960, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
