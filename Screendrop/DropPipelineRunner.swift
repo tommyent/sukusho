@@ -252,6 +252,7 @@ final class DropPipelineRun: Identifiable {
     let optionOverridesShare: Bool
     let plannedSteps: [StepKind]
 
+    private(set) var subtitle: String
     private(set) var rows: [FileRow]
     private(set) var phase: Phase = .running
     private(set) var currentIndex: Int?
@@ -272,6 +273,7 @@ final class DropPipelineRun: Identifiable {
         self.optionOverridesShare = optionOverridesShare
         self.executor = executor
         self.plannedSteps = Self.steps(for: clean)
+        self.subtitle = clean.name
         self.rows = files.map { FileRow(source: $0) }
     }
 
@@ -461,6 +463,12 @@ final class DropPipelineRun: Identifiable {
         let defaultLossless = executor.defaultWebPLossless()
         let webPQuality = executor.webPQuality()
         let jpegQuality = executor.jpegQuality()
+        let chips = pipeline.stepChips(
+            defaultWebPLossless: defaultLossless,
+            webPQuality: webPQuality,
+            jpegQuality: jpegQuality
+        )
+        subtitle = pipeline.name + " · " + chips.joined(separator: " → ")
         let primaryTarget = pipeline.primaryTarget(
             defaultWebPLossless: defaultLossless,
             webPQuality: webPQuality,

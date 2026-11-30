@@ -68,15 +68,15 @@ struct DropPipelineRunnerTests {
             name: "Full Chain",
             resize: .px1920,
             format: .webP,
-            webPMode: .smaller,
+            webPMode: .useSettings,
             keepOptimizedOriginal: true,
             extractOCRText: true,
             finish: .saveBeside
         )
 
         let executor = DropPipelineExecutor(
-            defaultWebPLossless: { true },
-            webPQuality: { 75 },
+            defaultWebPLossless: { false },
+            webPQuality: { 63 },
             jpegQuality: { 75 },
             effort: { .balanced },
             defaultExportFolder: { dir },
@@ -141,6 +141,7 @@ struct DropPipelineRunnerTests {
         #expect(run.rows[0].savedURLs == [optOut, webPOut])
         #expect(run.totalOriginalBytes == 10_000)
         #expect(run.totalResultBytes == 3_000)
+        #expect(run.subtitle == "Full Chain · ≤1920 px → Optimize → WebP 63% → OCR → Save Beside")
         if case .completed(let summary) = run.phase {
             #expect(!summary.isFailure)
             #expect(summary.savedURLs.count == 2)

@@ -353,7 +353,7 @@ struct DropPipelineRunCard: View {
                     .foregroundStyle(Palette.label)
                     .monospacedDigit()
                     .lineLimit(1)
-                Text(run.pipeline.name + " · " + run.pipeline.stepChips().joined(separator: " → "))
+                Text(run.subtitle)
                     .font(DS.TypeScale.caption)
                     .foregroundStyle(Palette.secondaryLabel)
                     .lineLimit(1)
