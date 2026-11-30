@@ -388,14 +388,16 @@ struct IdleSaveChecks {
         try check(second.previousSessionSnapshots == [firstEntry], "Studio menu didn't keep only previous sessions after editing")
         let laterPadding = second.style.padding
         second.revertToSession(firstEntry)
+        try await until { !second.isRestoringDocument }
         try check(second.style.padding == originalPadding && second.canUndo, "Studio snapshot restore failed")
         second.undo()
+        try await until { !second.isRestoringDocument }
         try check(second.style.padding == laterPadding, "Studio snapshot wasn't one Undo step")
         second.redo()
-        try await until { !second.hasUnsavedChanges && second.saveStatus == "Saved" }
+        try await until { !second.isRestoringDocument && !second.hasUnsavedChanges && second.saveStatus == "Saved" }
         try check(session.loadEditDocument()?.style.value.padding == originalPadding, "Studio snapshot didn't auto-save")
         second.revertToSession(second.sessionSnapshots[0])
-        try await until { !second.hasUnsavedChanges && second.saveStatus == "Saved" }
+        try await until { !second.isRestoringDocument && !second.hasUnsavedChanges && second.saveStatus == "Saved" }
         second.teardown()
         let third = RecordingStudioModel(url: root)
         await third.load()
@@ -493,7 +495,10 @@ struct IdleSaveChecks {
         ], forName: UserDefaults.argumentDomain)
         defer { UserDefaults.standard.removeVolatileDomain(forName: UserDefaults.argumentDomain) }
         var copies: [URL] = []
-        let stack = ScreenshotPreviewStack(copyImage: { copies.append($0) })
+        let stack = ScreenshotPreviewStack(copyImage: { url, _ in
+            copies.append(url)
+            return true
+        })
         stack.isCollapsed = true
         let missing = await stack.applyAnnotation(originalURL: original, historyURL: edited)
         try check(!missing && stack.items.isEmpty && stack.isCollapsed && copies.isEmpty, "Save inserted a card, expanded the overlay or copied a missing preview")
