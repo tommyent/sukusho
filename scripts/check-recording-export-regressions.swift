@@ -1848,6 +1848,7 @@ struct RecordingExportRegressionChecks {
         defer { reopened.teardown() }
         try check(reopened.isLoaded, "Moved package did not open")
         reopened.setBackground(style.background)
+        try await until { reopened.style.background != configuration.style.background }
         reopened.flushDraft()
         guard let pickedName = moved.loadDraftDocument()?.style.wallpaperMediaName else {
             throw Failure(description: "The Studio picker did not save an image into the moved package")
@@ -1855,6 +1856,26 @@ struct RecordingExportRegressionChecks {
         try check(try Data(contentsOf: moved.mediaDirectoryURL.appendingPathComponent(pickedName)) == image,
                   "The Studio picker saved different wallpaper bytes")
         print("PASS: an owned recording's legacy wallpaper migrates on save and a moved package can use the Studio wallpaper picker")
+
+        let missing = directory.appendingPathComponent("removed-wallpaper.png")
+        let portable = RecordingSession(directoryURL: directory.appendingPathComponent("wallpaper-unavailable.sukushorec"))
+        try FileManager.default.createDirectory(at: portable.directoryURL, withIntermediateDirectories: false)
+        try FileManager.default.copyItem(at: moved.screenURL, to: portable.screenURL)
+        style.background = .customWallpaper(AnnotationCustomWallpaper(url: missing))
+        try portable.writeEditDocument(.init(style: style, zoomEnabled: false, zoomCues: []))
+        let beforeSave = try await RecordingSessionRenderer.makeConfiguration(for: portable)
+        try check(beforeSave.style.background == .none, "Rendering an external package did not drop an unavailable legacy wallpaper")
+        let external = RecordingStudioModel(url: portable.directoryURL)
+        await external.load()
+        defer { external.teardown() }
+        try check(external.isLoaded && external.style.background == .none, "Studio did not open with no wallpaper")
+        external.style.padding = 0.07
+        external.flushDraft()
+        guard let draft = portable.loadDraftDocument() else { throw Failure(description: "Studio did not save the draft") }
+        try check(draft.style.background == .none && external.saveProject(reportingFailure: false),
+                  "Studio did not draft and save the external recording without a wallpaper")
+        try check(!FileManager.default.fileExists(atPath: portable.mediaDirectoryURL.path), "Saving created an unexpected media directory")
+        print("PASS: a moved recording with an unavailable legacy wallpaper renders, opens and saves without a wallpaper")
     }
 
     static func revertMediaCleanup(in directory: URL) throws {
@@ -1998,6 +2019,7 @@ struct RecordingExportRegressionChecks {
                           && !FileManager.default.fileExists(atPath: session.mediaDirectoryURL.path),
                           "Read-only Studio copied a wallpaper or changed its style")
             } else {
+                try await until { model.appliedStylePresetID == preset.id }
                 try check(model.appliedStylePresetID == preset.id && model.matchesStylePreset(preset),
                           "Studio did not recognize the packaged preset as selected")
                 model.flushDraft()

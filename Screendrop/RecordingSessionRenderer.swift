@@ -352,8 +352,14 @@ enum RecordingSessionRenderer {
             )
         ).sanitizedCapture
         let document = editDocument
+        let legacyWallpaper: URL?
+        if let document, let url = session.legacyWallpaperURL(for: document.style) {
+            legacyWallpaper = await RecordingOverlayMedia.verifyWallpaper(at: url)?.url
+        } else {
+            legacyWallpaper = nil
+        }
         var style = document.map {
-            $0.style.value(in: resolvedInputs.mediaDirectory, legacyWallpaper: session.legacyWallpaper(for: $0.style))
+            $0.style.value(in: resolvedInputs.mediaDirectory, legacyWallpaper: legacyWallpaper)
         } ?? RecordingStudioStyle()
         // Selecting a camera means the default delivered recording includes
         // it; a saved Studio project that explicitly hid the bubble wins.

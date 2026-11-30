@@ -536,15 +536,13 @@ nonisolated enum RecordingOverlayMedia {
         return resolved
     }
 
-    static func copyRegularFile(from sourceURL: URL, into mediaDirectory: URL, requiresImage: Bool = false) -> String? {
+    static func copyRegularFile(from sourceURL: URL, into mediaDirectory: URL) -> String? {
         let ext = sourceURL.pathExtension.lowercased()
         let fileName = UUID().uuidString + (ext.isEmpty ? "" : ".\(ext)")
         do {
             let accessing = sourceURL.startAccessingSecurityScopedResource()
             defer { if accessing { sourceURL.stopAccessingSecurityScopedResource() } }
             guard isRegularFileNoFollow(at: sourceURL) else { return nil }
-            let imageBytes = requiresImage ? readImageBytes(at: sourceURL) : nil
-            if requiresImage, imageBytes == nil { return nil }
             // Never create through or copy into a symlinked media root.
             var existing = stat()
             if lstat(mediaDirectory.path, &existing) == 0 {
@@ -556,11 +554,7 @@ nonisolated enum RecordingOverlayMedia {
             }
             guard let realDirectory = resolveRealMediaDirectory(mediaDirectory) else { return nil }
             let destination = realDirectory.appendingPathComponent(fileName, isDirectory: false)
-            if let imageBytes {
-                try imageBytes.write(to: destination, options: .withoutOverwriting)
-            } else {
-                try FileManager.default.copyItem(at: sourceURL, to: destination)
-            }
+            try FileManager.default.copyItem(at: sourceURL, to: destination)
             guard resolveRegularFile(named: fileName, in: mediaDirectory) != nil else {
                 try? FileManager.default.removeItem(at: destination)
                 return nil
@@ -571,18 +565,80 @@ nonisolated enum RecordingOverlayMedia {
         }
     }
 
-    static func readImageBytes(at url: URL) -> Data? {
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    struct VerifiedWallpaper: Sendable {
+        let url: URL
+        fileprivate let handle: FileHandle
+        fileprivate let bytes: Data
+        fileprivate let verifiedStat: stat
+
+        fileprivate func isUnchanged() -> Bool {
+            var current = stat()
+            return fstat(handle.fileDescriptor, &current) == 0 && Self.matches(current, verifiedStat)
+        }
+
+        fileprivate static func matches(_ lhs: stat, _ rhs: stat) -> Bool {
+            lhs.st_size == rhs.st_size
+                && lhs.st_mtimespec.tv_sec == rhs.st_mtimespec.tv_sec
+                && lhs.st_mtimespec.tv_nsec == rhs.st_mtimespec.tv_nsec
+                && lhs.st_ctimespec.tv_sec == rhs.st_ctimespec.tv_sec
+                && lhs.st_ctimespec.tv_nsec == rhs.st_ctimespec.tv_nsec
+        }
+    }
+
+    static let wallpaperByteLimit = 64 * 1024 * 1024
+
+    @concurrent
+    static func verifyWallpaper(at url: URL) async -> VerifiedWallpaper? {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
-        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
-        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
-              let data = try? file.readToEnd(),
+        guard fstat(fd, &info) == 0,
+              let data = try? RecordingSidecarQuarantine.readBounded(fd: fd, name: url.lastPathComponent, limit: wallpaperByteLimit),
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetStatus(source) == .statusComplete,
               let type = CGImageSourceGetType(source), UTType(type as String)?.conforms(to: .image) == true,
               CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else { return nil }
-        return data
+        let wallpaper = VerifiedWallpaper(url: url, handle: handle, bytes: data, verifiedStat: info)
+        return wallpaper.isUnchanged() ? wallpaper : nil
+    }
+
+    static func copyWallpaper(_ wallpaper: VerifiedWallpaper, into mediaDirectory: URL) throws -> String {
+        let ext = wallpaper.url.pathExtension.lowercased()
+        let fileName = UUID().uuidString + (ext.isEmpty ? "" : ".\(ext)")
+        let parentFD = open(mediaDirectory.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard parentFD >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        defer { close(parentFD) }
+        let mediaName = mediaDirectory.lastPathComponent
+        guard mkdirat(parentFD, mediaName, 0o755) == 0 || errno == EEXIST else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+        let mediaFD = openat(parentFD, mediaName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard mediaFD >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        defer { close(mediaFD) }
+        let staged = ".\(fileName).tmp"
+        let cloned = wallpaper.isUnchanged() && fclonefileat(wallpaper.handle.fileDescriptor, mediaFD, staged, 0) == 0
+        // Across volumes or if the source changed, publish the exact bytes that passed ImageIO.
+        if !cloned || !wallpaper.isUnchanged() {
+            if cloned, unlinkat(mediaFD, staged, 0) != 0 { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            let fd = openat(mediaFD, staged, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            do {
+                try file.write(contentsOf: wallpaper.bytes)
+                try file.close()
+            } catch {
+                unlinkat(mediaFD, staged, 0)
+                throw error
+            }
+        }
+        defer { unlinkat(mediaFD, staged, 0) }
+        guard linkat(mediaFD, staged, mediaFD, fileName, 0) == 0 else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+        return fileName
     }
 
     static func validateOverlays(
@@ -702,6 +758,7 @@ nonisolated enum RecordingPackageMedia {
         case project = "project.json"
         case input = "input.json"
         case render = "render.json"
+        case appLogs = "app-logs.json"
 
         var byteLimit: Int {
             switch self {
@@ -710,10 +767,15 @@ nonisolated enum RecordingPackageMedia {
             case .savedEdit, .draftEdit: RecordingSidecarQuarantine.maxBytes
             case .render: RecordingSidecarQuarantine.maxBytes + 64 * 1024
             case .input: 128 * 1024 * 1024 // Long takes can include travel samples and cursor artwork.
+            case .appLogs: 24 * 1024 * 1024 // Up to 3,000 messages with Unicode and JSON escaping.
             }
         }
 
         func url(in package: URL) -> URL { package.appendingPathComponent(rawValue) }
+
+        func validateWrite(_ data: Data) throws {
+            guard data.count <= byteLimit else { throw ValidationError.oversizedSidecar(rawValue) }
+        }
 
         func read(in package: URL, limit: Int? = nil) throws -> Data? {
             try withOptionalFile(in: package) { try RecordingSidecarQuarantine.readBounded(at: $0, limit: limit ?? byteLimit) }
@@ -769,8 +831,9 @@ nonisolated enum RecordingPackageMedia {
     }
 
     static func isOwnedPackage(_ package: URL, in recordingsDirectory: URL) -> Bool {
+        let recordings = recordingsDirectory.resolvingSymlinksInPath().standardizedFileURL
         guard let package = resolveRealPackageDirectory(package),
-              let recordings = resolveRealPackageDirectory(recordingsDirectory) else { return false }
+              RecordingOverlayMedia.isRealDirectoryNoFollow(at: recordings) else { return false }
         return package.deletingLastPathComponent().path == recordings.path
     }
 
@@ -937,7 +1000,7 @@ nonisolated enum RecordingPackageMedia {
     /// Call before offering Finished movie and again before starting the render.
     @discardableResult
     static func validateRenderInputs(
-        in packageDirectory: URL, ownedRecordingsDirectory: URL? = nil,
+        in packageDirectory: URL,
         sidecarLimit: (Sidecar) -> Int = { $0.byteLimit }, comparingEdits: (Data, Data) throws -> Bool
     ) throws -> ResolvedRenderInputs {
         guard let realPackage = resolveRealPackageDirectory(packageDirectory) else {
@@ -1027,11 +1090,9 @@ nonisolated enum RecordingPackageMedia {
 
             var detachedReplacements: [String] = []
             var mediaFiles: [String] = []
-            if let path = refs.style?.background?.customWallpaper?.path {
-                let allowsLegacyWallpaper = ownedRecordingsDirectory.map { isOwnedPackage(realPackage, in: $0) } ?? false
-                if let name = try wallpaperMediaName(for: path, allowsLegacyWallpaper: allowsLegacyWallpaper) {
-                    mediaFiles.append(name)
-                }
+            if let path = refs.style?.background?.customWallpaper?.path,
+               let name = try wallpaperMediaName(for: path) {
+                mediaFiles.append(name)
             }
             for clip in refs.clips ?? [] {
                 if let name = clip.mediaFileName, !name.isEmpty { mediaFiles.append(name) }
@@ -1071,11 +1132,12 @@ nonisolated enum RecordingPackageMedia {
         )
     }
 
-    static func wallpaperMediaName(for path: String, allowsLegacyWallpaper: Bool = false) throws -> String? {
+    static func wallpaperMediaName(for path: String) throws -> String? {
         if path.hasPrefix("media/") {
             let name = String(path.dropFirst("media/".count))
             if RecordingOverlayMedia.isSimpleFileName(name) { return name }
-        } else if allowsLegacyWallpaper, path.hasPrefix("/"), !path.contains("\0") {
+        } else if path.hasPrefix("/"), !path.contains("\0") {
+            // Package validation never resolves an absolute path. The Library's legacy resolver checks ownership separately.
             return nil
         }
         throw ValidationError.unsafeFile("wallpaper")

@@ -225,8 +225,9 @@ nonisolated struct RecordingSession: Sendable, Equatable {
     }
 
     func writeCaptureManifest(_ manifest: CaptureManifest) throws {
-        try quarantineIfUnreadable(CaptureManifest.self, .capture)
         let data = try CaptureManifest.encoder.encode(manifest)
+        try Sidecar.capture.validateWrite(data)
+        try quarantineIfUnreadable(CaptureManifest.self, .capture)
         try data.write(to: captureManifestURL, options: .atomic)
     }
 
@@ -235,6 +236,7 @@ nonisolated struct RecordingSession: Sendable, Equatable {
     /// already exists at `capture.json` (leaving it untouched), and throws on I/O errors.
     func writeCaptureManifestIfAbsent(_ manifest: CaptureManifest) throws -> Bool {
         let data = try CaptureManifest.encoder.encode(manifest)
+        try Sidecar.capture.validateWrite(data)
         let dirFD = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard dirFD >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         defer { close(dirFD) }
@@ -268,6 +270,7 @@ nonisolated struct RecordingSession: Sendable, Equatable {
 
     func writePointerCapture(_ capture: PointerCaptureFile) throws {
         let data = try CaptureManifest.encoder.encode(capture)
+        try Sidecar.input.validateWrite(data)
         try data.write(to: pointerCaptureURL, options: .atomic)
     }
 
@@ -546,8 +549,9 @@ nonisolated struct RecordingSession: Sendable, Equatable {
     }
 
     func writeProjectMetadata(_ metadata: RecordingProjectMetadata) throws {
-        try quarantineIfUnreadable(RecordingProjectMetadata.self, .project)
         let data = try CaptureManifest.encoder.encode(metadata)
+        try Sidecar.project.validateWrite(data)
+        try quarantineIfUnreadable(RecordingProjectMetadata.self, .project)
         try data.write(to: projectMetadataURL, options: .atomic)
     }
 
@@ -581,6 +585,7 @@ nonisolated struct RecordingSession: Sendable, Equatable {
 
     func writeRenderStamp(_ document: RecordingEditDocument?) throws {
         let data = try CaptureManifest.encoder.encode(RenderStamp(document: document))
+        try Sidecar.render.validateWrite(data)
         try data.write(to: renderStampURL, options: .atomic)
     }
 
@@ -609,19 +614,17 @@ nonisolated struct RecordingSession: Sendable, Equatable {
 extension RecordingSession {
     /// Old Library recordings stored an absolute wallpaper URL. Studio packs
     /// a verified image into `media/` the next time it writes the edit.
-    @MainActor func legacyWallpaper(for style: StoredRecordingStudioStyle) -> URL? {
+    @MainActor func legacyWallpaperURL(for style: StoredRecordingStudioStyle) -> URL? {
         guard case .customWallpaper(let path) = style.background, path.hasPrefix("/"), !path.contains("\0"),
               RecordingSessionStore.ownsRecording(at: directoryURL) else { return nil }
-        let url = URL(fileURLWithPath: ScreendropStorage.remapLegacyPath(path))
-        return RecordingOverlayMedia.readImageBytes(at: url) == nil ? nil : url
+        return URL(fileURLWithPath: ScreendropStorage.remapLegacyPath(path))
     }
 }
 
 extension RecordingPackageMedia {
     @discardableResult
     static func validateRenderInputs(in directory: URL) throws -> ResolvedRenderInputs {
-        try validateRenderInputs(in: directory,
-            ownedRecordingsDirectory: RecordingSessionStore.recordingsDirectory, comparingEdits: decodedEditsMatch)
+        try validateRenderInputs(in: directory, comparingEdits: decodedEditsMatch)
     }
 
     static func validateRawImportInputs(in directory: URL) throws -> ResolvedRawImport {

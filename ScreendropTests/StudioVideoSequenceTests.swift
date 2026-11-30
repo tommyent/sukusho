@@ -78,7 +78,7 @@ struct StudioVideoSequenceTests {
         }
     }
 
-    @Test func recordingWallpaperCopyRequiresAnImageAndOwnershipUsesTheLibraryDirectory() throws {
+    @Test func recordingWallpaperCopyRequiresAnImageAndOwnershipUsesTheLibraryDirectory() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let library = root.appendingPathComponent("Recordings", isDirectory: true)
         let owned = library.appendingPathComponent("Owned.sukushorec", isDirectory: true)
@@ -88,20 +88,59 @@ struct StudioVideoSequenceTests {
         try FileManager.default.createDirectory(at: external, withIntermediateDirectories: false)
         #expect(RecordingPackageMedia.isOwnedPackage(owned, in: library))
         #expect(!RecordingPackageMedia.isOwnedPackage(external, in: library))
-        #expect(throws: RecordingPackageMedia.ValidationError.unsafeFile("wallpaper")) {
-            try RecordingPackageMedia.wallpaperMediaName(for: "/fixture/wallpaper.png")
-        }
+        let libraryLink = root.appendingPathComponent("Relocated Recordings")
+        try FileManager.default.createSymbolicLink(at: libraryLink, withDestinationURL: library)
+        #expect(RecordingPackageMedia.isOwnedPackage(owned, in: libraryLink))
+        #expect(RecordingPackageMedia.isOwnedPackage(libraryLink.appendingPathComponent(owned.lastPathComponent), in: libraryLink))
+        let packageLink = library.appendingPathComponent("Linked.sukushorec")
+        try FileManager.default.createSymbolicLink(at: packageLink, withDestinationURL: external)
+        #expect(!RecordingPackageMedia.isOwnedPackage(packageLink, in: libraryLink))
+        #expect(try RecordingPackageMedia.wallpaperMediaName(for: "/fixture/wallpaper.png") == nil)
 
         let source = root.appendingPathComponent("picked.png")
         let media = external.appendingPathComponent("media", isDirectory: true)
         try Data("a note".utf8).write(to: source)
-        #expect(RecordingOverlayMedia.copyRegularFile(from: source, into: media, requiresImage: true) == nil)
+        let invalid = await RecordingOverlayMedia.verifyWallpaper(at: source)
+        #expect(invalid == nil)
         #expect(!FileManager.default.fileExists(atPath: media.path))
 
         let image = Self.wallpaperPNG
         try image.write(to: source)
-        let name = try #require(RecordingOverlayMedia.copyRegularFile(from: source, into: media, requiresImage: true))
+        let verifiedImage = await RecordingOverlayMedia.verifyWallpaper(at: source)
+        let verified = try #require(verifiedImage)
+        let name = try RecordingOverlayMedia.copyWallpaper(verified, into: media)
         #expect(try Data(contentsOf: media.appendingPathComponent(name)) == image)
+
+        let changed = try FileHandle(forWritingTo: source)
+        try changed.truncate(atOffset: UInt64(RecordingOverlayMedia.wallpaperByteLimit) + 1)
+        try changed.close()
+        let oversized = await RecordingOverlayMedia.verifyWallpaper(at: source)
+        #expect(oversized == nil)
+        let fallback = try RecordingOverlayMedia.copyWallpaper(verified, into: media)
+        #expect(try Data(contentsOf: media.appendingPathComponent(fallback)) == image)
+    }
+
+    @Test(.enabled(if: CloneProbe.temporaryFolderIsAPFS))
+    func verifiedWallpaperCopySharesBlocksWithTheSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("wallpaper.png")
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 128,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let pixels = try #require(bitmap.bitmapData)
+        var generator = SystemRandomNumberGenerator()
+        for index in 0..<(bitmap.bytesPerRow * bitmap.pixelsHigh) { pixels[index] = UInt8.random(in: .min ... .max, using: &generator) }
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: source)
+        let file = try FileHandle(forWritingTo: source)
+        try file.synchronize()
+        try file.close()
+
+        let verified = await RecordingOverlayMedia.verifyWallpaper(at: source)
+        let media = root.appendingPathComponent("media", isDirectory: true)
+        let name = try RecordingOverlayMedia.copyWallpaper(try #require(verified), into: media)
+        #expect(CloneProbe.isClone(media.appendingPathComponent(name), of: source))
     }
 
     // MARK: - Codable & Backward Compatibility

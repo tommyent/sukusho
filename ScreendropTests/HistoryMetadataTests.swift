@@ -443,6 +443,23 @@ struct HistoryMetadataTests {
         }
     }
 
+    @Test func oversizedSnapshotMetadataIsSkippedInTheMenuAndReportedByStrictReads() throws {
+        try withIndex { history in
+            let store = CaptureSessionSnapshots(directory: history.deletingLastPathComponent().appendingPathComponent("sessions"))
+            let entries = try store.keep(document: Data("{}".utf8), openedAt: Date())
+            let entry = try #require(entries.first)
+            let metadata = store.directory.appendingPathComponent(entry.id.uuidString).appendingPathComponent("session.json")
+            var paddedJSON = try Data(contentsOf: metadata)
+            paddedJSON.append(Data(repeating: 0x20, count: 64 * 1024))
+            try paddedJSON.write(to: metadata)
+
+            #expect(try store.entries().isEmpty)
+            #expect(throws: RecordingSidecarQuarantine.QuarantineError.oversizedSourceFile("session.json")) {
+                try store.strictEntries()
+            }
+        }
+    }
+
     /// sd-mofy: a session keeps the base its window opened on, a clone of it that costs no space of its own.
     @Test(.enabled(if: CloneProbe.temporaryFolderIsAPFS))
     func aSessionsBaseSharesTheOpenedBasesBlocks() throws {

@@ -8,7 +8,6 @@ import OSLog
 /// user has seen it and chosen to include it, and from there into Agent Prompts and Bug report
 /// steps as `logs.txt`. Logs can hold personal data: this never goes into an upload.
 nonisolated struct RecordingAppLogs: Codable, Sendable, Equatable {
-    static let fileName = "app-logs.json"
     static let exportFileName = "logs.txt"
     /// Every error and fault up to `maxProblems`, default-level lines up to `maxDefault`, each message cut at `maxMessage` characters.
     static let maxProblems = 2_000
@@ -131,12 +130,15 @@ nonisolated struct RecordingAppLogs: Codable, Sendable, Equatable {
     }
 
     static func load(fromPackage directory: URL) -> RecordingAppLogs? {
-        guard let data = try? Data(contentsOf: directory.appendingPathComponent(fileName)) else { return nil }
+        guard let data = try? RecordingPackageMedia.Sidecar.appLogs.read(in: directory) else { return nil }
         return try? JSONDecoder().decode(RecordingAppLogs.self, from: data)
     }
 
     func write(toPackage directory: URL) throws {
-        try JSONEncoder().encode(self).write(to: directory.appendingPathComponent(Self.fileName), options: .atomic)
+        let sidecar = RecordingPackageMedia.Sidecar.appLogs
+        let data = try JSONEncoder().encode(self)
+        try sidecar.validateWrite(data)
+        try data.write(to: sidecar.url(in: directory), options: .atomic)
     }
 
     func count(_ level: Level) -> Int { entries.reduce(0) { $1.level == level ? $0 + 1 : $0 } }

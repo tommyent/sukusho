@@ -95,7 +95,12 @@ final class RecordingStudioModel {
 
     var style = RecordingStudioStyle(background: RecordingStudioDefaults.background) {
         didSet {
-            if isLoaded, oldValue.background != style.background,
+            if oldValue.background != style.background {
+                cancelWallpaperSelection()
+                let wallpaperURL: URL? = if case .customWallpaper(let wallpaper) = style.background { wallpaper.url } else { nil }
+                if wallpaperURL != verifiedWallpaper?.url { verifiedWallpaper = nil }
+            }
+            if isLoaded, !isApplyingDocument, oldValue.background != style.background,
                packageWallpaperName(for: style.background) == nil {
                 RecordingStudioDefaults.background = style.background
             }
@@ -108,6 +113,8 @@ final class RecordingStudioModel {
     var appliedStylePresetID: RecordingStudioStylePreset.ID?
     private var packagedPresetWallpaper: (id: RecordingStudioStylePreset.ID, source: AnnotationBackgroundStyle,
                                           copy: AnnotationBackgroundStyle)?
+    private var verifiedWallpaper: RecordingOverlayMedia.VerifiedWallpaper?
+    private var wallpaperSelectionTask: Task<Void, Never>?
     var zoomEnabled = true {
         didSet {
             scheduleProjectSave()
@@ -416,7 +423,7 @@ final class RecordingStudioModel {
     private(set) var sharedVideoError: String?
     /// Work that closing the window or quitting would cancel.
     var hasRunningWork: Bool {
-        isRestoringDocument || exportTask != nil || shareTask != nil || backgroundMusicTask != nil || videoImportTask != nil || isIsolatingVoice || exportState.isExporting || audioExportState.isExporting || shareState.isBusy || isDeletingSharedLink || videoOverlayRenderProgress != nil
+        isRestoringDocument || wallpaperSelectionTask != nil || exportTask != nil || shareTask != nil || backgroundMusicTask != nil || videoImportTask != nil || isIsolatingVoice || exportState.isExporting || audioExportState.isExporting || shareState.isBusy || isDeletingSharedLink || videoOverlayRenderProgress != nil
     }
 
     /// Pending choice when adding one or more Sukusho `.sukushorec` recordings
@@ -917,6 +924,7 @@ final class RecordingStudioModel {
     var isRestoringDocument: Bool { documentRestoreID != nil }
 
     private func beginDocumentRestore() -> UUID {
+        cancelWallpaperSelection()
         let id = UUID()
         documentRestoreID = id
         musicSliderBaseline = nil
@@ -1166,7 +1174,9 @@ final class RecordingStudioModel {
                     max(document.formatVersion, lastSavedDocument?.formatVersion ?? 0)
                 )
             }
-            applyDocumentSettings(document)
+            let wallpaper = await prepareLegacyWallpaper(for: document)
+            guard !isTornDown, !Task.isCancelled else { return }
+            applyDocumentSettings(document, wallpaper: wallpaper)
         } else if session == nil {
             // Legacy bare movies use the same editor, but open visually
             // unchanged until the user explicitly adds styling.
@@ -1183,6 +1193,12 @@ final class RecordingStudioModel {
             if let defaultPreset = RecordingStudioStylePresetStore.shared.activePreset {
                 style = defaultPreset.value
                 appliedStylePresetID = defaultPreset.id
+            }
+            if case .customWallpaper(let wallpaper) = style.background {
+                let verified = await RecordingOverlayMedia.verifyWallpaper(at: wallpaper.url)
+                guard !isTornDown, !Task.isCancelled else { return }
+                verifiedWallpaper = verified
+                if verified == nil { style.background = .none }
             }
         }
 
@@ -1312,7 +1328,13 @@ final class RecordingStudioModel {
 
     /// Copies a stored project onto the model. Shared by the initial load and
     /// by discarding changes, so both routes can never drift apart.
-    private func applyDocumentSettings(_ document: RecordingEditDocument) {
+    private func prepareLegacyWallpaper(for document: RecordingEditDocument) async -> RecordingOverlayMedia.VerifiedWallpaper? {
+        guard let url = session?.legacyWallpaperURL(for: document.style) else { return nil }
+        return await RecordingOverlayMedia.verifyWallpaper(at: url)
+    }
+
+    private func applyDocumentSettings(_ document: RecordingEditDocument,
+                                       wallpaper: RecordingOverlayMedia.VerifiedWallpaper? = nil) {
         isApplyingDocument = true
         defer { isApplyingDocument = false }
 
@@ -1346,7 +1368,8 @@ final class RecordingStudioModel {
         selectedAudioClipIDs = selectedAudioClipIDs.filter { id in
             audioClips.contains(where: { $0.id == id })
         }
-        style = document.style.value(in: session?.mediaDirectoryURL, legacyWallpaper: session?.legacyWallpaper(for: document.style))
+        verifiedWallpaper = wallpaper
+        style = document.style.value(in: session?.mediaDirectoryURL, legacyWallpaper: wallpaper?.url)
         zoomEnabled = document.zoomEnabled
         zoomCues = studioNormalizedZoomCues(document.zoomCues, sourceDuration: sourceDuration)
         if let selectedCueID, !zoomCues.contains(where: { $0.id == selectedCueID }) {
@@ -1417,11 +1440,13 @@ final class RecordingStudioModel {
     func teardown() {
         guard !isTornDown else { return }
         isTornDown = true
+        cancelWallpaperSelection()
         documentRestoreTask?.cancel()
         documentRestoreTask = nil
         documentRestoreID = nil
         // Persist only a fully loaded document, before releasing its data.
         let didPersistDraft = isLoaded && writeDraftNow()
+        verifiedWallpaper = nil
         isLoaded = false
         StudioProjectRegistry.shared.unregister(self)
         exportTask?.cancel()
@@ -1592,16 +1617,14 @@ final class RecordingStudioModel {
     }
 
     func applyStylePreset(_ preset: RecordingStudioStylePreset) {
-        guard !isReadOnlyNewerFormat else { return }
-        do {
-            var applied = preset.value
-            let source = applied.background
-            applied.background = try packageBackground(source)
-            packagedPresetWallpaper = applied.background == source ? nil : (preset.id, source, applied.background)
-            style = applied
-            appliedStylePresetID = preset.id
-        } catch {
-            FailureAlert.present(message: "The preset wallpaper could not be copied", error: error)
+        let presetStyle = preset.value
+        let source = presetStyle.background
+        selectBackground(source, failureMessage: "The preset wallpaper could not be copied") { model, background in
+            var applied = presetStyle
+            applied.background = background
+            model.packagedPresetWallpaper = background == source ? nil : (preset.id, source, background)
+            model.style = applied
+            model.appliedStylePresetID = preset.id
         }
     }
 
@@ -3566,31 +3589,58 @@ final class RecordingStudioModel {
     }
 
     func setBackground(_ background: AnnotationBackgroundStyle) {
-        guard !isReadOnlyNewerFormat else { return }
-        do {
-            style.background = try packageBackground(background)
+        selectBackground(background, failureMessage: "The recording wallpaper could not be copied") { model, selection in
+            model.style.background = selection
             RecordingStudioDefaults.background = background
-        } catch {
-            FailureAlert.present(message: "The recording wallpaper could not be copied", error: error)
         }
     }
 
-    private func packageBackground(_ background: AnnotationBackgroundStyle) throws -> AnnotationBackgroundStyle {
+    private func selectBackground(_ background: AnnotationBackgroundStyle, failureMessage: String,
+                                  apply: @escaping (RecordingStudioModel, AnnotationBackgroundStyle) -> Void) {
+        guard !isReadOnlyNewerFormat, !isTornDown, !isRestoringDocument else { return }
+        cancelWallpaperSelection()
         guard let session, case .customWallpaper(let wallpaper) = background,
-              packageWallpaperName(for: background) == nil else { return background }
-        _ = try checkedEditSidecars(in: session)
-        guard let name = RecordingOverlayMedia.copyRegularFile(from: wallpaper.url, into: session.mediaDirectoryURL, requiresImage: true),
-              let url = RecordingOverlayMedia.resolveRegularFile(named: name, in: session.mediaDirectoryURL) else {
+              packageWallpaperName(for: background) == nil else {
+            apply(self, background)
+            return
+        }
+        wallpaperSelectionTask = Task { [weak self] in
+            let verified = await RecordingOverlayMedia.verifyWallpaper(at: wallpaper.url)
+            guard let self, !Task.isCancelled, !isTornDown, !isReadOnlyNewerFormat else { return }
+            wallpaperSelectionTask = nil
+            do {
+                guard let verified else { throw CocoaError(.fileReadCorruptFile) }
+                _ = try checkedEditSidecars(in: session)
+                apply(self, try packagedBackground(verified, in: session))
+            } catch {
+                FailureAlert.present(message: failureMessage, error: error)
+            }
+        }
+    }
+
+    private func cancelWallpaperSelection() {
+        wallpaperSelectionTask?.cancel()
+        wallpaperSelectionTask = nil
+    }
+
+    private func packagedBackground(_ wallpaper: RecordingOverlayMedia.VerifiedWallpaper,
+                                    in session: RecordingSession) throws -> AnnotationBackgroundStyle {
+        let name = try RecordingOverlayMedia.copyWallpaper(wallpaper, into: session.mediaDirectoryURL)
+        guard let url = RecordingOverlayMedia.resolveRegularFile(named: name, in: session.mediaDirectoryURL) else {
             throw CocoaError(.fileWriteUnknown)
         }
         return .customWallpaper(AnnotationCustomWallpaper(url: url))
     }
 
     private func packageCurrentWallpaper() throws {
-        guard case .customWallpaper(let wallpaper) = style.background,
+        guard let session, case .customWallpaper(let wallpaper) = style.background,
               packageWallpaperName(for: style.background) == nil else { return }
-        let background = FileManager.default.fileExists(atPath: wallpaper.url.path)
-            ? try packageBackground(style.background) : .none
+        let background: AnnotationBackgroundStyle
+        if let verifiedWallpaper, verifiedWallpaper.url == wallpaper.url {
+            background = try packagedBackground(verifiedWallpaper, in: session)
+        } else {
+            background = .none
+        }
         isApplyingDocument = true
         style.background = background
         isApplyingDocument = false
@@ -3831,7 +3881,12 @@ final class RecordingStudioModel {
         hasUnreadableDraft = false
         guard let document = lastSavedDocument else { return }
         let restoreID = beginDocumentRestore()
-        applyDocumentSettings(document)
+        let wallpaper = await prepareLegacyWallpaper(for: document)
+        guard !isTornDown, !Task.isCancelled else {
+            finishDocumentRestore(restoreID)
+            return
+        }
+        applyDocumentSettings(document, wallpaper: wallpaper)
         await applyDocumentTimeline(document)
         finishDocumentRestore(restoreID)
         // Rebuilding the timeline touches published state; let the normal
@@ -3986,9 +4041,22 @@ final class RecordingStudioModel {
         }
         let restoreID = beginDocumentRestore()
         selectedCueID = nil
-        applyDocumentSettings(document)
-        appliedStylePresetID = stylePresetID
+        let legacyURL = session?.legacyWallpaperURL(for: document.style)
+        let wallpaperToVerify = legacyURL == verifiedWallpaper?.url ? nil : legacyURL
+        if wallpaperToVerify == nil {
+            applyDocumentSettings(document, wallpaper: legacyURL == nil ? nil : verifiedWallpaper)
+            appliedStylePresetID = stylePresetID
+        }
         documentRestoreTask = Task {
+            if let wallpaperToVerify {
+                let wallpaper = await RecordingOverlayMedia.verifyWallpaper(at: wallpaperToVerify)
+                guard !isTornDown, !Task.isCancelled else {
+                    finishDocumentRestore(restoreID)
+                    return
+                }
+                applyDocumentSettings(document, wallpaper: wallpaper)
+                appliedStylePresetID = stylePresetID
+            }
             await applyDocumentTimeline(document, keepingUndo: true)
             finishDocumentRestore(restoreID)
             scheduleProjectSave()

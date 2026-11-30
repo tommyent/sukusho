@@ -182,6 +182,7 @@ enum RecordingLibraryMark {
             return true
         }
         let data = try JSONSerialization.data(withJSONObject: project, options: [.prettyPrinted, .sortedKeys])
+        try RecordingPackageMedia.Sidecar.project.validateWrite(data)
         // Modified order includes project.json. Saving a card isn't a content edit.
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).tmp")
         defer { try? FileManager.default.removeItem(at: temporary) }

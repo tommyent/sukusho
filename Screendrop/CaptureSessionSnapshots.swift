@@ -17,6 +17,8 @@ nonisolated struct CaptureSessionSnapshot: Codable, Identifiable, Equatable, Sen
 /// cannot become a menu entry or displace one of the five kept sessions.
 nonisolated struct CaptureSessionSnapshots {
     let directory: URL
+    private static let metadataLimit = 64 * 1024
+    private static let documentLimit = RecordingSidecarQuarantine.maxBytes
 
     static func encode<T: Encodable>(_ document: T) throws -> Data {
         let encoder = JSONEncoder()
@@ -52,11 +54,18 @@ nonisolated struct CaptureSessionSnapshots {
     private func allEntries(strict: Bool) throws -> [CaptureSessionSnapshot] {
         let manager = FileManager.default
         guard manager.fileExists(atPath: directory.path) else { return [] }
+        guard RecordingOverlayMedia.isRealDirectoryNoFollow(at: directory) else {
+            throw RecordingSidecarQuarantine.QuarantineError.unsafePackageDirectory(directory.lastPathComponent)
+        }
         return try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
-            .filter { UUID(uuidString: $0.lastPathComponent) != nil }
             .compactMap { folder -> CaptureSessionSnapshot? in
-                if strict { return try metadata(in: folder) }
-                return try? metadata(in: folder)
+                guard let id = UUID(uuidString: folder.lastPathComponent) else { return nil }
+                if strict {
+                    guard id.uuidString == folder.lastPathComponent else { throw CocoaError(.fileReadCorruptFile) }
+                    return try metadata(for: id)
+                }
+                guard id.uuidString == folder.lastPathComponent else { return nil }
+                return try? metadata(for: id)
             }
             .sorted {
                 $0.openedAt == $1.openedAt ? $0.id.uuidString > $1.id.uuidString : $0.openedAt > $1.openedAt
@@ -65,6 +74,9 @@ nonisolated struct CaptureSessionSnapshots {
 
     @discardableResult
     func keep(document: Data, baseImage: URL? = nil, openedAt: Date) throws -> [CaptureSessionSnapshot] {
+        guard document.count <= Self.documentLimit else {
+            throw RecordingSidecarQuarantine.QuarantineError.oversizedSourceFile("document.json")
+        }
         let fingerprint = SHA256.hash(data: document).map { String(format: "%02x", $0) }.joined()
         let existing = try allEntries(strict: false)
         if let newest = existing.first, newest.fingerprint == fingerprint {
@@ -94,7 +106,11 @@ nonisolated struct CaptureSessionSnapshots {
         // reliably excludes the current session and preserves sub-second ordering.
         let sessionEncoder = JSONEncoder()
         sessionEncoder.outputFormatting = [.sortedKeys]
-        try sessionEncoder.encode(entry).write(to: staging.appendingPathComponent("session.json"), options: .atomic)
+        let metadata = try sessionEncoder.encode(entry)
+        guard metadata.count <= Self.metadataLimit else {
+            throw RecordingSidecarQuarantine.QuarantineError.oversizedSourceFile("session.json")
+        }
+        try metadata.write(to: staging.appendingPathComponent("session.json"), options: .atomic)
         try manager.moveItem(at: staging, to: folder(for: entry.id))
         return prune(([entry] + existing).sorted {
             $0.openedAt == $1.openedAt ? $0.id.uuidString > $1.id.uuidString : $0.openedAt > $1.openedAt
@@ -103,20 +119,24 @@ nonisolated struct CaptureSessionSnapshots {
 
     func read(_ entry: CaptureSessionSnapshot) throws -> (document: Data, baseImage: URL?) {
         let folder = folder(for: entry.id)
-        let stored = try metadata(in: folder)
+        let stored = try metadata(for: entry.id)
         guard stored == entry else { throw CocoaError(.fileReadCorruptFile) }
         let base = stored.baseExtension.map { folder.appendingPathComponent("base.\($0)") }
         if let base, !FileManager.default.fileExists(atPath: base.path) { throw CocoaError(.fileReadNoSuchFile) }
-        return (try Data(contentsOf: folder.appendingPathComponent("document.json")), base)
+        let document = try RecordingSidecarQuarantine.readBounded(named: "document.json", in: entry.id,
+            under: directory, limit: Self.documentLimit)
+        return (document, base)
     }
 
     private func folder(for id: UUID) -> URL {
         directory.appendingPathComponent(id.uuidString, isDirectory: true)
     }
 
-    private func metadata(in folder: URL) throws -> CaptureSessionSnapshot {
-        let entry = try Self.decode(CaptureSessionSnapshot.self, from: Data(contentsOf: folder.appendingPathComponent("session.json")))
-        guard entry.id.uuidString == folder.lastPathComponent else { throw CocoaError(.fileReadCorruptFile) }
+    private func metadata(for id: UUID) throws -> CaptureSessionSnapshot {
+        let data = try RecordingSidecarQuarantine.readBounded(named: "session.json", in: id,
+            under: directory, limit: Self.metadataLimit)
+        let entry = try Self.decode(CaptureSessionSnapshot.self, from: data)
+        guard entry.id == id else { throw CocoaError(.fileReadCorruptFile) }
         try validate(entry)
         return entry
     }

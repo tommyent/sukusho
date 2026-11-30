@@ -136,6 +136,38 @@ struct SidecarQuarantineChecks {
         try check(afterFutureReads == beforeFutureReads && (try Data(contentsOf: futureSession.draftDocumentURL) == newerDraft),
                   "Read/scan of recognized newer-format project wrote files: \(afterFutureReads.subtracting(beforeFutureReads))")
 
+        try verifyWriterLimits(session)
         print("CHECK: unreadable, oversized, mismatched, and semantically invalid sidecars are protected; recognized newer formats stay read-only")
+    }
+
+    static func verifyWriterLimits(_ session: RecordingSession) throws {
+        typealias Sidecar = RecordingPackageMedia.Sidecar
+        func expectRefused(_ sidecar: Sidecar, _ write: () throws -> Void) throws {
+            do {
+                try write()
+                throw Failure(description: "A writer stored an oversized \(sidecar.rawValue)")
+            } catch RecordingPackageMedia.ValidationError.oversizedSidecar(let name) {
+                try check(name == sidecar.rawValue, "The size error identified a different sidecar")
+            }
+        }
+
+        let manifest = CaptureManifest(duration: 1, pixelWidth: 320, pixelHeight: 240)
+        try session.writeCaptureManifest(manifest)
+        let original = try Data(contentsOf: session.captureManifestURL)
+        var oversizedManifest = manifest
+        oversizedManifest.systemVersion = String(repeating: "v", count: Sidecar.capture.byteLimit)
+        try expectRefused(.capture) { try session.writeCaptureManifest(oversizedManifest) }
+        let recovery = try RecordingSessionStore.createSession()
+        try expectRefused(.capture) { _ = try recovery.writeCaptureManifestIfAbsent(oversizedManifest) }
+        let recovered = try recovery.loadCaptureManifestStrict()
+        try check(try Data(contentsOf: session.captureManifestURL) == original && recovered == nil,
+                  "An oversized capture write changed the prior manifest or created a recovery manifest")
+
+        let metadata = RecordingProjectMetadata(displayName: "Original")
+        try session.writeProjectMetadata(metadata)
+        let oversized = RecordingProjectMetadata(displayName: String(repeating: "a", count: Sidecar.project.byteLimit))
+        try expectRefused(.project) { try session.writeProjectMetadata(oversized) }
+        try check(session.loadProjectMetadata() == metadata, "An oversized write replaced the original project metadata")
+        print("CHECK: capture, recovery and project writers refuse oversized values before changing the package")
     }
 }

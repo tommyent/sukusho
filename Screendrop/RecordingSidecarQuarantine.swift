@@ -51,6 +51,18 @@ nonisolated enum RecordingSidecarQuarantine {
         return try readBounded(fd: sourceFD, name: leaf, limit: limit)
     }
 
+    static func readBounded(named file: String, in folder: UUID, under directory: URL, limit: Int) throws -> Data {
+        let rootFD = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard rootFD >= 0 else { throw QuarantineError.unsafePackageDirectory(directory.lastPathComponent) }
+        defer { close(rootFD) }
+        let folderFD = openat(rootFD, folder.uuidString, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard folderFD >= 0 else { throw QuarantineError.unsafePackageDirectory(folder.uuidString) }
+        defer { close(folderFD) }
+        let sourceFD = try openSource(leaf: file, inDirFD: folderFD)
+        defer { close(sourceFD) }
+        return try readBounded(fd: sourceFD, name: file, limit: limit)
+    }
+
     /// Preflights an optional sidecar without materializing its contents.
     /// Its eventual reader still enforces the limit if the file has changed.
     static func checkSize(at url: URL, limit: Int) throws {
@@ -122,6 +134,9 @@ nonisolated enum RecordingSidecarQuarantine {
     }
 
     private static func openSource(leaf: String, inDirFD dirFD: Int32) throws -> Int32 {
+        guard !leaf.isEmpty, leaf != ".", leaf != "..", !leaf.contains("/"), !leaf.contains("\0") else {
+            throw QuarantineError.unsafeSourceFile(leaf)
+        }
         let fd = openat(dirFD, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else {
             if errno == ENOENT { throw QuarantineError.missingSourceFile(leaf) }
@@ -141,7 +156,7 @@ nonisolated enum RecordingSidecarQuarantine {
         return Int(info.st_size)
     }
 
-    private static func readBounded(fd: Int32, name: String, limit: Int) throws -> Data {
+    static func readBounded(fd: Int32, name: String, limit: Int) throws -> Data {
         let size = try checkedSize(fd: fd, name: name, limit: limit)
         var data = Data()
         data.reserveCapacity(min(size, 1024 * 1024))
