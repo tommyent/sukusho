@@ -20,14 +20,14 @@ import UniformTypeIdentifiers
 
 struct CloudUploadResult: Sendable {
     let id: String
-    let url: String
+    var url: String
     let filename: String
     let size: Int
     var mediaKey: String? = nil
     /// An expiry was asked for, but the Worker predates expiry.
     var expiryIgnored = false
     /// An encrypted upload's key, kept in the Keychain once the upload is final.
-    var shareKey: String? = nil
+    var seal: (key: String, target: CloudShareTarget)? = nil
 }
 
 @MainActor
@@ -235,12 +235,12 @@ final class CloudUploader: NSObject {
                 try Task.checkCancellation()
                 guard activeTasks[itemID]?.id == operationID else { throw CancellationError() }
             }
-            if let shareKey = result.shareKey { CloudShareLinks.keep(shareKey, uploadID: result.id, url: result.url) }
+            if let seal = result.seal { CloudShareLinks.keep(seal.key, for: seal.target) }
             uploadedURLs[itemID] = result.url
             if result.expiryIgnored { showExpiryIgnoredNotice() }
             if replacingUploadID == nil, !asFile, mimeTypeForFile(uploadedFileURL).hasPrefix("video/") {
                 scheduleSidecarUpload(uploadID: result.id, fileURL: uploadedFileURL, transcriptData: transcriptData, chapterData: frozenChapters,
-                                      shareText: shareText, sealed: result.shareKey != nil, title: title, mediaKey: result.mediaKey, creds: creds)
+                                      shareText: shareText, sealed: result.seal != nil, title: title, mediaKey: result.mediaKey, creds: creds)
             }
             ScreenshotHistoryStore.shared.recordCloudUpload(id: itemID, cloudURL: result.url, redactions: redactions)
             // The Library's storage bar; a video's sidecars land in the next reading.
@@ -314,7 +314,7 @@ final class CloudUploader: NSObject {
             throw CloudUploadError.notConfigured
         }
         try await Self.performDelete(uploadID: uploadID, creds: creds)
-        CloudShareLinks.forget(uploadID: uploadID)
+        CloudShareLinks.forget(uploadID: uploadID, worker: Self.normalizeWorkerURL(creds.workerURL))
     }
 
     /// The link is up and works, but an older Worker dropped its expiry.
@@ -605,6 +605,8 @@ final class CloudUploader: NSObject {
         expiresAt: Date?, allowAnonymousComments: Bool, password: String?, creds: CloudCredentials,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> CloudUploadResult {
+        let worker = normalizeWorkerURL(creds.workerURL)
+        guard CloudShareID.origin(of: worker) != nil else { throw CloudUploadError.encryptedLinkUnverified }
         let size = try fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size <= CloudShareSeal.maxFileBytes else { throw CloudUploadError.encryptedTooLarge }
         let sealed = try CloudShareSeal.seal(Data(contentsOf: fileURL, options: .mappedIfSafe),
@@ -616,7 +618,11 @@ final class CloudUploader: NSObject {
         )
         var result = try await streamUpload(data: sealed.combined, metadata: metadata, replacingUploadID: nil,
                                             creds: creds, progress: progress)
-        result.shareKey = sealed.key
+        guard let target = CloudShareTarget(result.url, worker: worker, uploadID: result.id) else {
+            throw CloudUploadError.encryptedLinkUnverified
+        }
+        result.url = target.url
+        result.seal = (sealed.key, target)
         return result
     }
 

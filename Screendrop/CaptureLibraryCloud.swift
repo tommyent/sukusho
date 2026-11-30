@@ -173,12 +173,12 @@ final class CloudLibraryModel {
                 hasLoaded = true
             }
             do {
-                let worker = CloudUploader.shared.workerBase
-                let listedSince = Date.now
                 // First, so a Worker before galleries never gets asked for them.
                 if let owner = CloudUploader.shared.ownerAccess {
                     workerVersion = (owner.workerBase, await CloudGalleryAPI.workerVersion(workerBase: owner.workerBase))
                 }
+                let worker = CloudUploader.shared.workerBase
+                let listedSince = Date.now
                 var listed = try await CloudUploader.shared.listUploads()
                 // Only a complete list may say an upload is gone, and with it its key.
                 CloudShareLinks.prune(keeping: Set(listed.map(\.id)), worker: worker, listedSince: listedSince)
@@ -232,17 +232,20 @@ final class CloudLibraryModel {
     }
 
     func open(_ upload: CloudUpload) {
-        CloudShareLinks.open(upload.url, encrypted: upload.encrypted == true)
+        CloudShareLinks.open(upload.url, uploadID: upload.id, encrypted: upload.encrypted == true)
     }
 
     func copyLinks(_ uploads: [CloudUpload]) {
         guard !uploads.isEmpty else { return }
-        CloudShareLinks.copy(uploads.map { ($0.url, $0.encrypted == true) }, feedback: CaptureLibraryModel.shared.actionFeedback)
+        CloudShareLinks.copy(uploads.map { ($0.url, $0.id, $0.encrypted == true) }, feedback: CaptureLibraryModel.shared.actionFeedback)
     }
 
     /// Whether the Worker says this upload is sealed, so a link without its key needs a warning.
-    func isEncrypted(_ id: String) -> Bool {
-        uploads.contains { $0.id == id && $0.encrypted == true }
+    func isEncrypted(_ id: CloudShareID) -> Bool {
+        uploads.contains {
+            $0.id == id.uploadID && $0.encrypted == true
+                && CloudShareTarget($0.url, worker: id.origin, uploadID: $0.id) != nil
+        }
     }
 
     /// The collection's keys and clicks. Uploads are final, so they have no
@@ -259,7 +262,7 @@ final class CloudLibraryModel {
             FileRequestsModel.shared.download(received)
         case .copy, .copyOriginal: copyLinks(shared)
         case .trash: pendingDelete = selectedUploads
-        case .share: LibrarySharing.show(CloudShareLinks.links(shared.map { ($0.url, $0.encrypted == true) }).compactMap(URL.init(string:)))
+        case .share: LibrarySharing.show(CloudShareLinks.links(shared.map { ($0.url, $0.id, $0.encrypted == true) }).compactMap(URL.init(string:)))
         case .rename, .export, .reveal: break
         }
     }
@@ -292,7 +295,7 @@ final class CloudLibraryModel {
                 self.copyLinks(selected)
             },
             LibraryMenuItem(title: "Share…", isEnabled: !selected.isEmpty) {
-                LibrarySharing.show(CloudShareLinks.links(selected.map { ($0.url, $0.encrypted == true) }).compactMap(URL.init(string:)))
+                LibrarySharing.show(CloudShareLinks.links(selected.map { ($0.url, $0.id, $0.encrypted == true) }).compactMap(URL.init(string:)))
             },
             LibraryMenuItem(title: "Show in Library", isEnabled: local != nil) { if let local { self.showInLibrary(local) } },
             LibraryMenuItem(title: "Delete from Cloud…", isEnabled: !selected.isEmpty && !isBusy, startsGroup: true) {
@@ -334,8 +337,17 @@ final class CloudLibraryModel {
             for (index, upload) in targets.enumerated() {
                 updatePreview(fetchID, index: index, fraction: 0)
                 do {
+                    let shareKey: String?
+                    if upload.encrypted == true {
+                        guard let target = CloudShareTarget(upload.url, worker: owner?.workerBase, uploadID: upload.id) else {
+                            throw CloudPreviewError.badLink
+                        }
+                        shareKey = CloudShareLinks.key(for: target)
+                    } else {
+                        shareKey = nil
+                    }
                     files.append(try await CloudPreviewCache.shared.file(
-                        for: upload, keeping: kept, owner: owner, shareKey: CloudShareKeys.live.key(uploadID: upload.id)
+                        for: upload, keeping: kept, owner: owner, shareKey: shareKey
                     ) { fraction in
                         Task { @MainActor in self.updatePreview(fetchID, index: index, fraction: fraction) }
                     })

@@ -128,13 +128,15 @@ final class LikesLibraryModel {
     }
 
     func open(_ like: CloudLike) {
-        if let url = CloudLikeList.shareLink(for: like) { CloudShareLinks.open(url.absoluteString, encrypted: like.upload.encrypted == true) }
+        if let url = CloudLikeList.shareLink(for: like) {
+            CloudShareLinks.open(url.absoluteString, uploadID: like.uploadId, encrypted: like.upload.encrypted == true)
+        }
     }
 
     /// The share links of the liked uploads, each once.
     func copyLinks(_ likes: [CloudLike]) {
         var seen: Set<String> = []
-        let links = likes.filter { seen.insert($0.upload.shareUrl).inserted }.map { ($0.upload.shareUrl, $0.upload.encrypted == true) }
+        let links = likes.filter { seen.insert($0.upload.shareUrl).inserted }.map { ($0.upload.shareUrl, $0.uploadId, $0.upload.encrypted == true) }
         guard !links.isEmpty else { return }
         CloudShareLinks.copy(links)
         CaptureLibraryModel.shared.actionFeedback.show(ActionFeedback.linksCopied(links.count))
@@ -352,11 +354,11 @@ struct LikeInspector: View {
                         .aspectRatio(1.45, contentMode: .fit)
                         .clipShape(.rect(cornerRadius: 11))
                     Text(like.uploadName).font(.system(size: 13, weight: .medium)).lineLimit(2).truncationMode(.middle)
-                    let link = CloudShareLinks.shown(like.upload.shareUrl, encrypted: like.upload.encrypted == true)
+                    let link = CloudShareLinks.shown(like.upload.shareUrl, uploadID: like.uploadId, encrypted: like.upload.encrypted == true)
                     Text(link.link).font(.system(size: 12)).foregroundStyle(InspectorControlPalette.label).textSelection(.enabled)
                     if link.missingKey {
-                        Label("Key not on this Mac", systemImage: "key.slash").font(.system(size: 12)).foregroundStyle(.orange)
-                            .help("This upload is end-to-end encrypted, and its key is on the Mac that shared it.")
+                        Label("Key unavailable", systemImage: "key.slash").font(.system(size: 12)).foregroundStyle(.orange)
+                            .help("Check the Worker in Settings and copy the link on the Mac that shared the upload.")
                     }
                     if let expiresAt = like.upload.expiresAt {
                         Text(CloudUploadText.expiryDate(expiresAt)).font(.system(size: 12)).foregroundStyle(InspectorControlPalette.label)

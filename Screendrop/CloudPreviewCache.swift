@@ -38,8 +38,7 @@ nonisolated struct CloudPreviewCache: Sendable {
 
     /// IDs name a folder here, so only the Worker's own alphabet gets through.
     static func isSafeID(_ id: String) -> Bool {
-        !id.isEmpty && id.count <= 64
-            && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+        CloudShareID.isSafeID(id)
     }
 
     /// The upload's name, safe as a file name, so Quick Look's title reads well.

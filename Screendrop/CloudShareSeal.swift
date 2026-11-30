@@ -125,16 +125,58 @@ nonisolated enum CloudShareSeal {
         return isRecording || tooLarge ? unavailableNote : nil
     }
 
-    /// The link as people open it: with the key after `#` when there is one.
-    static func link(_ url: String, key: String?) -> String {
-        let base = url.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? url
-        guard let key else { return base }
-        return base + "#" + key
+    static func withoutFragment(_ url: String) -> String {
+        String(url.prefix { $0 != "#" })
     }
 }
 
-/// Each encrypted upload's key, in the Keychain under its upload ID, beside the
-/// upload token, labelled with its Worker's host. Deleting the upload deletes its key.
+nonisolated struct CloudShareID: Hashable, Sendable {
+    let origin: String
+    let uploadID: String
+
+    init?(worker: String?, uploadID: String) {
+        guard Self.isSafeID(uploadID), let worker, let origin = Self.origin(of: worker) else { return nil }
+        self.origin = origin
+        self.uploadID = uploadID
+    }
+
+    static func isSafeID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 64
+            && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+    }
+
+    static func origin(of url: String) -> String? {
+        guard let components = URLComponents(string: url), components.scheme?.lowercased() == "https",
+              components.user == nil, components.password == nil,
+              let host = components.encodedHost?.lowercased(), !host.isEmpty,
+              host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ".-_:[]".contains($0)) }) else { return nil }
+        let port = components.port ?? 443
+        guard (1...65535).contains(port) else { return nil }
+        return "https://" + host + (port == 443 ? "" : ":\(port)")
+    }
+}
+
+/// The only URL that can receive a locally stored share key.
+nonisolated struct CloudShareTarget: Sendable {
+    let id: CloudShareID
+    let url: String
+
+    init?(_ url: String, worker: String?, uploadID: String? = nil) {
+        guard let components = URLComponents(string: url) else { return nil }
+        let path = components.percentEncodedPath
+        let uploadID = uploadID ?? String(path.dropFirst())
+        guard let id = CloudShareID(worker: worker, uploadID: uploadID),
+              CloudShareID.origin(of: url) == id.origin, path == "/" + uploadID else { return nil }
+        self.id = id
+        self.url = id.origin + path + (components.percentEncodedQuery.map { "?" + $0 } ?? "")
+    }
+
+    func link(key: String?) -> String {
+        key.map { url + "#" + $0 } ?? url
+    }
+}
+
+/// Each encrypted upload's key in the Keychain, scoped to its Worker's HTTPS origin.
 struct CloudShareKeys {
     var read: (String) -> String?
     /// Account, key, label; false when the Keychain refused it.
@@ -145,34 +187,47 @@ struct CloudShareKeys {
 
     static let accountPrefix = "cloud_share_key_"
 
-    static func account(for uploadID: String) -> String {
-        accountPrefix + uploadID
+    static func originPrefix(_ origin: String) -> String {
+        accountPrefix + "v2|" + origin + "|"
     }
 
-    /// The label a key carries: its link's host, with any port.
+    static func account(for id: CloudShareID) -> String {
+        originPrefix(id.origin) + id.uploadID
+    }
+
+    /// The host label used by older keys and file-request links.
     nonisolated static func host(of url: String) -> String? {
         guard let components = URLComponents(string: url), let host = components.host?.lowercased(), !host.isEmpty else { return nil }
         return components.port.map { "\(host):\($0)" } ?? host
     }
 
     /// False when the Keychain refused it, so the link must not be handed out as if it were kept.
-    func save(_ key: String, uploadID: String, workerHost: String) -> Bool {
-        write(Self.account(for: uploadID), key, workerHost)
+    func save(_ key: String, for id: CloudShareID) -> Bool {
+        write(Self.account(for: id), key, id.origin)
     }
 
-    func key(uploadID: String) -> String? {
-        read(Self.account(for: uploadID)).flatMap { CloudShareSeal.decodedKey($0) == nil ? nil : $0 }
+    func key(for id: CloudShareID) -> String? {
+        if let value = read(Self.account(for: id)), CloudShareSeal.decodedKey(value) != nil { return value }
+        let account = Self.accountPrefix + id.uploadID
+        guard let value = read(account), CloudShareSeal.decodedKey(value) != nil,
+              legacyAccount(for: id) == account else { return nil }
+        if save(value, for: id) { delete(account) }
+        return value
     }
 
-    func remove(uploadID: String) {
-        delete(Self.account(for: uploadID))
+    func remove(_ id: CloudShareID) {
+        delete(Self.account(for: id))
+        if let account = legacyAccount(for: id) { delete(account) }
     }
 
-    /// `url` as it's handed out: with this Mac's key, or without one, flagged when the
-    /// upload's own record says it's sealed.
-    func link(_ url: String, uploadID: String, encrypted: Bool) -> (link: String, missingKey: Bool) {
-        let key = key(uploadID: uploadID)
-        return (CloudShareSeal.link(url, key: key), key == nil && encrypted)
+    /// The configured origin establishes the namespace. The old label can only rule out a match.
+    private func legacyAccount(for id: CloudShareID) -> String? {
+        let account = Self.accountPrefix + id.uploadID
+        guard let label = list().first(where: { $0.account == account })?.label,
+              let components = URLComponents(string: "https://" + label),
+              components.percentEncodedPath.isEmpty, components.query == nil, components.fragment == nil,
+              CloudShareID.origin(of: "https://" + label) == id.origin else { return nil }
+        return account
     }
 
     /// How much older than the list a key must be to go. The file keychain stores creation times
@@ -182,15 +237,16 @@ struct CloudShareKeys {
 
     /// After a complete list of one Worker's uploads, drops the keys of its uploads that are gone
     /// (expired, or deleted elsewhere). Keys made within `pruneMargin` of the list's request,
-    /// other Workers' keys and unlabelled items stay. Returns the upload IDs whose keys went.
-    func prune(workerHost: String, keeping uploadIDs: Set<String>, listedSince: Date) -> [String] {
+    /// other Workers' keys and unmigrated items stay. Returns the IDs whose keys went.
+    func prune(origin: String, keeping uploadIDs: Set<String>, listedSince: Date) -> [String] {
+        let prefix = Self.originPrefix(origin)
         let cutoff = listedSince.addingTimeInterval(-Self.pruneMargin)
         let gone = list().compactMap { item -> String? in
-            guard item.account.hasPrefix(Self.accountPrefix), item.label == workerHost, item.created < cutoff else { return nil }
-            let id = String(item.account.dropFirst(Self.accountPrefix.count))
+            guard item.account.hasPrefix(prefix), item.created < cutoff else { return nil }
+            let id = String(item.account.dropFirst(prefix.count))
             return uploadIDs.contains(id) ? nil : id
         }
-        gone.forEach(remove(uploadID:))
+        gone.forEach { delete(prefix + $0) }
         return gone.sorted()
     }
 }

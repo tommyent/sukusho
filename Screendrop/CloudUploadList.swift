@@ -285,6 +285,7 @@ enum CloudUploadError: LocalizedError {
     case encryptedTooLarge
     case encryptionUnsupported
     case encryptionUnsupportedNotRemoved
+    case encryptedLinkUnverified
 
     var errorDescription: String? {
         switch self {
@@ -318,6 +319,8 @@ enum CloudUploadError: LocalizedError {
             "This Worker doesn’t support end-to-end encryption yet, so the upload was removed. Update the Worker, or share without encryption."
         case .encryptionUnsupportedNotRemoved:
             "This Worker doesn’t support end-to-end encryption yet, and removing the upload failed, so it may still be published as a page nobody can open. Delete it from the Library’s Cloud page, then update the Worker."
+        case .encryptedLinkUnverified:
+            "Sukusho couldn’t verify an HTTPS share link for this upload on the configured Worker."
         case .shareSettingsUnavailable:
             "The Worker couldn’t change this upload. Update the Worker if it predates link expiry; otherwise the upload is no longer there."
         }

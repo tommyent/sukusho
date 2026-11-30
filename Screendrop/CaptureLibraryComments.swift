@@ -132,7 +132,9 @@ final class CommentsLibraryModel {
     }
 
     func open(_ comment: CloudComment) {
-        if let url = CloudCommentList.shareLink(for: comment) { CloudShareLinks.open(url.absoluteString, encrypted: comment.upload.encrypted == true) }
+        if let url = CloudCommentList.shareLink(for: comment) {
+            CloudShareLinks.open(url.absoluteString, uploadID: comment.uploadId, encrypted: comment.upload.encrypted == true)
+        }
     }
 
     func copyText(_ comments: [CloudComment]) {
@@ -491,11 +493,11 @@ struct CommentInspector: View {
                         .aspectRatio(1.45, contentMode: .fit)
                         .clipShape(.rect(cornerRadius: 11))
                     Text(comment.uploadName).font(.system(size: 13, weight: .medium)).lineLimit(2).truncationMode(.middle)
-                    let link = CloudShareLinks.shown(comment.upload.shareUrl, encrypted: comment.upload.encrypted == true)
+                    let link = CloudShareLinks.shown(comment.upload.shareUrl, uploadID: comment.uploadId, encrypted: comment.upload.encrypted == true)
                     Text(link.link).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
                     if link.missingKey {
-                        Label("Key not on this Mac", systemImage: "key.slash").font(.system(size: 12)).foregroundStyle(.orange)
-                            .help("This upload is end-to-end encrypted, and its key is on the Mac that shared it.")
+                        Label("Key unavailable", systemImage: "key.slash").font(.system(size: 12)).foregroundStyle(.orange)
+                            .help("Check the Worker in Settings and copy the link on the Mac that shared the upload.")
                     }
                     if let expiresAt = comment.upload.expiresAt {
                         Text(CloudUploadText.expiryDate(expiresAt)).font(.system(size: 12)).foregroundStyle(.secondary)

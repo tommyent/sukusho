@@ -114,36 +114,37 @@ struct CloudShareSealTests {
         #expect(CloudShareSeal.unavailableNote == "End-to-end encryption is for images and files up to 32 MB for now.")
     }
 
-    @Test func keysLiveUnderTheUploadID() throws {
-        var items: [String: String] = [:]
-        let keys = CloudShareKeys(read: { items[$0] }, write: { account, value, _ in items[account] = value; return true },
-                                  delete: { items[$0] = nil }, list: { [] })
-        let key = try CloudShareSeal.seal(Data(), filename: "a", contentType: "").key
-        #expect(keys.save(key, uploadID: "0123456789abcdef", workerHost: "share.example"))
-        #expect(items == ["cloud_share_key_0123456789abcdef": key])
-        #expect(keys.key(uploadID: "0123456789abcdef") == key)
-        #expect(keys.key(uploadID: "fedcba9876543210") == nil)
-        // Something else stored under the name is no key.
-        items["cloud_share_key_fedcba9876543210"] = "not a key"
-        #expect(keys.key(uploadID: "fedcba9876543210") == nil)
-        // Deleting the upload deletes its key, and only its key.
-        keys.remove(uploadID: "0123456789abcdef")
-        #expect(keys.key(uploadID: "0123456789abcdef") == nil)
-        #expect(items.keys.sorted() == ["cloud_share_key_fedcba9876543210"])
+    @Test func sameUploadIDOnTwoWorkersKeepsBothKeys() throws {
+        let keychain = keychain()
+        let first = CloudShareSeal.encodedKey(SymmetricKey(data: Data(repeating: 1, count: 32)))
+        let second = CloudShareSeal.encodedKey(SymmetricKey(data: Data(repeating: 2, count: 32)))
+        let firstID = try #require(CloudShareID(worker: "https://first.example", uploadID: "a1"))
+        let secondID = try #require(CloudShareID(worker: "https://second.example", uploadID: "a1"))
+        #expect(keychain.keys.save(first, for: firstID))
+        #expect(keychain.keys.save(second, for: secondID))
+        #expect(Set(keychain.items().values.map(\.value)) == [first, second])
+        #expect(keychain.keys.key(for: firstID) == first)
+        #expect(keychain.keys.key(for: secondID) == second)
+        keychain.keys.remove(firstID)
+        #expect(keychain.keys.key(for: firstID) == nil)
+        #expect(keychain.keys.key(for: secondID) == second)
     }
 
-    @Test func linksCarryTheKeyInTheFragment() {
+    @Test func linksCarryTheKeyInTheFragmentOfTheValidatedShare() throws {
+        let worker = "https://Share.Example"
         let key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
-        #expect(CloudShareSeal.link("https://share.example/0123456789abcdef", key: key)
-                == "https://share.example/0123456789abcdef#" + key)
-        #expect(CloudShareSeal.link("https://share.example/0123456789abcdef?t=12", key: key)
-                == "https://share.example/0123456789abcdef?t=12#" + key)
-        #expect(CloudShareSeal.link("https://share.example/0123456789abcdef#old", key: key)
-                == "https://share.example/0123456789abcdef#" + key)
-        #expect(CloudShareSeal.link("https://share.example/0123456789abcdef", key: nil)
-                == "https://share.example/0123456789abcdef")
-        // The fragment changes nothing about which upload a link names.
-        #expect(CloudUploadList.uploadID(of: CloudShareSeal.link("https://share.example/0123456789abcdef", key: key)) == "0123456789abcdef")
+        let target = try #require(CloudShareTarget("https://share.example:443/a1?t=12#old", worker: worker, uploadID: "a1"))
+        #expect(target.link(key: key) == "https://share.example/a1?t=12#" + key)
+        #expect(target.link(key: nil) == "https://share.example/a1?t=12")
+        #expect(CloudShareTarget("https://share.example/a1", worker: worker)?.id == target.id)
+        let alternatePort = try #require(CloudShareTarget("https://share.example:8443/a1", worker: worker + ":8443", uploadID: "a1"))
+        #expect(alternatePort.id != target.id)
+        for url in ["https://other.example/a1", "http://share.example/a1", "https://share.example:8443/a1",
+                    "https://share.example/b2", "https://share.example/prefix/a1", "https://share.example/a1/",
+                    "https://share.example/%611", "https://user@share.example/a1"] {
+            #expect(CloudShareTarget(url, worker: worker, uploadID: "a1") == nil)
+        }
+        #expect(CloudShareTarget("https://share.example/!", worker: worker) == nil)
     }
 
     @Test func workerSaysWhichUploadsAreSealed() throws {
@@ -178,12 +179,13 @@ struct CloudShareSealTests {
         var refusing = true
         let keychain = keychain(refusing: { refusing })
         let key = try CloudShareSeal.seal(Data(), filename: "a", contentType: "").key
-        #expect(!keychain.keys.save(key, uploadID: "a1", workerHost: "w.example"))
-        #expect(keychain.keys.key(uploadID: "a1") == nil)
+        let id = try #require(CloudShareID(worker: "https://w.example", uploadID: "a1"))
+        #expect(!keychain.keys.save(key, for: id))
+        #expect(keychain.keys.key(for: id) == nil)
         refusing = false
-        #expect(keychain.keys.save(key, uploadID: "a1", workerHost: "w.example"))
-        #expect(keychain.keys.key(uploadID: "a1") == key)
-        #expect(keychain.items()["cloud_share_key_a1"]?.label == "w.example")
+        #expect(keychain.keys.save(key, for: id))
+        #expect(keychain.keys.key(for: id) == key)
+        #expect(keychain.items()[CloudShareKeys.account(for: id)]?.label == "https://w.example")
     }
 
     @Test func staleKeysGoOnlyAfterAFullListOfTheirOwnWorker() throws {
@@ -192,31 +194,45 @@ struct CloudShareSealTests {
         // A list asked for mid-second; the file keychain stores creation times in whole seconds.
         let listedSince = Date(timeIntervalSince1970: 1_793_000_000.4)
         let earlier = listedSince.addingTimeInterval(-120)
-        keychain.set("cloud_share_key_kept", key, "w.example", earlier)
-        keychain.set("cloud_share_key_gone", key, "w.example", earlier)
-        keychain.set("cloud_share_key_new", key, "w.example", listedSince.addingTimeInterval(1))
+        let origin = "https://w.example"
+        let prefix = CloudShareKeys.originPrefix(origin)
+        let alternate = CloudShareKeys.originPrefix(origin + ":8443") + "gone"
+        keychain.set(prefix + "kept", key, origin, earlier)
+        keychain.set(prefix + "gone", key, origin, earlier)
+        keychain.set(prefix + "new", key, origin, listedSince.addingTimeInterval(1))
         // Saved in the list's own second, while the upload it belongs to wasn't in the list yet.
-        keychain.set("cloud_share_key_sameSecond", key, "w.example", Date(timeIntervalSince1970: 1_793_000_000))
-        keychain.set("cloud_share_key_withinMargin", key, "w.example", listedSince.addingTimeInterval(-59))
-        keychain.set("cloud_share_key_other", key, "other.example", earlier)
-        keychain.set("cloud_share_key_unlabelled", key, "", earlier)
+        keychain.set(prefix + "sameSecond", key, origin, Date(timeIntervalSince1970: 1_793_000_000))
+        keychain.set(prefix + "withinMargin", key, origin, listedSince.addingTimeInterval(-59))
+        keychain.set(alternate, key, origin + ":8443", earlier)
+        keychain.set("cloud_share_key_legacy", key, "w.example", earlier)
         keychain.set("cloud_upload_token", "token", "", earlier)
-        #expect(keychain.keys.prune(workerHost: "w.example", keeping: ["kept"], listedSince: listedSince) == ["gone"])
-        #expect(Set(keychain.items().keys) == ["cloud_share_key_kept", "cloud_share_key_new", "cloud_share_key_sameSecond",
-                                               "cloud_share_key_withinMargin", "cloud_share_key_other",
-                                               "cloud_share_key_unlabelled", "cloud_upload_token"])
+        #expect(keychain.keys.prune(origin: origin, keeping: ["kept"], listedSince: listedSince) == ["gone"])
+        #expect(Set(keychain.items().keys) == [prefix + "kept", prefix + "new", prefix + "sameSecond",
+                                               prefix + "withinMargin", alternate, "cloud_share_key_legacy", "cloud_upload_token"])
         #expect(CloudShareKeys.host(of: "https://Share.Example:8443/0123456789abcdef#k") == "share.example:8443")
         #expect(CloudShareKeys.host(of: "https://share.example/0123456789abcdef") == "share.example")
     }
 
-    @Test func linksSayWhenTheyNeedAKeyThisMacLacks() throws {
-        let keychain = keychain()
-        let key = try CloudShareSeal.seal(Data(), filename: "a", contentType: "").key
-        #expect(keychain.keys.save(key, uploadID: "a1", workerHost: "w.example"))
-        #expect(keychain.keys.link("https://w.example/a1", uploadID: "a1", encrypted: true) == ("https://w.example/a1#" + key, false))
-        #expect(keychain.keys.link("https://w.example/a1", uploadID: "a1", encrypted: false) == ("https://w.example/a1#" + key, false))
-        #expect(keychain.keys.link("https://w.example/b2", uploadID: "b2", encrypted: true) == ("https://w.example/b2", true))
-        #expect(keychain.keys.link("https://w.example/b2", uploadID: "b2", encrypted: false) == ("https://w.example/b2", false))
+    @Test func legacyKeysMigrateOnlyForAMatchingConfiguredOrigin() throws {
+        var refusing = true
+        let keychain = keychain(refusing: { refusing })
+        let key = CloudShareSeal.encodedKey(SymmetricKey(data: Data(repeating: 1, count: 32)))
+        let legacy = CloudShareKeys.accountPrefix + "a1"
+        let worker = "https://w.example"
+        let id = try #require(CloudShareID(worker: worker, uploadID: "a1"))
+        let otherPort = try #require(CloudShareID(worker: worker + ":8443", uploadID: "a1"))
+        keychain.set(legacy, key, "", .distantPast)
+        #expect(keychain.keys.key(for: id) == nil)
+        #expect(keychain.items()[legacy]?.value == key)
+        keychain.set(legacy, key, "w.example:443", .distantPast)
+        #expect(keychain.keys.key(for: otherPort) == nil)
+        #expect(keychain.keys.key(for: id) == key)
+        #expect(keychain.items()[legacy]?.value == key)
+        refusing = false
+        #expect(keychain.keys.key(for: id) == key)
+        #expect(keychain.items()[legacy] == nil)
+        #expect(keychain.items()[CloudShareKeys.account(for: id)]?.value == key)
+        #expect(keychain.keys.key(for: otherPort) == nil)
     }
 
     @Test func thisMacRemembersWhatItSealed() throws {
