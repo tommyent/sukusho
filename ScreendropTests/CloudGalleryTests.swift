@@ -122,8 +122,8 @@ struct CloudGalleryTests {
 
     /// The Worker as the contract has it: the n-th PUT is upload n; `fail` answers instead where it matches.
     private func worker(fail: @escaping @Sendable (GalleryURLProtocol.Call, [GalleryURLProtocol.Call]) -> (Int, String)? = { _, _ in nil },
-                        hasPassword: Bool = true) {
-        GalleryURLProtocol.configure { call, calls in
+                        hasPassword: Bool = true, responseURLs: [String: URL] = [:]) {
+        GalleryURLProtocol.configure(responseURLs: responseURLs) { call, calls in
             if let failure = fail(call, calls) { return failure }
             switch (call.method, call.path) {
             case ("PUT", "/api/upload"):
@@ -332,6 +332,17 @@ struct CloudGalleryTests {
         #expect(GalleryURLProtocol.calls.contains { $0.line == "DELETE /api/galleries/\(Self.galleryID)" })
     }
 
+    @Test func aPasswordGalleryReplyFromAnotherEndpointIsUnconfirmed() async throws {
+        worker(responseURLs: ["POST /api/galleries": try #require(URL(string: base + "/other"))])
+        let error = await failure(try images(), settings)
+        guard case CloudUploadError.passwordCleanupUnconfirmed("gallery", nil, let name)? = error else {
+            Issue.record("Expected an unconfirmed gallery, got \(String(describing: error))")
+            return
+        }
+        #expect(name == "Trip")
+        #expect(GalleryURLProtocol.calls.suffix(3).map(\.line) == Self.ids.map { "DELETE /api/upload/\($0)" })
+    }
+
     @Test func passwordCleanupRequiresTheUploadDeletionResponse() async {
         let id = Self.ids[0]
         for (status, body, confirmed) in [(200, #"{"deleted":true}"#, true), (200, #"{"deleted":false}"#, false),
@@ -401,6 +412,23 @@ struct CloudGalleryTests {
             try CloudSealedUpload.checkResponseURL(redirected, requestURL: endpoint, metadata: encrypted, replacingUploadID: nil)
         }
         #expect(error.localizedDescription.contains("sealed.png"))
+    }
+
+    @Test func passwordUploadRejectsAReplyFromAnotherEndpoint() throws {
+        let endpoint = try #require(URL(string: base + "/api/upload"))
+        let redirected = try #require(URL(string: base + "/other"))
+        let protected = UploadMetadata(filename: "capture.png", contentType: "image/png", mediaType: "image",
+            width: nil, height: nil, duration: nil, title: nil, socialEnabled: false, expiresAt: nil,
+            allowAnonymousComments: false, password: "hunter 2")
+        try CloudSealedUpload.checkResponseURL(endpoint, requestURL: endpoint, metadata: protected, replacingUploadID: nil)
+        let error = try #require(throws: CloudUploadError.self) {
+            try CloudSealedUpload.checkResponseURL(redirected, requestURL: endpoint, metadata: protected, replacingUploadID: nil)
+        }
+        guard case .passwordCleanupUnconfirmed("upload", nil, _) = error else {
+            Issue.record("Expected an unconfirmed password upload, got \(error)")
+            return
+        }
+        #expect(error.localizedDescription.contains("capture.png"))
     }
 
     @Test func passwordChangeRejectsRepliesFromAnotherEndpoint() async throws {

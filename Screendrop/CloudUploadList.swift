@@ -360,7 +360,7 @@ enum CloudUploadError: LocalizedError {
         case .encryptedLinkRemoved:
             "Sukusho couldn’t verify the encrypted share link and removed the upload."
         case .encryptedLinkCleanupUnconfirmed(let id, let name):
-            "Sukusho couldn’t verify the encrypted share link or confirm removal. The upload \(id ?? "“" + name + "”") may still be on the Worker. Find it in the Library’s Uploads page and delete it."
+            "Sukusho couldn’t verify the encrypted share link or confirm removal. The upload \(id ?? "“" + name + "”") may still be on the Worker. Find it on the Library’s Uploads page and delete it."
         case .shareSettingsUnavailable:
             "The Worker couldn’t change this upload. Update the Worker if it predates link expiry; otherwise the upload is no longer there."
         }
