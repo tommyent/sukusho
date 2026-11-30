@@ -299,7 +299,7 @@ extension CaptureLibraryModel {
             } catch is CancellationError {
                 return
             }
-            CloudShareLinks.copy([result.url], message: options.shareMessage(omittingNarration: result.omitsNarration),
+            CloudShareLinks.copy(result.url, options: options, omittingNarration: result.omitsNarration,
                                  feedback: self.actionFeedback)
             self.refresh()
         }

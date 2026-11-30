@@ -38,12 +38,25 @@ struct RecordingEditDocument: Codable, Equatable {
     }
 
     nonisolated var originalAudioIsEnabled: Bool {
+        Self.originalAudioIsEnabled(audioVolume: audioVolume, replacementAudioFileName: replacementAudioFileName,
+                                    audioClips: audioClips)
+    }
+
+    nonisolated private static func originalAudioIsEnabled(audioVolume: Double?, replacementAudioFileName: String?,
+                                                           audioClips: [RecordingAudioClip]?) -> Bool {
         (audioVolume != 0 && replacementAudioFileName?.isEmpty != false)
             || audioClips?.contains { $0.source == .recording && $0.audibleVolume > 0 } == true
     }
 
     nonisolated var omitsNarration: Bool {
-        showsSubtitles == false && !originalAudioIsEnabled
+        Self.omitsNarration(showsSubtitles: showsSubtitles, audioVolume: audioVolume,
+                            replacementAudioFileName: replacementAudioFileName, audioClips: audioClips)
+    }
+
+    nonisolated static func omitsNarration(showsSubtitles: Bool?, audioVolume: Double?,
+                                          replacementAudioFileName: String?, audioClips: [RecordingAudioClip]?) -> Bool {
+        showsSubtitles == false && !originalAudioIsEnabled(audioVolume: audioVolume,
+            replacementAudioFileName: replacementAudioFileName, audioClips: audioClips)
     }
 
     var style: StoredRecordingStudioStyle

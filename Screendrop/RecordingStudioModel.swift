@@ -3647,6 +3647,22 @@ final class RecordingStudioModel {
     }
 
     /// Every edit in the editor, as a storable document.
+    private var replacementAudioFileName: String? {
+        replacementAudio?.url.lastPathComponent ?? replacementAudioReference?.fileName
+    }
+
+    var omitsShareNarration: Bool {
+        RecordingEditDocument.omitsNarration(showsSubtitles: showsSubtitles, audioVolume: Double(audioVolume),
+                                             replacementAudioFileName: replacementAudioFileName, audioClips: audioClips)
+    }
+
+    func suggestedShareTitle(libraryTitle: @autoclosure () -> String) -> String {
+        guard let session else { return projectDisplayName }
+        guard omitsShareNarration else { return libraryTitle() }
+        return CloudSidecarUploader.defaultTitle(for: CloudUploader.videoShareDate(
+            itemID: historyItemID(for: session), fileURL: session.screenURL))
+    }
+
     func currentDocument() -> RecordingEditDocument {
         var document = RecordingEditDocument(
             style: style,
@@ -3664,7 +3680,7 @@ final class RecordingStudioModel {
             exportAspect: exportAspect,
             exportAspectMode: exportAspectMode,
             videoCropRect: isVideoCropped ? videoCropRect : nil,
-            replacementAudioFileName: replacementAudio?.url.lastPathComponent ?? replacementAudioReference?.fileName,
+            replacementAudioFileName: replacementAudioFileName,
             replacementAudioDisplayName: replacementAudio?.displayName ?? replacementAudioReference?.displayName,
             replacementAudioSync: replacementAudio == nil && replacementAudioReference == nil ? nil : replacementAudioSync,
             audioClips: audioClips.isEmpty ? nil : audioClips,
@@ -7961,7 +7977,7 @@ final class RecordingStudioModel {
                 let result = try await CloudUploader.shared.upload(
                     itemID: itemID,
                     fileURL: uploadURL,
-                    title: session == nil && sharedDocument.omitsNarration && options.titleIsSuggested ? nil : options.trimmedTitleOrNil,
+                    title: options.trimmedTitleOrNil,
                     titleIsSuggested: options.titleIsSuggested,
                     socialEnabled: options.socialEnabled,
                     expiresAt: options.expiry.date(),
@@ -7972,7 +7988,7 @@ final class RecordingStudioModel {
                 )
 
                 let omitsNarration = session == nil ? sharedDocument.omitsNarration : result.omitsNarration
-                CloudShareLinks.copy([result.url], message: options.shareMessage(omittingNarration: omitsNarration))
+                CloudShareLinks.copy(result.url, options: options, omittingNarration: omitsNarration)
                 if session != nil {
                     ScreenshotHistoryStore.shared.setCloudURL(for: uploadURL, cloudURL: result.url)
                 }

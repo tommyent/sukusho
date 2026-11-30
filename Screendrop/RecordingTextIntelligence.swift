@@ -260,6 +260,7 @@ nonisolated struct ShareMessageSource: Sendable, Equatable {
     var chapters: [String] = []
     var isVideo: Bool
     var omitsNarration = false
+    var protectedTitle: String? = nil
 
     static func recording(summary: String?, chapters: [RecordingChapter], omittingNarration: Bool) -> ShareMessageSource {
         let ordered = chapters.sorted { $0.start < $1.start }

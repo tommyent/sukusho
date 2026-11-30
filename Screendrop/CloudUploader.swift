@@ -68,6 +68,7 @@ final class CloudUploader: NSObject {
         }
         let creds = CloudCredentialStore.shared.snapshot()
         if let replacingUploadID, !CloudPreviewCache.isSafeID(replacingUploadID) { throw CloudUploadError.invalidURL }
+        let createdAt = Self.videoShareDate(itemID: itemID, fileURL: fileURL)
         var replacementSnapshot: URL?
         defer {
             if let replacementSnapshot { try? FileManager.default.removeItem(at: replacementSnapshot) }
@@ -106,7 +107,8 @@ final class CloudUploader: NSObject {
             let isVideo = mimeType.hasPrefix("video/")
             let recordingDocument = recording.flatMap { CloudSidecarUploader.recordingDocument(for: $0, uploadedFileURL: fileURL) }
             let omitsNarration = recordingDocument?.omitsNarration == true
-            let shareTitle = omitsNarration && titleIsSuggested ? nil : title
+            let shareTitle = CloudSidecarUploader.resolvedTitle(title, isSuggested: titleIsSuggested,
+                                                               omittingNarration: omitsNarration, createdAt: createdAt)
             let transcriptData = isVideo && recording != nil
                 ? CloudSidecarUploader.transcriptData(sessionDirectory: sessionDirectory, uploadedFileURL: fileURL)
                 : nil
@@ -228,7 +230,7 @@ final class CloudUploader: NSObject {
                 guard let mediaKey = result.mediaKey, result.id == replacingUploadID else { throw CloudUploadError.invalidResponse }
                 CloudPreviewCache.shared.remove(result.id)
                 try await CloudSidecarUploader.uploadVideoSidecars(uploadID: result.id, uploadedFileURL: uploadedFileURL,
-                    transcriptData: transcriptData, chapterData: frozenChapters, createdAt: Date(), customTitle: result.sharedTitle,
+                    transcriptData: transcriptData, chapterData: frozenChapters, createdAt: createdAt, customTitle: result.sharedTitle,
                     mediaKey: mediaKey, replacingVideo: true, omitsNarration: result.omitsNarration, shareText: shareText, creds: creds)
                 try Task.checkCancellation()
                 guard activeTasks[itemID]?.id == operationID else { throw CancellationError() }
@@ -237,7 +239,8 @@ final class CloudUploader: NSObject {
             uploadedURLs[itemID] = result.url
             if result.expiryIgnored { showExpiryIgnoredNotice() }
             if replacingUploadID == nil, !asFile, mimeTypeForFile(uploadedFileURL).hasPrefix("video/") {
-                scheduleSidecarUpload(uploadID: result.id, fileURL: uploadedFileURL, transcriptData: transcriptData, chapterData: frozenChapters,
+                scheduleSidecarUpload(uploadID: result.id, fileURL: uploadedFileURL, createdAt: createdAt,
+                                      transcriptData: transcriptData, chapterData: frozenChapters,
                                       shareText: shareText, sealed: result.seal != nil, title: result.sharedTitle, mediaKey: result.mediaKey, creds: creds)
             }
             ScreenshotHistoryStore.shared.recordCloudUpload(id: itemID, cloudURL: result.url, redactions: redactions)
@@ -261,15 +264,18 @@ final class CloudUploader: NSObject {
         }
     }
 
+    static func videoShareDate(itemID: UUID?, fileURL: URL) -> Date {
+        let history = ScreenshotHistoryStore.shared
+        let item = itemID.flatMap { id in history.items.first { $0.id == id } } ?? history.item(for: fileURL)
+        return item?.createdAt ?? RecordingDeliverable.session(for: fileURL)?.loadCaptureManifest()?.createdAt
+            ?? VideoFileActions.recordingDate(for: fileURL)
+    }
+
     /// Ships the share-page extras (poster, title, transcript) after the
     /// video itself is up. Best-effort and detached: the share link is
     /// already usable, sidecars enrich the page when they land.
-    private func scheduleSidecarUpload(uploadID: String, fileURL: URL, transcriptData: Data?, chapterData: Data?,
+    private func scheduleSidecarUpload(uploadID: String, fileURL: URL, createdAt: Date, transcriptData: Data?, chapterData: Data?,
                                        shareText: CloudShareText.Payload?, sealed: Bool, title: String?, mediaKey: String?, creds: CloudCredentials) {
-        let item = ScreenshotHistoryStore.shared.items.first {
-            $0.url.standardizedFileURL == fileURL.standardizedFileURL
-        }
-        let createdAt = item?.createdAt ?? Date()
         Task.detached(priority: .utility) {
             do {
                 try await CloudSidecarUploader.uploadVideoSidecars(

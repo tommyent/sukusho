@@ -158,9 +158,12 @@ final class AgentLiveBackend: AgentBackend {
             password: settings.password, encrypt: settings.encrypted)
         ScreenshotHistoryStore.shared.setLibraryCloudURL(id: id, cloudURL: result.url)
         CaptureLibraryModel.shared.refresh()
+        if result.omitsNarration, settings.messageUsesNarration, settings.message != nil {
+            CloudShareLinks.showOmittedDraftNotice()
+        }
         let image = item.isImage && settings.password == nil && !settings.encrypted
         return AgentShareResult(id: result.id, url: result.url,
-                                title: result.sharedTitle ?? (result.omitsNarration ? library.dateTitle : item.shownTitle),
+                                title: result.sharedTitle ?? item.shownTitle,
                                 expiresAt: result.expiryIgnored ? nil : settings.expiry.date(), hasPassword: settings.password != nil,
                                 thumbnailURL: image ? cloud.map { $0.workerBase + "/api/image/" + result.id } : nil,
                                 isGallery: false, omitsNarration: result.omitsNarration)
@@ -246,10 +249,11 @@ final class AgentLiveBackend: AgentBackend {
     }
 
     func messageSource(of item: AgentItem) -> ShareMessageSource {
-        guard let session = CaptureLibraryModel.shared.items.first(where: { $0.id == item.id })?.session else {
+        guard let library = CaptureLibraryModel.shared.items.first(where: { $0.id == item.id }),
+              let session = library.session else {
             return ShareMessageSource(isVideo: !item.isImage)
         }
-        return CloudSidecarUploader.shareMessageSource(for: session)
+        return CloudSidecarUploader.shareMessageSource(for: session, itemID: library.historyIDs.first)
     }
 
     func clipboardEntries() async throws -> [ClipboardEntry]? {

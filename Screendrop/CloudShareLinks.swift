@@ -64,6 +64,26 @@ extension CloudShareLinks {
         copy(urls.map { ($0, nil, false) }, message: message, feedback: feedback)
     }
 
+    static func copy(_ url: String, options: CloudUploadOptions, omittingNarration: Bool, feedback: ActionFeedback? = nil) {
+        let message = options.shareMessage(omittingNarration: omittingNarration)
+        copy([url], message: message, feedback: feedback)
+        if options.message != nil, message == nil { showOmittedDraftNotice() }
+    }
+
+    static func showOmittedDraftNotice() {
+        DispatchQueue.main.async {
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "Drafted message omitted"
+            alert.informativeText = "The recording’s captions are hidden and its original audio is off. The share link is ready."
+            if let window = NSApp.keyWindow, window.attachedSheet == nil {
+                alert.beginSheetModal(for: window)
+            } else {
+                alert.runModal()
+            }
+        }
+    }
+
     nonisolated static func clipboardText(links: [String], message: String?) -> String {
         let note = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", joined = links.joined(separator: "\n")
         return note.isEmpty ? joined : note + "\n\n" + joined

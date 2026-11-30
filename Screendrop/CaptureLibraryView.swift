@@ -197,9 +197,9 @@ struct CaptureLibraryView: View {
             }
         }
         .sheet(item: $model.pendingCloudUpload) { item in
-            let source = item.session.map { CloudSidecarUploader.shareMessageSource(for: $0) }
+            let source = item.session.map { CloudSidecarUploader.shareMessageSource(for: $0, itemID: item.historyIDs.first) }
                 ?? ShareMessageSource(isVideo: item.isVideo)
-            CloudUploadOptionsPopover(suggestedTitle: source.omitsNarration ? item.dateTitle : item.title,
+            CloudUploadOptionsPopover(suggestedTitle: source.protectedTitle ?? item.title,
                                       encryptionUnavailable: CloudShareSeal.unavailableReason(fileURLs: [item.fileURL],
                                                                                               isRecording: item.isVideo),
                                       messageSource: source) { options in

@@ -638,7 +638,8 @@ final class AgentToolbox {
         let requestedTitle = try args.string("title", maxLength: 200).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .flatMap { $0.isEmpty ? nil : $0 }
         settings.titleIsSuggested = requestedTitle == nil
-        settings.title = requestedTitle ?? (items.count == 1 && messageSource?.omitsNarration != true ? items[0].shownTitle : nil)
+        settings.title = requestedTitle ?? messageSource?.protectedTitle
+            ?? (items.count == 1 && messageSource?.omitsNarration != true ? items[0].shownTitle : nil)
         settings.expiry = try args.expiry("expires_in_days", allowsNever: true) ?? settings.expiry
         settings.comments = try args.bool("comments") ?? settings.comments
         settings.anonymousComments = try args.bool("anonymous_comments") ?? settings.anonymousComments

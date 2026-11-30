@@ -282,14 +282,13 @@ private struct RecordingStudioContent: View {
     /// The name the recording's Library card shows; a bare movie's is its file name.
     /// The package name ("Sukusho_…") was suggested before.
     private var shareSuggestedTitle: String {
-        if model.currentDocument().omitsNarration { return model.session == nil ? "Recording" : model.defaultName }
-        return model.session == nil ? model.projectDisplayName : windowTitle
+        model.suggestedShareTitle(libraryTitle: windowTitle)
     }
 
     /// Draft message writes from the summary and chapters as they stand.
     private var shareMessageSource: ShareMessageSource {
         .recording(summary: model.summary, chapters: model.visibleChapters,
-                   omittingNarration: model.currentDocument().omitsNarration)
+                   omittingNarration: model.omitsShareNarration)
     }
 
     @ViewBuilder

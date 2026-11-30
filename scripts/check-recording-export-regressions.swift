@@ -188,6 +188,62 @@ struct RecordingExportRegressionChecks {
         print("PASS: two same-edit requests during one render share a single encode")
     }
 
+    static func cloudShareTitleAndDraft(in directory: URL) async throws {
+        let session = RecordingSession(directoryURL: directory.appendingPathComponent("cloud-title.sukushorec"))
+        try FileManager.default.createDirectory(at: session.directoryURL, withIntermediateDirectories: false)
+        try await movie(at: session.screenURL)
+        let capturedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        var manifest = CaptureManifest()
+        manifest.createdAt = capturedAt
+        manifest.duration = 8
+        manifest.pixelWidth = 320
+        manifest.pixelHeight = 180
+        try session.writeCaptureManifest(manifest)
+        await ScreenshotHistoryStore.shared.importRecordingSession(session)
+        guard let item = ScreenshotHistoryStore.shared.item(for: session.screenURL) else {
+            throw Failure(description: "Missing recording history fixture")
+        }
+        manifest.createdAt = capturedAt.addingTimeInterval(86_400)
+        try session.writeCaptureManifest(manifest)
+
+        var document = RecordingEditDocument(style: .init(), zoomEnabled: false, zoomCues: [])
+        document.showsSubtitles = false
+        document.audioVolume = 0
+        try session.writeEditDocument(document)
+        let date = CloudUploader.videoShareDate(itemID: item.id, fileURL: session.finalURL)
+        let expectedTitle = CloudSidecarUploader.defaultTitle(for: capturedAt)
+        let source = CloudSidecarUploader.shareMessageSource(for: session, itemID: item.id)
+        let package = RecordingStudioModel(url: session.directoryURL)
+        defer { package.teardown() }
+        package.showsSubtitles = false
+        package.audioVolume = 0
+        try check(date == capturedAt && source.protectedTitle == expectedTitle
+                  && package.suggestedShareTitle(libraryTitle: "Narration title") == expectedTitle
+                  && CloudSidecarUploader.resolvedTitle("Narration title", isSuggested: true,
+                        omittingNarration: true, createdAt: date) == expectedTitle
+                  && CloudSidecarUploader.resolvedTitle(nil, isSuggested: false,
+                        omittingNarration: true, createdAt: date) == expectedTitle,
+                  "Protected Share Options, upload, and replacement disagree on the history item’s title")
+        try check(CloudSidecarUploader.resolvedTitle("Typed share title", isSuggested: false,
+                        omittingNarration: true, createdAt: date) == "Typed share title",
+                  "A protected upload lost the title typed in Share Options")
+
+        let bare = RecordingStudioModel(url: directory.appendingPathComponent("Fixture clip.mov"))
+        defer { bare.teardown() }
+        bare.showsSubtitles = false
+        bare.audioVolume = 0
+        try check(bare.omitsShareNarration && bare.omitsShareNarration == bare.currentDocument().omitsNarration
+                  && bare.suggestedShareTitle(libraryTitle: "Unused title") == "Fixture clip",
+                  "A protected bare movie lost its filename or Studio disagreed with the document")
+
+        let options = CloudUploadOptions(title: "", socialEnabled: true, message: "Draft from narration", messageUsesNarration: true)
+        let link = "https://example.invalid/share"
+        try check(CloudShareLinks.clipboardText(links: [link], message: options.shareMessage(omittingNarration: true)) == link
+                  && options.shareMessage(omittingNarration: false) == "Draft from narration",
+                  "Copy included a stale drafted message or dropped an allowed one")
+        print("PASS: protected shares use the recording date, bare movies keep their filename, and Copy filters stale drafts")
+    }
+
     static func cloudShareNarrationFollowsAudioAndVisibility(in directory: URL) throws {
         let session = RecordingSession(directoryURL: directory.appendingPathComponent("cloud-narration.sukushorec"))
         try FileManager.default.createDirectory(at: session.directoryURL, withIntermediateDirectories: false)
@@ -2470,6 +2526,7 @@ struct RecordingExportRegressionChecks {
             try await musicDelivery(in: directory)
             return
         }
+        try await cloudShareTitleAndDraft(in: directory)
         try cloudShareNarrationFollowsAudioAndVisibility(in: directory)
         try await savedCaptionsFollowAudioAndVisibility(in: directory)
         try await studioTeardown(in: directory)

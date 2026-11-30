@@ -36,11 +36,15 @@ nonisolated private struct CloudTranscriptPayload: Encodable {
 
 nonisolated enum CloudSidecarUploader {
     @MainActor
-    static func shareMessageSource(for session: RecordingSession) -> ShareMessageSource {
+    static func shareMessageSource(for session: RecordingSession, itemID: UUID?) -> ShareMessageSource {
         let metadata = session.loadProjectMetadata()
         let document = StudioProjectRegistry.shared.document(for: session.directoryURL) ?? session.effectiveEditDocument()
-        return .recording(summary: metadata?.summary, chapters: metadata?.chapters ?? [],
-                          omittingNarration: document?.omitsNarration == true)
+        var source = ShareMessageSource.recording(summary: metadata?.summary, chapters: metadata?.chapters ?? [],
+                                                  omittingNarration: document?.omitsNarration == true)
+        if source.omitsNarration {
+            source.protectedTitle = defaultTitle(for: CloudUploader.videoShareDate(itemID: itemID, fileURL: session.screenURL))
+        }
+        return source
     }
 
     static func recordingDocument(for session: RecordingSession, uploadedFileURL: URL) -> RecordingEditDocument? {
@@ -138,10 +142,14 @@ nonisolated enum CloudSidecarUploader {
 
     /// "Screen Recording - Jul 17 at 9:46 PM": what the share page shows
     /// instead of a timestamped filename.
-    private static func defaultTitle(for date: Date) -> String {
+    static func defaultTitle(for date: Date) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "MMM d 'at' h:mm a"
         return "Screen Recording - \(formatter.string(from: date))"
+    }
+
+    static func resolvedTitle(_ title: String?, isSuggested: Bool, omittingNarration: Bool, createdAt: Date) -> String? {
+        omittingNarration && (isSuggested || title == nil) ? defaultTitle(for: createdAt) : title
     }
 
     // MARK: - Poster
