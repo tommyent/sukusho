@@ -26,6 +26,8 @@ struct DropZoneLibraryPage: View {
     @State private var library = CaptureLibraryModel.shared
     @State private var hoveredPresetID: UUID?
     @State private var isDropCanvasTargeted = false
+    @AppStorage(OptimizePreferences.webPQualityKey) private var webPQuality = OptimizePreferences.defaultQuality
+    @AppStorage(OptimizePreferences.webPLosslessKey) private var defaultWebPLossless = true
     @CurrentTheme private var theme
     @DrawnGlass private var glass
     @FloatingGlassChrome private var floatingChrome
@@ -44,18 +46,9 @@ struct DropZoneLibraryPage: View {
         }
     }
 
-    private var webPQuality: Int {
-        Int((UserDefaults.standard.object(forKey: OptimizePreferences.webPQualityKey) as? NSNumber)?.doubleValue
-            ?? OptimizePreferences.defaultQuality)
-    }
-
     private var jpegQuality: Int {
         Int((UserDefaults.standard.object(forKey: OptimizePreferences.jpegQualityKey) as? NSNumber)?.doubleValue
             ?? OptimizePreferences.defaultQuality)
-    }
-
-    private var defaultWebPLossless: Bool {
-        UserDefaults.standard.object(forKey: OptimizePreferences.webPLosslessKey) as? Bool ?? true
     }
 
     var body: some View {
@@ -150,7 +143,7 @@ struct DropZoneLibraryPage: View {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
         let chips = pipeline.stepChips(
             defaultWebPLossless: defaultWebPLossless,
-            webPQuality: webPQuality,
+            webPQuality: Int(webPQuality),
             jpegQuality: jpegQuality
         )
 
@@ -254,7 +247,7 @@ struct DropZoneLibraryPage: View {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
         let chips = pipeline.stepChips(
             defaultWebPLossless: defaultWebPLossless,
-            webPQuality: webPQuality,
+            webPQuality: Int(webPQuality),
             jpegQuality: jpegQuality
         )
 
@@ -408,11 +401,8 @@ struct DropZoneLibraryPage: View {
 struct DropZoneLibraryInspector: View {
     @State private var store = DropPipelineStore.shared
     @State private var confirmingReset = false
-
-    private var webPQuality: Int {
-        Int((UserDefaults.standard.object(forKey: OptimizePreferences.webPQualityKey) as? NSNumber)?.doubleValue
-            ?? OptimizePreferences.defaultQuality)
-    }
+    @AppStorage(OptimizePreferences.webPQualityKey) private var webPQuality = OptimizePreferences.defaultQuality
+    @AppStorage(OptimizePreferences.webPLosslessKey) private var defaultWebPLossless = true
 
     private var jpegQuality: Int {
         Int((UserDefaults.standard.object(forKey: OptimizePreferences.jpegQualityKey) as? NSNumber)?.doubleValue
@@ -464,7 +454,9 @@ struct DropZoneLibraryInspector: View {
 
                         if pipeline.format == .webP {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("WebP Mode (Quality \(webPQuality)% in Settings)")
+                                Text(defaultWebPLossless
+                                     ? "WebP Mode (Lossless in Settings)"
+                                     : "WebP Mode (Smaller at \(Int(webPQuality))% in Settings)")
                                     .font(DS.TypeScale.caption)
                                     .foregroundStyle(Palette.secondaryLabel)
                                 Picker("WebP Mode", selection: binding(for: pipeline, \.webPMode)) {
