@@ -442,21 +442,17 @@ struct ClipboardLibraryInspector: View {
                         }
                             .buttonStyle(.plain)
                             .help("Quick Look")
-                        HStack {
+                        HStack(spacing: DS.Space.s) {
                             InspectorActionButton("Copy", systemImage: "doc.on.doc") {
                                 CaptureLibraryModel.shared.copySelection([.clip(entry)])
                             }
-                            if entry.pinnedAt == nil {
-                                InspectorActionButton("Move to Saved", systemImage: "star") { model.moveToSaved([entry]) }
-                            } else {
-                                InspectorActionButton("Delete…", systemImage: "trash", role: .destructive) {
-                                    CaptureLibraryModel.shared.deleteSelection([.clip(entry)])
-                                }
-                            }
                             if entry.kind == .image {
-                                InspectorIconButton(systemName: "pencil", help: "Open in the editor") { model.openInEditor(entry) }
+                                InspectorActionButton("Edit", systemImage: "pencil") { model.openInEditor(entry) }
+                            } else {
+                                savedAction(for: entry)
                             }
                         }
+                        if entry.kind == .image { savedAction(for: entry) }
                         if !entry.earlierVersions.isEmpty { ClipboardVersionList(entry: entry, model: model) }
                         ClipboardInfo(entry: entry, model: model)
                     }
@@ -475,6 +471,17 @@ struct ClipboardLibraryInspector: View {
                 message: model.showsSnippets ? "Select a snippet\nto edit it." : "Select a copy\nto see it here."
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private func savedAction(for entry: ClipboardEntry) -> some View {
+        if entry.pinnedAt == nil {
+            InspectorActionButton("Move to Saved", systemImage: "star") { model.moveToSaved([entry]) }
+        } else {
+            InspectorActionButton("Delete…", systemImage: "trash", role: .destructive) {
+                CaptureLibraryModel.shared.deleteSelection([.clip(entry)])
+            }
         }
     }
 }

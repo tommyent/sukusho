@@ -527,9 +527,11 @@ struct StudioInspector: View {
                 )) {
                     pageTitle(title, systemImage: systemImage)
                 }
-                .accessibilityAddTraits(.isHeader)
+                .accessibilitySectionHeading(title)
             } else {
                 pageTitle(title, systemImage: systemImage)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(title)
                     .accessibilityAddTraits(.isHeader)
             }
         }
@@ -544,7 +546,7 @@ struct StudioInspector: View {
                 .font(.system(size: 13, weight: .semibold))
                 .accessibilityHidden(true)
             Text(title)
-                .font(DS.TypeScale.title.weight(.medium))
+                .font(DS.TypeScale.inspectorTitle)
                 .lineLimit(1)
                 .truncationMode(.middle)
         }

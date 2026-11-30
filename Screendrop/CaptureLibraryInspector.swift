@@ -234,7 +234,7 @@ struct CaptureLibraryInspector: View {
                     }
                 }
                 Text("\(items.count) captures selected")
-                    .font(DS.TypeScale.title.weight(.medium))
+                    .font(DS.TypeScale.inspectorTitle)
             }
             InspectorSection("Selection") {
                 VStack(spacing: InspectorMetrics.rowSpacing) {
@@ -362,7 +362,7 @@ private struct LibraryInspectorTitle: View {
 
     var body: some View {
         if model.renameSession?.id == item.id, model.renameSession?.location == .inspector {
-            CaptureNameField(id: item.id, location: .inspector, font: DS.TypeScale.title.weight(.medium), placeholder: item.automaticTitle)
+            CaptureNameField(id: item.id, location: .inspector, font: DS.TypeScale.inspectorTitle, placeholder: item.automaticTitle)
         } else {
             // A plain button rather than a tap gesture, so assistive
             // technologies can press it too.
@@ -370,7 +370,7 @@ private struct LibraryInspectorTitle: View {
                 model.beginRename(item, at: .inspector)
             } label: {
                 Text(item.title)
-                    .font(DS.TypeScale.title.weight(.medium))
+                    .font(DS.TypeScale.inspectorTitle)
                     .lineLimit(3)
                     .truncationMode(.tail)
                     .multilineTextAlignment(.leading)

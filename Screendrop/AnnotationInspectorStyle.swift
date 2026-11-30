@@ -215,8 +215,7 @@ struct InspectorSection<Content: View, Accessory: View>: View {
                 ) {
                     headerTitle(title)
                 }
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityHint(summary ?? "")
+                .accessibilitySectionHeading(title, hint: summary ?? "")
                 .overlay(alignment: .trailing) {
                     accessory()
                         .padding(.trailing, InspectorToggle<EmptyView>.Size.regular.track.width + 6)
@@ -434,6 +433,20 @@ struct InspectorToggle<Label: View>: View {
         .accessibilityAddTraits(.isToggle)
     }
 
+    func accessibilitySectionHeading(_ heading: String, hint: String = "") -> some View {
+        accessibilityRepresentation {
+            HStack {
+                Text(heading).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Toggle(title, isOn: $isOn)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .accessibilityLabel(title)
+                    .accessibilityHint(hint)
+            }
+        }
+    }
+
     private var track: some View {
         Capsule()
             .fill(trackFill)
@@ -471,19 +484,30 @@ extension InspectorToggle where Label == EmptyView {
 struct InspectorToggleRow: View {
     let title: String
     @Binding var isOn: Bool
+    let hint: String?
 
-    init(_ title: String, isOn: Binding<Bool>) {
+    init(_ title: String, isOn: Binding<Bool>, hint: String? = nil) {
         self.title = title
         self._isOn = isOn
+        self.hint = hint
     }
 
     var body: some View {
         InspectorToggle(title, isOn: $isOn) {
-            Text(title)
-                .font(.inspectorLabel)
-                .foregroundStyle(InspectorControlPalette.label)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: DS.Space.xxs) {
+                Text(title)
+                    .font(.inspectorLabel)
+                    .foregroundStyle(InspectorControlPalette.label)
+                if let hint {
+                    Text(hint)
+                        .font(DS.TypeScale.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .accessibilityHint(hint ?? "")
         .frame(minHeight: InspectorMetrics.controlHeight)
     }
 }
@@ -709,7 +733,6 @@ struct InspectorSegmented<Option: Hashable, Label: View>: View {
                 .glassEffect(selected ? .regular.interactive() : .identity, in: Capsule())
         }
         .buttonStyle(.plain)
-        .focusEffectDisabled()
         .foregroundStyle(selected ? InspectorControlPalette.selectedForeground : Color.secondary)
         .onHover { isHovering in
             if isHovering {

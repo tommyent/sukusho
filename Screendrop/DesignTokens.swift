@@ -41,6 +41,7 @@ enum DS {
         static let body = Font.system(size: 13)
         static let cardTitle = Font.system(size: 13, weight: .medium)
         static let headline = Font.system(size: 13, weight: .semibold)
+        static let inspectorTitle = Font.system(size: 15, weight: .medium)
         static let title = Font.system(size: 15, weight: .semibold)
     }
 }

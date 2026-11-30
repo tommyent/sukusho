@@ -131,7 +131,7 @@ struct DropZoneLibraryPage: View {
     private func presetCard(_ pipeline: DropPipeline) -> some View {
         let isSelected = store.selectedPipeline?.id == pipeline.id
         let isDropHovered = hoveredPresetID == pipeline.id
-        let shape = RoundedRectangle(cornerRadius: theme.card.recipe.flatEdge == nil ? DS.Radius.card : 0, style: .continuous)
+        let shape = cardShape(radius: DS.Radius.card)
         let transforms = displayTransforms(for: pipeline)
 
         return VStack(alignment: .leading, spacing: DS.Space.s) {
@@ -211,6 +211,8 @@ struct DropZoneLibraryPage: View {
             Button("Delete", role: .destructive) { _ = store.delete(pipeline.id) }
                 .disabled(store.pipelines.count <= 1)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func displayTransforms(for pipeline: DropPipeline) -> [String] {
@@ -222,7 +224,7 @@ struct DropZoneLibraryPage: View {
     }
 
     private func activeDropCanvas(for pipeline: DropPipeline) -> some View {
-        let shape = RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
+        let shape = cardShape(radius: DS.Radius.panel)
         let destination = (displayTransforms(for: pipeline) + [pipeline.finish.destinationSummary]).joined(separator: " · ")
 
         return VStack(spacing: DS.Space.s) {
@@ -268,7 +270,7 @@ struct DropZoneLibraryPage: View {
     }
 
     private func runSection(_ run: DropPipelineRun) -> some View {
-        let shape = RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
+        let shape = cardShape(radius: DS.Radius.card)
         return DropPipelineRunCard(
             run: run,
             compact: false,
@@ -282,6 +284,10 @@ struct DropZoneLibraryPage: View {
         .padding(DS.Space.l)
         .background { themedCardSurface(shape: shape) }
         .overlay { LibraryCardBorder(selected: false, shape: shape) }
+    }
+
+    private func cardShape(radius: CGFloat) -> RoundedRectangle {
+        RoundedRectangle(cornerRadius: theme.card.recipe.flatEdge == nil ? radius : 0, style: .continuous)
     }
 
     @ViewBuilder
@@ -361,7 +367,7 @@ struct DropZoneLibraryInspector: View {
                         Text("Optional").font(.inspectorLabel).foregroundStyle(.secondary)
                     }) {
                         DropInspectorSegments("Resize", options: DropResizeLimit.allCases,
-                                              selection: binding(for: pipeline, \.resize)) {
+                                              selection: binding(for: pipeline, \.resize), accessibilityTitle: \.title) {
                             $0 == .original ? $0.title : String($0.rawValue)
                         }
                     }
@@ -388,15 +394,12 @@ struct DropZoneLibraryInspector: View {
                         }
 
                         if pipeline.allowsDualOutput {
-                            VStack(alignment: .leading, spacing: 0) {
-                                InspectorToggleRow("Keep optimized original", isOn: binding(for: pipeline, \.keepOptimizedOriginal))
-                                InspectorHint("Also runs oxipng / jpegtran.")
-                            }
+                            InspectorToggleRow("Keep optimized original",
+                                               isOn: binding(for: pipeline, \.keepOptimizedOriginal),
+                                               hint: "Also runs oxipng / jpegtran.")
                         }
-                        VStack(alignment: .leading, spacing: 0) {
-                            InspectorToggleRow("Extract text (OCR)", isOn: binding(for: pipeline, \.extractOCRText))
-                            InspectorHint("Copy recognized text to clipboard.")
-                        }
+                        InspectorToggleRow("Extract text (OCR)", isOn: binding(for: pipeline, \.extractOCRText),
+                                           hint: "Copy recognized text to clipboard.")
                     }
 
                     InspectorSection("Destination") {
@@ -423,7 +426,8 @@ struct DropZoneLibraryInspector: View {
                             InspectorActionButton("Duplicate", systemImage: "plus.square.on.square") { _ = store.duplicate(pipeline.id) }
                             InspectorActionButton("Delete", systemImage: "trash", role: .destructive) { _ = store.delete(pipeline.id) }
                                 .disabled(store.pipelines.count <= 1)
-                            InspectorResetButton(help: "Restore the 4 built-in presets") { confirmingReset = true }
+                            InspectorActionButton("Reset", systemImage: "arrow.counterclockwise") { confirmingReset = true }
+                                .help("Restore the 4 built-in presets")
                         }
                     }
                 }

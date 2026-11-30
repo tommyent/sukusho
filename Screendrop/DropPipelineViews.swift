@@ -80,12 +80,20 @@ struct DropInspectorSegments<Option: Hashable>: View {
     let options: [Option]
     @Binding var selection: Option
     let title: (Option) -> String
+    let accessibilityTitle: ((Option) -> String)?
 
-    init(_ label: String, options: [Option], selection: Binding<Option>, title: @escaping (Option) -> String) {
+    init(
+        _ label: String,
+        options: [Option],
+        selection: Binding<Option>,
+        accessibilityTitle: ((Option) -> String)? = nil,
+        title: @escaping (Option) -> String
+    ) {
         self.label = label
         self.options = options
         self._selection = selection
         self.title = title
+        self.accessibilityTitle = accessibilityTitle
     }
 
     var body: some View {
@@ -97,7 +105,7 @@ struct DropInspectorSegments<Option: Hashable>: View {
         )
         .accessibilityRepresentation {
             Picker(label, selection: $selection) {
-                ForEach(options, id: \.self) { Text(title($0)).tag($0) }
+                ForEach(options, id: \.self) { Text(accessibilityTitle?($0) ?? title($0)).tag($0) }
             }
             .pickerStyle(.segmented)
         }
@@ -233,7 +241,8 @@ struct DropStageTrayView: View {
         VStack(alignment: .leading, spacing: DS.Space.m) {
             VStack(alignment: .leading, spacing: 4) {
                 sectionLabel("Resize")
-                DropInspectorSegments("Resize", options: DropResizeLimit.allCases, selection: $resize) {
+                DropInspectorSegments("Resize", options: DropResizeLimit.allCases, selection: $resize,
+                                      accessibilityTitle: \.title) {
                     $0 == .original ? $0.title : String($0.rawValue)
                 }
             }

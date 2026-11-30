@@ -45,9 +45,8 @@ struct StudioCleanupControls: View {
                     .accessibilityAddTraits(.updatesFrequently)
                 Spacer(minLength: 8)
                 if count > 0 {
-                    HStack(spacing: DS.Space.xs) {
+                    InspectorToggle("Preview filler words", isOn: $model.previewsFillerWords, size: .small) {
                         Text("Preview").font(.inspectorLabel)
-                        InspectorToggle("Preview filler words", isOn: $model.previewsFillerWords, size: .small)
                     }
                     .help("Show the filler words struck through in the transcript")
                 }
