@@ -43,6 +43,7 @@ mkdir -p "$BIN" "$OUT/OptimizerLicenses"
 # Compilers write source paths into what they build (Rust's panic messages, C's assertions). These go into a
 # public repository and a shipped app, so the home and build folders are renamed on the way in.
 REAL_WORK="${WORK:A}"
+export CARGO_HOME="$REAL_WORK/cargo-home"
 export CARGO_TARGET_DIR="$REAL_WORK/oxipng/target" CARGO_BUILD_BUILD_DIR="$REAL_WORK/oxipng/target"
 export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$WORK=build --remap-path-prefix=$REAL_WORK=build"
 PREFIX_MAP="-ffile-prefix-map=$WORK=build -ffile-prefix-map=$REAL_WORK=build -ffile-prefix-map=$HOME=~"
@@ -112,7 +113,7 @@ metadata="$(cd "$WORK/oxipng" && cargo metadata --quiet --locked --format-versio
 (cd "$WORK/oxipng" && cargo tree --quiet --locked --edges normal,build --prefix none --format '{p}' | sed 's/ (.*//' | sort -u) \
     | while read -r crate version; do
         [[ "$crate" == oxipng ]] && continue
-        dir=("$HOME"/.cargo/registry/src/*/"$crate-${version#v}"(N))
+        dir=("$CARGO_HOME"/registry/src/*/"$crate-${version#v}"(N))
         (( ${#dir} )) || fail "no source folder for the crate $crate $version"
         license="$(jq -r --arg n "$crate" --arg v "${version#v}" '.packages[] | select(.name == $n and .version == $v) | .license' <<< "$metadata")"
         print -r -- $'\n'"======== $crate ${version#v} ($license) ========" >> "$crates"
