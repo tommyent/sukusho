@@ -471,17 +471,12 @@ struct DropPipelineRunCard: View {
 
     @ViewBuilder private func runActions(_ summary: DropPipelineRun.Summary) -> some View {
         if !summary.savedURLs.isEmpty {
-            Button {
+            GlassCapsuleButton(title: "Reveal in Finder", systemImage: "folder", height: GlassMetrics.compactHeight, isProminent: true) {
                 NSWorkspace.shared.activateFileViewerSelecting(summary.savedURLs)
-            } label: {
-                Label("Reveal in Finder", systemImage: "folder")
-                    .frame(maxWidth: compact ? .infinity : nil)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
         }
         if !summary.savedURLs.isEmpty || run.rows.contains(where: { $0.primaryResult != nil && !$0.status.isSkipped }) {
-            Button {
+            GlassCapsuleButton(title: "Copy Files", systemImage: "doc.on.doc", height: GlassMetrics.compactHeight) {
                 Task {
                     let (urls, omitted) = await run.filesForResultCopy()
                     guard !Task.isCancelled else { return }
@@ -503,21 +498,16 @@ struct DropPipelineRunCard: View {
                         feedback.showFailed("Couldn’t Copy", detail: error.localizedDescription, displayID: displayID)
                     }
                 }
-            } label: {
-                Label("Copy Files", systemImage: "doc.on.doc")
             }
-            .controlSize(.small)
         }
         if let onRunAgain {
-            Button("Run Again", action: onRunAgain)
-                .controlSize(.small)
+            GlassCapsuleButton(title: "Run Again", height: GlassMetrics.compactHeight, action: onRunAgain)
         }
     }
 
     @ViewBuilder private var doneAction: some View {
         if let onDismiss {
-            Button("Done", action: onDismiss)
-                .controlSize(.small)
+            GlassCapsuleButton(title: "Done", height: GlassMetrics.compactHeight, action: onDismiss)
         }
     }
 
