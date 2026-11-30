@@ -33,12 +33,13 @@ struct AppearanceSettingsPane: View {
             }
 
             Section("Background") {
-                LabeledContent("Applies to") {
+                LabeledContent {
                     appearanceSegments("Applies to", options: BackgroundDestination.allCases,
                                        selection: $destination, title: \.rawValue)
+                } label: {
+                    SettingsControlLabel("Applies to", detail: destination == .app
+                                         ? "Library, Settings, and other app windows." : "Image editor and Studio.")
                 }
-                Text(destination == .app ? "Library, Settings, and other app windows." : "Image editor and Studio.")
-                    .font(.caption).foregroundStyle(.secondary)
                 // This destination's, even when a picture copied in for it lands after Applies to has changed.
                 let shownDestination = destination
                 let choices = Binding(
