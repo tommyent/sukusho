@@ -455,10 +455,28 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
         }
     }
 
+    enum DateFilter: Equatable, Sendable {
+        case during(Range<Date>)
+        case before(Date)
+        case startingAt(Date)
+        case since(Date, through: Date)
+
+        func contains(_ date: Date) -> Bool {
+            switch self {
+            case .during(let range): range.contains(date)
+            case .before(let end): date < end
+            case .startingAt(let start): date >= start
+            case .since(let start, let now): start <= date && date <= now
+            }
+        }
+    }
+
+    private enum RangeWord: String { case before, after, since }
+
     let terms: [Term]
     let apps: [String]
     let tags: [String]
-    let dates: [Range<Date>]
+    let dates: [DateFilter]
 
     init(_ raw: String, now: Date = .now, calendar: Calendar = .current) {
         let parsed = Self.parse(raw, now: now, calendar: calendar)
@@ -550,8 +568,12 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
         return calendar.date(byAdding: .day, value: extraDays + 1, to: start).map { DateInterval(start: start, end: $0) }
     }
 
-    private static func extractDates(from text: String, now: Date, calendar: Calendar) -> (words: [String], dates: [Range<Date>]) {
-        var dates: [Range<Date>] = [], phrases: [String] = []
+    private static func extractDates(from words: [Substring], now: Date, calendar: Calendar) -> (words: [String], dates: [DateFilter]) {
+        guard let first = words.first else { return ([], []) }
+        var rangeWord = RangeWord(rawValue: first.lowercased())
+        // Feeding “before Friday” to NSDataDetector changes both the date and its duration.
+        let text = (rangeWord == nil ? words[...] : words.dropFirst()).joined(separator: " ")
+        var dates: [DateFilter] = [], phrases: [String] = []
         let range = NSRange(text.startIndex..., in: text)
         var hits: [(NSRange, DateInterval)] = []
         for match in relativePeriods.matches(in: text, range: range) {
@@ -582,9 +604,17 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
 
         let remaining = NSMutableString(string: text)
         for (range, interval) in hits.sorted(by: { $0.0.location > $1.0.location }) {
-            dates.append(interval.start..<interval.end)
-            remaining.replaceCharacters(in: includingDateConnector(range, in: text), with: " ")
+            let removal = includingDateConnector(range, in: text)
+            switch removal.location == 0 ? rangeWord : nil {
+            case .before: dates.append(.before(interval.start))
+            case .after: dates.append(.startingAt(interval.end))
+            case .since: dates.append(.since(interval.start, through: now))
+            case nil: dates.append(.during(interval.start..<interval.end))
+            }
+            if removal.location == 0 { rangeWord = nil }
+            remaining.replaceCharacters(in: removal, with: " ")
         }
+        if rangeWord != nil { phrases.append(String(first)) }
         for token in (remaining as String).split(whereSeparator: \.isWhitespace) {
             var word = token
             if word.contains(where: \.isLetter) {
@@ -606,14 +636,12 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
     }
 
     static func parse(_ raw: String, now: Date = .now, calendar: Calendar = .current)
-        -> (terms: [(text: String, quoted: Bool)], operators: [String: [String]], dates: [Range<Date>]) {
-        var terms: [(text: String, quoted: Bool)] = [], operators: [String: [String]] = [:], dates: [Range<Date>] = []
+        -> (terms: [(text: String, quoted: Bool)], operators: [String: [String]], dates: [DateFilter]) {
+        var terms: [(text: String, quoted: Bool)] = [], operators: [String: [String]] = [:], dates: [DateFilter] = []
         var plain: [Substring] = []
         func flush() {
-            let text = plain.joined(separator: " ")
-            guard !text.isEmpty else { return }
+            let parsed = extractDates(from: plain, now: now, calendar: calendar)
             plain.removeAll(keepingCapacity: true)
-            let parsed = extractDates(from: text, now: now, calendar: calendar)
             dates.append(contentsOf: parsed.dates)
             terms.append(contentsOf: parsed.words.map { ($0, false) })
         }
@@ -634,7 +662,10 @@ nonisolated struct CaptureLibraryQuery: Equatable, Sendable {
             guard !value.isEmpty else { continue }
             if let op { operators[String(op.dropLast()), default: []].append(String(value)) }
             else if quoted { terms.append((String(value), true)) }
-            else if let qualifier = plain.last?.lowercased(), dateConnectors.contains(qualifier),
+            else if RangeWord(rawValue: value.lowercased()) != nil {
+                flush()
+                plain.append(value)
+            } else if let qualifier = plain.last?.lowercased(), dateConnectors.contains(qualifier),
                     let name = weekdayAbbreviations[value.prefix(while: \.isLetter).lowercased()],
                     value.drop(while: \.isLetter).allSatisfy({ ".,;!?".contains($0) }) {
                 // The detector misses “this mon” unless the weekday is spelled out.

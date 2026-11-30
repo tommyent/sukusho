@@ -56,8 +56,8 @@ struct CaptureSourceSearchTests {
         var calendar = Calendar(identifier: .gregorian)
         calendar.firstWeekday = 2
         calendar.timeZone = .current
-        func day(_ d: Int, _ h: Int = 0) -> Date {
-            calendar.date(from: DateComponents(year: 2024, month: 11, day: d, hour: h))!
+        func day(_ d: Int, _ h: Int = 0, month: Int = 11) -> Date {
+            calendar.date(from: DateComponents(year: 2024, month: month, day: d, hour: h))!
         }
         func query(_ raw: String) -> CaptureLibraryQuery { .init(raw, now: day(29, 12), calendar: calendar) }
         #expect(query("Connecticut.").matches(fields: ["Connecticut"]))
@@ -67,18 +67,18 @@ struct CaptureSourceSearchTests {
         #expect(query("tag:work tag:BLUE").matches(fields: [], tags: ["Work", "blue"]))
         #expect(!query("tag:work").matches(fields: ["work"], tags: ["home"]))
         let november = query("app:chrome Nov 15")
-        #expect(november.dates == [day(15)..<day(16)])
+        #expect(november.dates == [.during(day(15)..<day(16))])
         #expect(november.matches(fields: ["Safari: Invoice"], source: chrome, createdAt: day(15, 22)))
         #expect(!november.matches(fields: ["Nov 15"], source: chrome, createdAt: day(21)))
         #expect(!november.matches(fields: [], source: slack, createdAt: day(15)))
         #expect(query("Nov 15").matches(fields: [], createdAt: nil))
         #expect(query(#""Nov 15""#).matches(fields: ["note from Nov 15"], createdAt: day(21)))
-        #expect(query("last week").dates == [day(18)..<day(25)])
-        #expect(query("past week").dates == [day(22, 12)..<day(29, 12)])
-        #expect(query("this week").dates.first?.lowerBound == day(25))
-        #expect(query("last month").dates.first?.upperBound == day(1))
-        #expect(query("yesterday").dates == [day(28)..<day(29)])
-        #expect(query("yesterday at 3").dates == [day(28, 15)..<day(28, 16)])
+        #expect(query("last week").dates == [.during(day(18)..<day(25))])
+        #expect(query("past week").dates == [.during(day(22, 12)..<day(29, 12))])
+        #expect(query("this week").dates == [.during(day(25)..<day(2, month: 12))])
+        #expect(query("last month").dates == [.during(day(1, month: 10)..<day(1))])
+        #expect(query("yesterday").dates == [.during(day(28)..<day(29))])
+        #expect(query("yesterday at 3").dates == [.during(day(28, 15)..<day(28, 16))])
         #expect(query("8:13").matches(fields: ["Nov 15, 8:13 AM"]))
         #expect(query("İstanbul 123").matches(fields: ["İstanbul １２３"]))
     }
@@ -91,19 +91,19 @@ struct CaptureSourceSearchTests {
         }
         // Tuesday in January, deliberately unrelated to the wall clock.
         let now = day(2027, 1, 5)
-        func ranges(_ input: String) -> [Range<Date>] {
+        func ranges(_ input: String) -> [CaptureLibraryQuery.DateFilter] {
             CaptureLibraryQuery(input, now: now, calendar: calendar).dates
         }
-        #expect(ranges("Nov 15") == [day(2026, 11, 15)..<day(2026, 11, 16)])
-        #expect(ranges("12/31") == [day(2026, 12, 31)..<day(2027, 1, 1)])
-        #expect(ranges("Feb 29") == [day(2024, 2, 29)..<day(2024, 3, 1)])
-        #expect(ranges("Monday") == [day(2027, 1, 4)..<day(2027, 1, 5)])
-        #expect(ranges("Tuesday") == [now..<day(2027, 1, 6)])
-        #expect(ranges("last Tuesday") == [day(2026, 12, 29)..<day(2026, 12, 30)])
-        #expect(ranges("next Tuesday") == [day(2027, 1, 12)..<day(2027, 1, 13)])
-        #expect(ranges("report from Nov 15") == [day(2026, 11, 15)..<day(2026, 11, 16)])
-        #expect(ranges("Nov 15-17") == [day(2026, 11, 15)..<day(2026, 11, 18)])
-        #expect(ranges("invoice 2024-11-15") == [day(2024, 11, 15)..<day(2024, 11, 16)])
+        #expect(ranges("Nov 15") == [.during(day(2026, 11, 15)..<day(2026, 11, 16))])
+        #expect(ranges("12/31") == [.during(day(2026, 12, 31)..<day(2027, 1, 1))])
+        #expect(ranges("Feb 29") == [.during(day(2024, 2, 29)..<day(2024, 3, 1))])
+        #expect(ranges("Monday") == [.during(day(2027, 1, 4)..<day(2027, 1, 5))])
+        #expect(ranges("Tuesday") == [.during(now..<day(2027, 1, 6))])
+        #expect(ranges("last Tuesday") == [.during(day(2026, 12, 29)..<day(2026, 12, 30))])
+        #expect(ranges("next Tuesday") == [.during(day(2027, 1, 12)..<day(2027, 1, 13))])
+        #expect(ranges("report from Nov 15") == [.during(day(2026, 11, 15)..<day(2026, 11, 16))])
+        #expect(ranges("Nov 15-17") == [.during(day(2026, 11, 15)..<day(2026, 11, 18))])
+        #expect(ranges("invoice 2024-11-15") == [.during(day(2024, 11, 15)..<day(2024, 11, 16))])
     }
 
     @Test func shortWeekdaysNeedAQualifierToFilterByDate() {
@@ -121,7 +121,7 @@ struct CaptureSourceSearchTests {
         #expect(query("fri").matches(fields: ["Fridge"], createdAt: day(5)))
         for (input, date) in [("last fri", 1), ("on thu", 7), ("this mon", 4), ("Friday", 8)] {
             let filtered = query(input)
-            #expect(filtered.dates == [day(date)..<day(date + 1)])
+            #expect(filtered.dates == [.during(day(date)..<day(date + 1))])
             #expect(filtered.terms.isEmpty)
         }
         let mixed = query("receipt on Thu.")
@@ -139,10 +139,10 @@ struct CaptureSourceSearchTests {
 
         let notes = query("notes on thursday")
         #expect(notes.terms.map(\.words) == [["notes"]])
-        #expect(notes.dates == [day(7)..<day(8)])
+        #expect(notes.dates == [.during(day(7)..<day(8))])
         #expect(notes.matches(fields: ["Notes"], createdAt: day(7)))
         let from = query("from fri")
-        #expect(from.terms.isEmpty && from.dates == [day(8)..<day(9)])
+        #expect(from.terms.isEmpty && from.dates == [.during(day(8)..<day(9))])
 
         for connector in ["ON", "from", "since", "before", "after", "last", "this", "next"] {
             let qualified = query("notes \(connector) thursday")

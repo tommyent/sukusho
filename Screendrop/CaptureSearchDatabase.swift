@@ -281,8 +281,20 @@ nonisolated struct CaptureSearchDatabase: Sendable {
             var predicates: [String] = [], values: [String] = []
             if lexical { predicates.append("docs MATCH ?"); values.append(Self.expression(query.terms)) }
             for date in query.dates {
-                predicates.append("created >= ? AND created < ?")
-                values += [String(date.lowerBound.timeIntervalSince1970), String(date.upperBound.timeIntervalSince1970)]
+                switch date {
+                case .during(let range):
+                    predicates.append("created >= ? AND created < ?")
+                    values += [String(range.lowerBound.timeIntervalSince1970), String(range.upperBound.timeIntervalSince1970)]
+                case .before(let end):
+                    predicates.append("created < ?")
+                    values.append(String(end.timeIntervalSince1970))
+                case .startingAt(let start):
+                    predicates.append("created >= ?")
+                    values.append(String(start.timeIntervalSince1970))
+                case .since(let start, let now):
+                    predicates.append("created BETWEEN ? AND ?")
+                    values += [String(start.timeIntervalSince1970), String(now.timeIntervalSince1970)]
+                }
             }
             let snippet = lexical ? "snippet(docs,-1,'\(CaptureSearchHit.start)','\(CaptureSearchHit.end)','…',12)" : "''"
             var sql = "SELECT id, \(snippet) FROM captures"

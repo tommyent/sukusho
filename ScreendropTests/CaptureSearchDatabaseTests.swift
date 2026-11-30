@@ -41,6 +41,45 @@ struct CaptureSearchDatabaseTests {
         #expect(try database.search(.init("Connecticut")).map(\.id) == ["newer"])
     }
 
+    @Test func beforeAfterAndSinceUseTheDateOperandInBothMatchers() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        func day(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
+        }
+        let now = day(2027, 1, 3, 12) // Sunday
+        let dates = [Date.distantPast, day(2026, 12, 28), day(2026, 12, 31), day(2026, 12, 31, 23),
+                     day(2027, 1, 1), day(2027, 1, 1, 23), day(2027, 1, 2), day(2027, 1, 2, 23),
+                     day(2027, 1, 3), now, now.addingTimeInterval(1), .distantFuture]
+        let rows = dates.enumerated().map { CaptureSearchDocument(id: String($0.offset), created: $0.element, title: "Notes") }
+        _ = try database.ids()
+        try database.upsert(rows)
+        func check(_ raw: String, expected: (Date) -> Bool) throws {
+            let query = CaptureLibraryQuery(raw, now: now, calendar: calendar)
+            let ids = Set(rows.filter { expected($0.created) }.map(\.id))
+            let memory = rows.filter { query.matches(fields: $0.columns, createdAt: $0.created) }
+            #expect(Set(memory.map(\.id)) == ids, "\(raw)")
+            #expect(try Set(database.search(query).map(\.id)) == ids, "\(raw)")
+        }
+        for (operand, start, end) in [("friday", day(2027, 1, 1), day(2027, 1, 2)),
+                                      ("Dec 31", day(2026, 12, 31), day(2027, 1, 1)),
+                                      ("yesterday", day(2027, 1, 2), day(2027, 1, 3))] {
+            try check("notes before \(operand)") { $0 < start }
+            try check("after \(operand) notes") { $0 >= end }
+            try check("since \(operand)") { start <= $0 && $0 <= now }
+        }
+        try check("SINCE mon") { day(2026, 12, 28) <= $0 && $0 <= now }
+        try check("after Dec 31 before yesterday") { day(2027, 1, 1) <= $0 && $0 < day(2027, 1, 2) }
+        try check("since tomorrow") { _ in false }
+
+        let quoted = CaptureLibraryQuery(#""before friday""#, now: now, calendar: calendar)
+        #expect(quoted.dates.isEmpty && quoted.terms == [.init(words: ["before", "friday"], quoted: true)])
+        let literal = CaptureLibraryQuery("after launch friday", now: now, calendar: calendar)
+        #expect(literal.terms.map(\.words) == [["after"], ["launch"]])
+        #expect(literal.dates == [.during(day(2027, 1, 1)..<day(2027, 1, 2))])
+    }
+
     @Test func everyUnquotedWordMatchesAPrefixInBothMatchers() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         _ = try database.ids()
