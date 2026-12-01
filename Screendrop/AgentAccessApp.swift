@@ -477,9 +477,9 @@ struct AgentApprovalView<Content: View>: View {
     private var sessionApprovalCaption: LocalizedStringResource {
         switch ask.group {
         case .share:
-            "\(ask.group.title)\nUntil this app disconnects, “For this session” allows every share without a password, with any title or expiry."
+            "\(ask.group.title)\nUntil \(AgentToolbox.approvalText(ask.agent.displayName)) disconnects, “For this session” allows every share without a password, with any title, expiry or comment settings."
         case .fileRequestCreate:
-            "\(ask.group.title)\nUntil this app disconnects, “For this session” allows every file request without a password, with any message or expiry."
+            "\(ask.group.title)\nUntil \(AgentToolbox.approvalText(ask.agent.displayName)) disconnects, “For this session” allows every file request without a password, with any message, expiry or file limits."
         default:
             "Session approvals for this action end when this app disconnects."
         }
