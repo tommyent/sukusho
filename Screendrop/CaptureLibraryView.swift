@@ -97,6 +97,7 @@ struct CaptureLibraryView: View {
 
     var body: some View {
         splitLayout
+        .environment(\.forcesGlassTheme, dropZone.isShown)
         .modifier(LibraryToolbarSeparator())
         .glassWindowChrome(
             hasSidebar: true,

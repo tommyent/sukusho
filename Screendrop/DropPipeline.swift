@@ -490,12 +490,6 @@ final class DropPipelineStore {
         persist()
     }
 
-    func resetToDefaults() {
-        pipelines = DropPipeline.builtInPresets
-        selectedID = pipelines.first?.id
-        persist()
-    }
-
     private func persist() {
         guard let data = try? JSONEncoder().encode(pipelines) else { return }
         defaults.set(data, forKey: storageKey)

@@ -318,11 +318,16 @@ nonisolated enum ThemeColor: Sendable, Equatable {
 
 // MARK: - Views
 
+extension EnvironmentValues {
+    @Entry var forcesGlassTheme = false
+}
+
 /// The theme drawn in a view's appearance. A view reading it redraws when Settings › Appearance changes a slot.
 @propertyWrapper struct CurrentTheme: DynamicProperty {
     @AppStorage(AppTheme.lightKey) private var light = AppTheme.classicLight.id
     @AppStorage(AppTheme.darkKey) private var dark = AppTheme.classicDark.id
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.forcesGlassTheme) private var forcesGlassTheme
     #if THEME_TUNER
     @AppStorage(ThemeTuning.key) private var tuning: Data?
     @AppStorage(GlassTuning.key) private var glassTuning: Data?
@@ -332,8 +337,11 @@ nonisolated enum ThemeColor: Sendable, Equatable {
         #if THEME_TUNER
         _ = (tuning, glassTuning)   // so every card redraws as the tuner moves
         #endif
-        _ = ThemeTryOn.changes.revision   // so every themed view redraws as Change Theme tries one on
         let isDark = scheme == .dark
+        if forcesGlassTheme {
+            return AppTheme.named(isDark ? AppTheme.glassDark.id : AppTheme.glassLight.id, dark: isDark)
+        }
+        _ = ThemeTryOn.changes.revision   // so every themed view redraws as Change Theme tries one on
         return AppTheme.named(ThemeTryOn.id(dark: isDark) ?? (isDark ? dark : light), dark: isDark)
     }
 }

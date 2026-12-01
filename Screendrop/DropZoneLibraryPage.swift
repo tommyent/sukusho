@@ -3,10 +3,8 @@
 //  Screendrop
 //
 //  Library › Drop Zone page and right-hand Inspector chain editor.
-//  Shows saved pipeline presets as cards that both select for editing and
-//  accept direct file drops, a drop area for the active preset,
-//  and live multi-file progress & result summary. Adapts to every Sukusho
-//  theme (Classic, Glass, Chip — light & dark) and Reduce Transparency.
+//  Glass cards select presets for editing and accept direct file drops.
+//  Running a pipeline shows its progress and result below the cards.
 //
 
 import AppKit
@@ -25,13 +23,11 @@ struct DropZoneLibraryPage: View {
     @State private var coordinator = DropZoneCoordinator.shared
     @State private var library = CaptureLibraryModel.shared
     @State private var hoveredPresetID: UUID?
-    @State private var isDropCanvasTargeted = false
     @AppStorage(OptimizePreferences.webPQualityKey) private var webPQuality = OptimizePreferences.defaultQuality
     @AppStorage(OptimizePreferences.webPLosslessKey) private var defaultWebPLossless = true
     @AppStorage(OptimizePreferences.jpegQualityKey) private var jpegQuality = OptimizePreferences.defaultQuality
     @CurrentTheme private var theme
-    @DrawnGlass private var glass
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @FloatingGlassChrome private var floatingChrome
 
     private var activePipeline: DropPipeline? { store.selectedPipeline }
 
@@ -58,9 +54,6 @@ struct DropZoneLibraryPage: View {
             VStack(alignment: .leading, spacing: DS.Space.xl) {
                 headerRow
                 presetsSection
-                if let active = activePipeline {
-                    activeDropCanvas(for: active)
-                }
                 if let run = coordinator.activeRun {
                     runSection(run)
                 }
@@ -103,11 +96,6 @@ struct DropZoneLibraryPage: View {
 
     private var headerRow: some View {
         HStack(spacing: DS.Space.m) {
-            Text("Select a preset to edit, or drop files on any card.")
-                .font(DS.TypeScale.secondary)
-                .foregroundStyle(Palette.secondaryLabel)
-                .padding(DS.Space.xs)
-                .glassFrostBacking(in: Capsule())
             Spacer(minLength: DS.Space.m)
             GlassCapsuleButton(title: "Add Files…", systemImage: "plus.rectangle.on.folder", height: 30) {
                 chooseFilesForActivePipeline()
@@ -130,7 +118,7 @@ struct DropZoneLibraryPage: View {
     private func presetCard(_ pipeline: DropPipeline) -> some View {
         let isSelected = store.selectedPipeline?.id == pipeline.id
         let isDropHovered = hoveredPresetID == pipeline.id
-        let shape = cardShape(radius: DS.Radius.card)
+        let shape = cardShape
         let transforms = displayTransforms(for: pipeline)
 
         return VStack(alignment: .leading, spacing: DS.Space.s) {
@@ -212,6 +200,7 @@ struct DropZoneLibraryPage: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .help(pipeline.requiresCloud ? "Hold Option while dropping to toggle Share Options." : "")
     }
 
     private func displayTransforms(for pipeline: DropPipeline) -> [String] {
@@ -222,54 +211,8 @@ struct DropZoneLibraryPage: View {
         return transforms
     }
 
-    private func activeDropCanvas(for pipeline: DropPipeline) -> some View {
-        let shape = cardShape(radius: DS.Radius.panel)
-        let destination = (displayTransforms(for: pipeline) + [pipeline.finish.destinationSummary]).joined(separator: " · ")
-
-        return VStack(spacing: DS.Space.s) {
-            Image(systemName: "arrow.down.to.line")
-                .font(DS.TypeScale.cardTitle)
-                .padding(DS.Space.s)
-                .background(Palette.fill, in: Circle())
-            Text(isDropCanvasTargeted ? "Drop to run “\(pipeline.name)”" : "Drop files to run “\(pipeline.name)”")
-                .font(DS.TypeScale.cardTitle)
-            Text(pipeline.requiresCloud ? "\(destination) · Hold ⌥ to toggle Share Options" : destination)
-                .font(DS.TypeScale.label)
-                .foregroundStyle(isDropCanvasTargeted ? Palette.onAccent : Palette.secondaryLabel)
-        }
-        .foregroundStyle(isDropCanvasTargeted ? Palette.onAccent : Palette.label)
-        .multilineTextAlignment(.center)
-        .padding(.vertical, DS.Space.xl)
-        .padding(.horizontal, DS.Space.l)
-        .frame(maxWidth: .infinity, minHeight: 100)
-        .background {
-            if isDropCanvasTargeted {
-                shape.fill(Palette.accent)
-            } else {
-                themedCardSurface(shape: shape)
-            }
-        }
-        .overlay {
-            if isDropCanvasTargeted {
-                shape.strokeBorder(Palette.accent, lineWidth: 2)
-            } else {
-                shape.strokeBorder(Palette.strongHairline, style: StrokeStyle(lineWidth: 1.25, dash: [6, 5]))
-            }
-        }
-        .shadow(color: isDropCanvasTargeted ? Palette.accent.opacity(0.28) : .clear, radius: 14)
-        .animation(.easeOut(duration: 0.14), value: isDropCanvasTargeted)
-        .overlay {
-            AppKitFileDropOverlay(
-                onHoverChange: { isDropCanvasTargeted = $0 },
-                onDrop: { urls, optionHeld in
-                    startDrop(urls: urls, pipeline: pipeline, optionHeld: optionHeld)
-                }
-            )
-        }
-    }
-
     private func runSection(_ run: DropPipelineRun) -> some View {
-        let shape = cardShape(radius: DS.Radius.card)
+        let shape = cardShape
         return DropPipelineRunCard(
             run: run,
             compact: false,
@@ -285,13 +228,13 @@ struct DropZoneLibraryPage: View {
         .overlay { LibraryCardBorder(selected: false, shape: shape) }
     }
 
-    private func cardShape(radius: CGFloat) -> RoundedRectangle {
-        RoundedRectangle(cornerRadius: theme.card.recipe.flatEdge == nil ? radius : 0, style: .continuous)
+    private var cardShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
     }
 
     @ViewBuilder
     private func themedCardSurface(shape: RoundedRectangle) -> some View {
-        if let frost = theme.card.recipe.frost, glass != nil, !reduceTransparency {
+        if floatingChrome, let frost = theme.card.recipe.frost {
             shape.fill(frost.material.material)
                 .overlay { shape.fill(frost.tint.color) }
         } else {
@@ -341,7 +284,6 @@ struct DropZoneLibraryPage: View {
 /// Right-hand Library Inspector for editing and saving the selected `DropPipeline`.
 struct DropZoneLibraryInspector: View {
     @State private var store = DropPipelineStore.shared
-    @State private var confirmingReset = false
     @AppStorage(OptimizePreferences.webPQualityKey) private var webPQuality = OptimizePreferences.defaultQuality
     @AppStorage(OptimizePreferences.webPLosslessKey) private var defaultWebPLossless = true
 
@@ -425,17 +367,9 @@ struct DropZoneLibraryInspector: View {
                             InspectorActionButton("Duplicate", systemImage: "plus.square.on.square") { _ = store.duplicate(pipeline.id) }
                             InspectorActionButton("Delete", systemImage: "trash", role: .destructive) { _ = store.delete(pipeline.id) }
                                 .disabled(store.pipelines.count <= 1)
-                            InspectorActionButton("Reset", systemImage: "arrow.counterclockwise") { confirmingReset = true }
-                                .help("Restore the 4 built-in presets")
                         }
                     }
                 }
-            }
-            .confirmationDialog("Reset Drop Zone chains?", isPresented: $confirmingReset, titleVisibility: .visible) {
-                Button("Reset to Defaults", role: .destructive) { store.resetToDefaults() }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("This removes any custom chains you created and restores the 4 built-in presets.")
             }
         } else {
             LibraryInspectorPlaceholder(symbol: "tray.and.arrow.down", title: "Pipeline Details",

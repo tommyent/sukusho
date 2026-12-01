@@ -138,10 +138,6 @@ struct DropPipelineTests {
         let lastID = try #require(reloaded.pipelines.last?.id)
         reloaded.move(fromOffsets: IndexSet(integer: reloaded.pipelines.count - 1), toOffset: 0)
         #expect(reloaded.pipelines.first?.id == lastID)
-
-        // Reset restores defaults.
-        reloaded.resetToDefaults()
-        #expect(reloaded.pipelines == DropPipeline.builtInPresets)
     }
 
     @MainActor
