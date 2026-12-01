@@ -42,7 +42,14 @@ Click a picture to see it full size.
     <td valign="top"><a href="docs/screenshots/library.jpg"><img src="docs/screenshots/thumbs/library.jpg" alt="The Library capture grid and search" width="100%"></a><br><b>Library</b> with search inside captures</td>
     <td valign="top"><a href="docs/screenshots/agent-prompt.jpg"><img src="docs/screenshots/thumbs/agent-prompt.jpg" alt="Four bug report frames with a red pen loop and ringed pointer" width="100%"></a><br><b>Bug reports</b> for people and coding agents, and <b>how-to guides</b></td>
   </tr>
+  <tr>
+    <td valign="top"><b>Clipboard history.</b> Search what you copy, and paste it with ⌃⌘V. Turn it on in Settings → Clipboard.</td>
+    <td valign="top"><b>Chip.</b> A square, flat Library card. Choose it in Settings → Appearance. Classic stays the default.</td>
+    <td></td>
+  </tr>
 </table>
+
+1.3.0 also optimizes screenshots without changing a pixel, lets you drag captures out of the Library, and places numbered markers while you record a bug report.
 
 [All features →](docs/features.md)
 
@@ -54,7 +61,7 @@ Click a picture to see it full size.
 
 Sharing is optional: it runs on a Worker in your own Cloudflare account ([set it up](docs/sharing-setup.md)). Everything else works without it.
 
-Tested on macOS 26.5.1, 27.2.1 and 27.3 on Apple silicon. Signed, notarized, and checks for updates itself.
+Tested on macOS 26.5.1 and 27.2.1 on Apple silicon. Signed, notarized, and checks for updates itself.
 
 ## Docs
 
