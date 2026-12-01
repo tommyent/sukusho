@@ -148,6 +148,10 @@ nonisolated struct AgentAsk: Sendable {
     var encryptionUnavailable: String? = nil
     /// Offers Draft message in Share Options, for one capture.
     var messageSource: ShareMessageSource? = nil
+
+    @MainActor var passwordHandoffCaption: LocalizedStringResource {
+        "Type the password here. \(AgentToolbox.approvalText(agent.displayName)) never sees it."
+    }
 }
 
 @MainActor

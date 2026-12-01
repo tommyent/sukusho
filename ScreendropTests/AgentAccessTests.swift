@@ -777,6 +777,12 @@ struct AgentGrantTests {
         #expect(harness.backend.captures == 0)
     }
 
+    @Test func passwordHandoffCaptionUsesASingleLineClientName() {
+        let agent = AgentIdentity(signerName: "Example signer", clientName: "Example\nClie\u{200E}nt")
+        let ask = AgentAsk(agent: agent, group: .share, action: "share an image", grantable: false)
+        #expect(String(localized: ask.passwordHandoffCaption) == "Type the password here. Example Client never sees it.")
+    }
+
     @Test func passwordHandOffNeverShowsTheAgentThePassword() async throws {
         let harness = AgentHarness()
         harness.addItem("a")

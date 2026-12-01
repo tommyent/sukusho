@@ -512,7 +512,7 @@ struct AgentApprovalView<Content: View>: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("Type the password here. \(ask.agent.displayName) never sees it.")
+                    Text(ask.passwordHandoffCaption)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
