@@ -695,6 +695,44 @@ struct CloudGalleryTests {
         #expect(harness.backend.cloudDeletions.first?.ids == Set([Self.galleryID] + Self.ids))
     }
 
+    @Test func agentSessionShareAndDeleteApprovalsDoNotAuthorizeLaterDeletes() async {
+        let receivedID = "a1b2c3d4e5f60004"
+        let gallery = Self.galleryJSON()
+        GalleryURLProtocol.configure { call, _ in
+            switch call.line {
+            case "GET /api/galleries": (200, #"{"items":[\#(gallery)],"total":1}"#)
+            case "GET /api/uploads":
+                if call.request.url?.query?.contains("received=1") == true {
+                    (200, #"{"uploads":[{"id":"\#(receivedID)","url":"","filename":"logo.png","mediaType":"file","createdAt":"2026-11-08T10:00:00Z","requestId":"req1"}],"next":null}"#)
+                } else {
+                    (200, #"{"uploads":[],"next":null}"#)
+                }
+            case "DELETE /api/galleries/\(Self.galleryID)", "DELETE /api/upload/\(receivedID)": (200, #"{"deleted":true}"#)
+            default: (500, "")
+            }
+        }
+        let harness = AgentHarness()
+        harness.backend.cloud = AgentCloud(workerBase: base, token: "test-token", session: GalleryURLProtocol.session)
+        harness.addItem("a")
+        harness.asker.reply = .allow(.session)
+        #expect(agentStatus(await harness.call("share", ["ids": ["a"]])) == "shared")
+
+        harness.asker.reply = .deny
+        #expect(agentStatus(await harness.call("link_delete", ["id": Self.galleryID])) == "denied")
+        #expect(agentStatus(await harness.call("file_request_create", ["message": "Logos"])) == "denied")
+
+        // Even if the presenter returns a session answer, only this deletion is approved.
+        harness.asker.reply = .allow(.session)
+        #expect(agentStatus(await harness.call("link_delete", ["id": Self.galleryID])) == "deleted")
+        harness.asker.reply = .deny
+        #expect(agentStatus(await harness.call("link_delete", ["id": receivedID])) == "denied")
+        let deleteAsks = harness.asker.asks.filter { $0.group == .linkDelete }
+        #expect(deleteAsks.count == 3)
+        #expect(deleteAsks.allSatisfy { !$0.grantable })
+        #expect(harness.toolbox.helperGrants(for: harness.session) == [.share])
+        #expect(GalleryURLProtocol.calls.filter { $0.method == "DELETE" }.map(\.line) == ["DELETE /api/galleries/\(Self.galleryID)"])
+    }
+
     @Test func anAgentLinkUpdateShowsAnApostropheWithoutEscaping() async throws {
         let id = "a1b2c3d4e5f60001"
         GalleryURLProtocol.configure { _, _ in

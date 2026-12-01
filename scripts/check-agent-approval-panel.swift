@@ -26,9 +26,9 @@ struct AgentApprovalPanelCheck {
 
     static func run() async throws {
         let presenter = AgentApprovalPresenter()
-        let ask = AgentAsk(agent: .init(signerName: "Example signer", clientName: "Example\nclient"),
-                           group: .capture, action: "capture the screen")
+        let agent = AgentIdentity(signerName: "Example signer", clientName: "Example\nclient")
         if CommandLine.arguments.contains("--show") {
+            let ask = AgentAsk(agent: agent, group: .capture, action: "capture the screen")
             let close = presenter.ask(ask) { decision in
                 print(decision == nil ? "Denied" : "Allowed")
                 exit(0)
@@ -38,7 +38,15 @@ struct AgentApprovalPanelCheck {
             return
         }
         var failures: [String] = []
-        for kind in ["Plain", "Share Options", "Request Files"] {
+        let actions: [(AgentGroup, String)] = [
+            (.capture, "capture the screen"),
+            (.linkDelete, "delete a received file from Cloud"),
+            (.share, "share an image"),
+            (.fileRequestCreate, "make a file request link"),
+        ]
+        for (group, action) in actions {
+            let ask = AgentAsk(agent: agent, group: group, action: action)
+            let kind = group.title
             var answered = false
             var allowed = false
             func reply(_ decision: AgentDecision?) {
@@ -46,11 +54,11 @@ struct AgentApprovalPanelCheck {
                 allowed = decision != nil
             }
             let close: () -> Void
-            switch kind {
-            case "Share Options":
+            switch group {
+            case .share:
                 close = presenter.askShare(ask, settings: .init(title: "Draft\nnotes", expiry: .never,
                     comments: false, anonymousComments: false)) { reply($0?.decision) }
-            case "Request Files":
+            case .fileRequestCreate:
                 var draft = CloudFileRequestDraft()
                 draft.message = "Review\nimages"
                 close = presenter.askFileRequest(ask, draft: draft) { reply($0?.decision) }

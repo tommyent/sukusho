@@ -140,8 +140,8 @@ nonisolated struct AgentAsk: Sendable {
     let action: String
     var details: [String] = []
     var thumbnails: [URL] = []
-    /// Offers For this session; a password hand-off doesn't.
-    var grantable = true
+    var passwordHandoff = false
+    var grantable: Bool { !passwordHandoff && group != .linkDelete }
     /// When no answer counts as Deny; nil while the owner finishes a hand-off.
     var deadline: Date? = nil
     /// Why Share Options can't offer end-to-end encryption; nil when it can.
@@ -404,7 +404,7 @@ final class AgentToolbox {
     private func approve(_ group: AgentGroup, session: AgentSession, ask: AgentAsk) async -> AgentDecision? {
         let approval = authorization(for: session)
         guard isCurrent(approval), grants.checkAccess() else { return nil }
-        if helperGrants(for: session).contains(group) { return .once }
+        if ask.grantable, helperGrants(for: session).contains(group) { return .once }
         let deadline = now().addingTimeInterval(Double(askTimeout.components.seconds))
         let key = session.id.uuidString + "|" + group.rawValue
         while let turn = asking[key] {
@@ -412,7 +412,7 @@ final class AgentToolbox {
             guard asking[key] !== turn, isCurrent(approval), !turn.denied else { return nil }
         }
         guard isCurrent(approval), grants.checkAccess() else { return nil }
-        if helperGrants(for: session).contains(group) { return .once }
+        if ask.grantable, helperGrants(for: session).contains(group) { return .once }
         let turn = AskTurn()
         asking[key] = turn
         defer { asking[key] = nil }
@@ -422,7 +422,7 @@ final class AgentToolbox {
             turn.denied = true
             return nil
         }
-        remember(decision, group, session)
+        remember(decision, ask, session)
         return decision
     }
 
@@ -522,9 +522,9 @@ final class AgentToolbox {
         return session.grants
     }
 
-    private func remember(_ decision: AgentDecision, _ group: AgentGroup, _ session: AgentSession) {
-        guard decision == .session else { return }
-        session.grants = helperGrants(for: session).union([group])
+    private func remember(_ decision: AgentDecision, _ ask: AgentAsk, _ session: AgentSession) {
+        guard decision == .session, ask.grantable else { return }
+        session.grants = helperGrants(for: session).union([ask.group])
         session.grantAccessRevision = grants.revision
     }
 
@@ -663,7 +663,7 @@ final class AgentToolbox {
             self.asker.askShare(ask, settings: proposed, answer: answer)
         }
         if wantsPassword {
-            ask.grantable = false
+            ask.passwordHandoff = true
             return await handOff(ask: ask, approval: approval, present: present) { answer in
                 try await self.performShare(items, answer.settings, approval: approval, cloud: cloud).object
             }
@@ -673,7 +673,7 @@ final class AgentToolbox {
             guard let answered = await waitForApproval(ask, approval: approval, deadline: deadline, present: present),
                   isCurrent(approval), grants.checkAccess() else { return .denied }
             guard cloud.matchesAccount(backend.cloud) else { throw Self.cloudChanged }
-            remember(answered.decision, ask.group, session)
+            remember(answered.decision, ask, session)
             settings = answered.settings
         }
         guard isCurrent(approval), grants.checkAccess() else { return .denied }
@@ -896,7 +896,7 @@ final class AgentToolbox {
             self.asker.askFileRequest(ask, draft: proposed, answer: answer)
         }
         if wantsPassword {
-            ask.grantable = false
+            ask.passwordHandoff = true
             return await handOff(ask: ask, approval: approval, present: present) { answer in
                 try await self.createRequest(answer.draft, cloud: cloud).object
             }
@@ -906,7 +906,7 @@ final class AgentToolbox {
             guard let answered = await waitForApproval(ask, approval: approval, deadline: deadline, present: present),
                   isCurrent(approval), grants.checkAccess() else { return .denied }
             guard cloud.matchesAccount(backend.cloud) else { throw Self.cloudChanged }
-            remember(answered.decision, ask.group, session)
+            remember(answered.decision, ask, session)
             draft = answered.draft
         }
         guard isCurrent(approval), grants.checkAccess() else { return .denied }

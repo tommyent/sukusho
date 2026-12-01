@@ -352,8 +352,8 @@ final class AgentApprovalPresenter: AgentAsker {
             CloudUploadOptionsPopover(
                 suggestedTitle: title,
                 encryptionUnavailable: ask.encryptionUnavailable,
-                initial: initial, focusesPassword: !ask.grantable,
-                confirmTitle: ask.grantable ? "Allow" : "Upload", cancelTitle: ask.grantable ? "Deny" : "Cancel",
+                initial: initial, focusesPassword: ask.passwordHandoff,
+                confirmTitle: ask.passwordHandoff ? "Upload" : "Allow", cancelTitle: ask.passwordHandoff ? "Cancel" : "Deny",
                 onCancel: { finish(nil) }, messageSource: ask.messageSource
             ) { options in
                 finish((choice.decision, AgentShareSettings(title: options.trimmedTitleOrNil, expiry: options.expiry, password: options.password,
@@ -370,8 +370,8 @@ final class AgentApprovalPresenter: AgentAsker {
         var safeDraft = draft
         safeDraft.message = AgentToolbox.approvalText(draft.message, limit: 1000)
         return AgentApprovalView(ask: ask, choice: choice) {
-            FileRequestsSheet(draft: safeDraft, focusesPassword: !ask.grantable, submitTitle: ask.grantable ? "Allow" : "Create Link",
-                              cancelTitle: ask.grantable ? "Deny" : "Cancel", onCancel: { finish(nil) }) { draft in
+            FileRequestsSheet(draft: safeDraft, focusesPassword: ask.passwordHandoff, submitTitle: ask.passwordHandoff ? "Create Link" : "Allow",
+                              cancelTitle: ask.passwordHandoff ? "Cancel" : "Deny", onCancel: { finish(nil) }) { draft in
                 finish((choice.decision, draft))
             }
         }
@@ -474,6 +474,17 @@ struct AgentApprovalView<Content: View>: View {
     @Bindable var choice: AgentChoice
     @ViewBuilder let content: Content
 
+    private var sessionApprovalCaption: LocalizedStringResource {
+        switch ask.group {
+        case .share:
+            "\(ask.group.title)\nUntil this app disconnects, “For this session” allows every share without a password, with any title or expiry."
+        case .fileRequestCreate:
+            "\(ask.group.title)\nUntil this app disconnects, “For this session” allows every file request without a password, with any message or expiry."
+        default:
+            "Session approvals for this action end when this app disconnects."
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
@@ -508,10 +519,11 @@ struct AgentApprovalView<Content: View>: View {
                     }
                     .pickerStyle(.menu)
                     .fixedSize()
-                    Text("Session approvals for this action end when this app disconnects.")
+                    Text(sessionApprovalCaption)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                } else {
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if ask.passwordHandoff {
                     Text(ask.passwordHandoffCaption)
                         .font(.caption)
                         .foregroundStyle(.secondary)

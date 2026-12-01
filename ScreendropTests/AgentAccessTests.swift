@@ -779,7 +779,7 @@ struct AgentGrantTests {
 
     @Test func passwordHandoffCaptionUsesASingleLineClientName() {
         let agent = AgentIdentity(signerName: "Example signer", clientName: "Example\nClie\u{200E}nt")
-        let ask = AgentAsk(agent: agent, group: .share, action: "share an image", grantable: false)
+        let ask = AgentAsk(agent: agent, group: .share, action: "share an image", passwordHandoff: true)
         #expect(String(localized: ask.passwordHandoffCaption) == "Type the password here. Example Client never sees it.")
     }
 
