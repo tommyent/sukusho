@@ -213,9 +213,9 @@ nonisolated struct DropPipeline: Identifiable, Codable, Equatable, Sendable {
         self.format = format
         self.webPMode = try container.decode(DropWebPMode.self, forKey: .webPMode)
         self.keepOptimizedOriginal = try container.decode(Bool.self, forKey: .keepOptimizedOriginal)
-        // Upgrade existing saved built-in Clean JPEG chains cleanly when the key is absent.
+        // Older copies of the built-in JPEG preset omit this flag.
         self.skipTransparentImages = try container.decodeIfPresent(Bool.self, forKey: .skipTransparentImages)
-            ?? (id == Self.cleanJPEGID && isBuiltIn && format == .jpeg)
+            ?? (id == Self.convertJPEGID && isBuiltIn && format == .jpeg)
         self.extractOCRText = try container.decode(Bool.self, forKey: .extractOCRText)
         self.finish = try container.decode(DropPipelineFinish.self, forKey: .finish)
         self.isBuiltIn = isBuiltIn
@@ -324,7 +324,8 @@ nonisolated struct DropPipeline: Identifiable, Codable, Equatable, Sendable {
     static let optimizePlusWebPID = UUID(uuidString: "A1000001-0000-0000-0000-000000000001")!
     static let webPAndUploadID = UUID(uuidString: "A1000001-0000-0000-0000-000000000002")!
     static let webReadyID = UUID(uuidString: "A1000001-0000-0000-0000-000000000003")!
-    static let cleanJPEGID = UUID(uuidString: "A1000001-0000-0000-0000-000000000004")!
+    static let convertJPEGID = UUID(uuidString: "A1000001-0000-0000-0000-000000000004")!
+    static let convertJPEGName = "Convert to JPEG"
 
     static let builtInPresets: [DropPipeline] = [
         DropPipeline(
@@ -364,8 +365,8 @@ nonisolated struct DropPipeline: Identifiable, Codable, Equatable, Sendable {
             isBuiltIn: true
         ),
         DropPipeline(
-            id: cleanJPEGID,
-            name: "Clean JPEG",
+            id: convertJPEGID,
+            name: convertJPEGName,
             symbol: "photo",
             resize: .original,
             format: .jpeg,
@@ -404,6 +405,16 @@ final class DropPipelineStore {
             pipelines = DropPipeline.builtInPresets
         }
         selectedID = pipelines.first?.id
+        let renameKey = storageKey + ".renamedBuiltInJPEG"
+        if !defaults.bool(forKey: renameKey) {
+            if let index = pipelines.firstIndex(where: {
+                $0.id == DropPipeline.convertJPEGID && $0.isBuiltIn && $0.name == "Clean JPEG"
+            }) {
+                pipelines[index].name = DropPipeline.convertJPEGName
+                persist()
+            }
+            defaults.set(true, forKey: renameKey)
+        }
     }
 
     var selectedPipeline: DropPipeline? {

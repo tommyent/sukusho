@@ -547,7 +547,7 @@ final class DropPipelineRun: Identifiable {
         let source = rows[index].source
         var resizedPayload: DropPipelineExecutor.ResizedImage?
 
-        // Safety guard (e.g. built-in Clean JPEG): leave images with transparency untouched
+        // Safety guard (e.g. built-in Convert to JPEG): leave images with transparency untouched
         // instead of flattening them onto white.
         if pipeline.skipTransparentImages && pipeline.format == .jpeg {
             let transparent = await executor.hasTransparency(source)

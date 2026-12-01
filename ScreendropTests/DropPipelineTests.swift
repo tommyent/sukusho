@@ -31,11 +31,12 @@ struct DropPipelineTests {
         #expect(webReady.resize == .px1920)
         #expect(webReady.finish == .saveToFolder(path: nil))
 
-        let cleanJPEG = try #require(presets.first { $0.id == DropPipeline.cleanJPEGID })
-        #expect(cleanJPEG.format == .jpeg)
-        #expect(cleanJPEG.finish == .replaceOriginals)
-        #expect(cleanJPEG.skipTransparentImages)
-        #expect(!cleanJPEG.allowsDualOutput)
+        let convertJPEG = try #require(presets.first { $0.id == DropPipeline.convertJPEGID })
+        #expect(convertJPEG.name == "Convert to JPEG")
+        #expect(convertJPEG.format == .jpeg)
+        #expect(convertJPEG.finish == .replaceOriginals)
+        #expect(convertJPEG.skipTransparentImages)
+        #expect(!convertJPEG.allowsDualOutput)
         #expect(!optWebP.skipTransparentImages)
         #expect(!webReady.skipTransparentImages)
     }
@@ -56,7 +57,7 @@ struct DropPipelineTests {
         // Legacy saved built-in Clean JPEG JSON (without `skipTransparentImages`) defaults to true on decode.
         let legacyJSON = """
         {
-          "id": "\(DropPipeline.cleanJPEGID.uuidString)",
+          "id": "\(DropPipeline.convertJPEGID.uuidString)",
           "name": "Clean JPEG",
           "symbol": "photo",
           "resize": 0,
@@ -138,6 +139,39 @@ struct DropPipelineTests {
         let lastID = try #require(reloaded.pipelines.last?.id)
         reloaded.move(fromOffsets: IndexSet(integer: reloaded.pipelines.count - 1), toOffset: 0)
         #expect(reloaded.pipelines.first?.id == lastID)
+    }
+
+    @MainActor
+    @Test func storeMigratesOnlyTheLegacyBuiltInJPEGName() throws {
+        let (defaults, suite) = freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let encoder = JSONEncoder()
+        let builtIn = try #require(DropPipeline.builtInPresets.first { $0.id == DropPipeline.convertJPEGID })
+        var legacy = builtIn
+        legacy.name = "Clean JPEG"
+        legacy.resize = .px1600
+        let custom = DropPipeline(name: "Clean JPEG")
+        defaults.set(try encoder.encode([custom, legacy]), forKey: "test.legacy")
+
+        let store = DropPipelineStore(defaults: defaults, storageKey: "test.legacy")
+        var expected = legacy
+        expected.name = "Convert to JPEG"
+        #expect(store.pipelines == [custom, expected])
+        let migrated = DropPipelineStore(defaults: defaults, storageKey: "test.legacy")
+        #expect(migrated.pipelines == [custom, expected])
+
+        store.update(legacy)
+        let reloaded = DropPipelineStore(defaults: defaults, storageKey: "test.legacy")
+        #expect(reloaded.pipelines == [custom, legacy])
+
+        legacy.name = "Photo handoff"
+        defaults.set(try encoder.encode([legacy]), forKey: "test.renamed")
+        let renamed = DropPipelineStore(defaults: defaults, storageKey: "test.renamed")
+        #expect(renamed.pipelines == [legacy])
+
+        defaults.set(try encoder.encode([custom]), forKey: "test.deleted")
+        let deleted = DropPipelineStore(defaults: defaults, storageKey: "test.deleted")
+        #expect(deleted.pipelines == [custom])
     }
 
     @MainActor

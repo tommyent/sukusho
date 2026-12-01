@@ -719,7 +719,7 @@ struct DropPipelineRunnerTests {
     }
 
     @MainActor
-    @Test func cleanJPEGSkipsTransparentPNGAndReplacesOpaquePNG() async throws {
+    @Test func convertToJPEGSkipsTransparentPNGAndReplacesOpaquePNG() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineCleanJPEG-\(UUID().uuidString)")
         let retiredDir = dir.appendingPathComponent("retired", isDirectory: true)
         let encodedDir = dir.appendingPathComponent("encoded", isDirectory: true)
@@ -763,8 +763,8 @@ struct DropPipelineRunnerTests {
         let transparentBefore = try Data(contentsOf: transparentPNG)
         let opaqueBytes = try Data(contentsOf: opaquePNG).count
         let smallerJPEG = try makeTempFile(named: "opaque-shot.jpg", byteCount: max(1, opaqueBytes / 2), in: encodedDir)
-        let cleanJPEG = try #require(DropPipeline.builtInPresets.first { $0.id == DropPipeline.cleanJPEGID })
-        #expect(cleanJPEG.skipTransparentImages)
+        let convertJPEG = try #require(DropPipeline.builtInPresets.first { $0.id == DropPipeline.convertJPEGID })
+        #expect(convertJPEG.skipTransparentImages)
 
         let recorder = Recorder()
         let executor = DropPipelineExecutor(
@@ -813,7 +813,7 @@ struct DropPipelineRunnerTests {
         )
 
         // 1. Mixed batch: transparent PNG is left untouched; opaque PNG is replaced with JPEG.
-        let mixedRun = DropPipelineRun(files: [transparentPNG, opaquePNG], pipeline: cleanJPEG, executor: executor)
+        let mixedRun = DropPipelineRun(files: [transparentPNG, opaquePNG], pipeline: convertJPEG, executor: executor)
         mixedRun.start()
         await waitUntilSettled(mixedRun)
 
@@ -841,7 +841,7 @@ struct DropPipelineRunnerTests {
         }
 
         // 2. Transparent-only batch: explicitly states the transparent image was skipped and left untouched.
-        let transparentOnlyRun = DropPipelineRun(files: [transparentPNG], pipeline: cleanJPEG, executor: executor)
+        let transparentOnlyRun = DropPipelineRun(files: [transparentPNG], pipeline: convertJPEG, executor: executor)
         transparentOnlyRun.start()
         await waitUntilSettled(transparentOnlyRun)
 
