@@ -61,7 +61,7 @@ Sukusho also lets you drag captures out of the Library, and place numbered marke
 
 Sharing is optional: it runs on a Worker in your own Cloudflare account ([set it up](docs/sharing-setup.md)). Everything else works without it.
 
-Tested on macOS 26.5.1 and 27.2.1 on Apple silicon. Signed, notarized, and checks for updates itself.
+macOS 26.0 or later. Signed, notarized, and checks for updates itself.
 
 ## Docs
 
