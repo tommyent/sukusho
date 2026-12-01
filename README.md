@@ -45,11 +45,11 @@ Click a picture to see it full size.
   <tr>
     <td valign="top"><b>Clipboard history.</b> Search what you copy, and paste it with ⌃⌘V. Turn it on in Settings → Clipboard.</td>
     <td valign="top"><b>Chip.</b> A square, flat Library card. Choose it in Settings → Appearance. Classic stays the default.</td>
-    <td></td>
+    <td valign="top"><b>Optimize.</b> Make screenshots smaller without changing a pixel, or convert them to WebP or JPEG.</td>
   </tr>
 </table>
 
-1.3.0 also optimizes screenshots without changing a pixel, lets you drag captures out of the Library, and places numbered markers while you record a bug report.
+Sukusho also lets you drag captures out of the Library, and place numbered markers while you record a bug report.
 
 [All features →](docs/features.md)
 
