@@ -248,6 +248,7 @@ private struct AnnotationEditorContent: View {
                     return true
                 },
                 onMeasure: probe.measure,
+                onMeasureModifiers: probe.updateMeasureModifiers,
                 // Points of the image, as the ruler measures them.
                 onNudge: { step in
                     model.nudgeSelection(dx: step.dx * probe.pixelsPerPoint, dy: step.dy * probe.pixelsPerPoint)

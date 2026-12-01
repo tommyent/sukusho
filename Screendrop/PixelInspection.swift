@@ -139,22 +139,31 @@ nonisolated struct PixelBuffer: Sendable {
     /// A step between neighbouring pixels larger than this, in any channel,
     /// is always an edge.
     static let edgeTolerance = 12
-    /// A smaller step of at least this is an edge too, when it's between
-    /// flat surfaces: dark UIs draw cards and headers 6–8 levels off their
-    /// background (sd-p31 feedback, the Inbox's "Quiet" header).
+    /// A smaller step of at least this is an edge too in sensitive mode, when
+    /// it's between flat surfaces: dark UIs draw cards and headers 6–8 levels
+    /// off their background (sd-p31 feedback, the Inbox's "Quiet" header).
     static let faintEdgeStep = 3
 
     /// The run of pixels around `x`, `y` with no edge between them, along
     /// each axis. With `includingBorder`, each end also takes the pixel that
     /// stopped it, so a 200 px box with a 1 px border measures 202.
-    func span(x: Int, y: Int, includingBorder: Bool = false) -> (horizontal: ClosedRange<Int>, vertical: ClosedRange<Int>)? {
+    /// Default `.tolerant` ignores sub-`edgeTolerance` gradient steps and
+    /// compression noise; `.sensitive` also stops at faint flat-surface edges.
+    func span(
+        x: Int,
+        y: Int,
+        includingBorder: Bool = false,
+        sensitivity: PixelMeasureSensitivity = .tolerant
+    ) -> (horizontal: ClosedRange<Int>, vertical: ClosedRange<Int>)? {
         guard color(x: x, y: y) != nil else { return nil }
         if !isSRGB {
             // Convert only the two measured lines, not a second full-resolution image.
             guard let row = image.cropping(to: CGRect(x: 0, y: y, width: width, height: 1)),
                   let column = image.cropping(to: CGRect(x: x, y: 0, width: 1, height: height)),
-                  let horizontal = PixelBuffer(image: row, space: Self.sRGB)?.span(x: x, y: 0, includingBorder: includingBorder),
-                  let vertical = PixelBuffer(image: column, space: Self.sRGB)?.span(x: 0, y: y, includingBorder: includingBorder) else { return nil }
+                  let horizontal = PixelBuffer(image: row, space: Self.sRGB)?
+                      .span(x: x, y: 0, includingBorder: includingBorder, sensitivity: sensitivity),
+                  let vertical = PixelBuffer(image: column, space: Self.sRGB)?
+                      .span(x: 0, y: y, includingBorder: includingBorder, sensitivity: sensitivity) else { return nil }
             return (horizontal.horizontal, vertical.vertical)
         }
         func run(_ step: (Int) -> (x: Int, y: Int), limit: Int, from start: Int) -> ClosedRange<Int> {
@@ -168,7 +177,7 @@ nonisolated struct PixelBuffer: Sendable {
                 while true {
                     let next = position + direction
                     guard (0..<limit).contains(next) else { return position }
-                    if Self.isEdge({ pixel(position + $0 * direction) }) {
+                    if Self.isEdge({ pixel(position + $0 * direction) }, sensitivity: sensitivity) {
                         return includingBorder ? next : position
                     }
                     position = next
@@ -183,16 +192,21 @@ nonisolated struct PixelBuffer: Sendable {
     }
 
     /// Whether an edge follows `pixel(0)`, the last pixel walked; `pixel(n)`
-    /// is n further on, or back for negative n, and nil past the image. A
-    /// faint step counts only between flat surfaces: flat up to `pixel(0)`,
-    /// then a change within 1 or 2 px (an antialiased edge), then flat
-    /// again, or back as before for a 1 px line. Flat means identical
-    /// neighbours, as UI surfaces are in a screenshot; gradients and soft
-    /// shadows steep enough to step 3 levels never repeat a value, so the
-    /// ruler runs through them.
-    static func isEdge(_ pixel: (Int) -> PixelColor?) -> Bool {
+    /// is n further on, or back for negative n, and nil past the image.
+    ///
+    /// In `.tolerant` mode only neighbour steps larger than `edgeTolerance`
+    /// count, so the walk is symmetric and runs across smooth gradients and
+    /// compressed skies. In `.sensitive` mode, a faint step (3+ levels) also
+    /// counts between flat surfaces: flat up to `pixel(0)`, then a change
+    /// within 1 or 2 px (an antialiased edge), then flat again, or back as
+    /// before for a 1 px line.
+    static func isEdge(
+        _ pixel: (Int) -> PixelColor?,
+        sensitivity: PixelMeasureSensitivity = .tolerant
+    ) -> Bool {
         guard let a = pixel(0), let b = pixel(1) else { return false }
         if difference(a, b) > edgeTolerance { return true }
+        guard sensitivity == .sensitive else { return false }
         func flat(_ i: Int, _ j: Int) -> Bool {
             guard let p = pixel(i), let q = pixel(j) else { return true }
             return p == q
@@ -210,25 +224,68 @@ nonisolated struct PixelBuffer: Sendable {
     }
 }
 
+/// How sensitive the ruler is to subtle colour changes (sd-855v).
+nonisolated enum PixelMeasureSensitivity: Equatable, Sendable {
+    /// Default (Shottr-style): stops at neighbour steps larger than `edgeTolerance`.
+    case tolerant
+    /// Option-held: also stops at faint 3+ level steps between flat UI surfaces (sd-p31).
+    case sensitive
+
+    /// Short plain-word label shown in the Measure panel and on the sensitive ruler pill.
+    var label: String {
+        switch self {
+        case .tolerant: "Tolerant"
+        case .sensitive: "Sensitive"
+        }
+    }
+
+    /// Spoken by VoiceOver when switching ruler sensitivity while measuring.
+    var accessibilityAnnouncement: String {
+        switch self {
+        case .tolerant: "Tolerant ruler"
+        case .sensitive: "Sensitive ruler"
+        }
+    }
+}
+
 /// A ruler length in the units people know from design tools: points from
 /// the image's DPI, with the pixels beside them. A 72 DPI image shows pixels
 /// only, since they're the same number.
 nonisolated enum PixelMeasurement {
-    static func label(pixels: Int, pixelsPerPoint: CGFloat) -> String {
-        guard pixelsPerPoint > 1.001 else { return "\(pixels) px" }
-        let points = Double(pixels) / Double(pixelsPerPoint)
-        let shown = points.rounded() == points ? String(Int(points)) : String(format: "%.1f", points)
-        return "\(shown) pt · \(pixels) px"
+    static func label(
+        pixels: Int,
+        pixelsPerPoint: CGFloat,
+        sensitivity: PixelMeasureSensitivity = .tolerant
+    ) -> String {
+        let base: String
+        if pixelsPerPoint > 1.001 {
+            let points = Double(pixels) / Double(pixelsPerPoint)
+            let shown = points.rounded() == points ? String(Int(points)) : String(format: "%.1f", points)
+            base = "\(shown) pt · \(pixels) px"
+        } else {
+            base = "\(pixels) px"
+        }
+        return sensitivity == .sensitive ? "\(base) · \(sensitivity.label)" : base
     }
 
     /// Width by height, for the crosshair's one label: "443 × 89 pt · 886 × 178 px".
-    static func label(width: Int, height: Int, pixelsPerPoint: CGFloat) -> String {
-        guard pixelsPerPoint > 1.001 else { return "\(width) × \(height) px" }
-        func points(_ pixels: Int) -> String {
-            let points = Double(pixels) / Double(pixelsPerPoint)
-            return points.rounded() == points ? String(Int(points)) : String(format: "%.1f", points)
+    static func label(
+        width: Int,
+        height: Int,
+        pixelsPerPoint: CGFloat,
+        sensitivity: PixelMeasureSensitivity = .tolerant
+    ) -> String {
+        let base: String
+        if pixelsPerPoint > 1.001 {
+            func points(_ pixels: Int) -> String {
+                let points = Double(pixels) / Double(pixelsPerPoint)
+                return points.rounded() == points ? String(Int(points)) : String(format: "%.1f", points)
+            }
+            base = "\(points(width)) × \(points(height)) pt · \(width) × \(height) px"
+        } else {
+            base = "\(width) × \(height) px"
         }
-        return "\(points(width)) × \(points(height)) pt · \(width) × \(height) px"
+        return sensitivity == .sensitive ? "\(base) · \(sensitivity.label)" : base
     }
 }
 
@@ -271,12 +328,13 @@ nonisolated struct PixelRuler: Equatable, Sendable {
     let start: CGPoint
     let end: CGPoint
     let pixels: Int
+    let sensitivity: PixelMeasureSensitivity
     let label: String
 
     init?(buffer: PixelBuffer, imageFrame: CGRect, pointer: CGPoint, axis: PixelMeasureAxis,
-          includingBorder: Bool, pixelsPerPoint: CGFloat) {
+          includingBorder: Bool, sensitivity: PixelMeasureSensitivity = .tolerant, pixelsPerPoint: CGFloat) {
         guard let pixel = buffer.pixel(at: pointer, imageFrame: imageFrame),
-              let span = buffer.span(x: pixel.x, y: pixel.y, includingBorder: includingBorder) else { return nil }
+              let span = buffer.span(x: pixel.x, y: pixel.y, includingBorder: includingBorder, sensitivity: sensitivity) else { return nil }
         let run = axis == .horizontal ? span.horizontal : span.vertical
         let across = CGFloat(axis == .horizontal ? pixel.y : pixel.x) + 0.5
         let from = CGFloat(run.lowerBound), to = CGFloat(run.upperBound + 1)
@@ -292,6 +350,7 @@ nonisolated struct PixelRuler: Equatable, Sendable {
         start = canvas(pageStart)
         end = canvas(pageEnd)
         pixels = run.count
-        label = PixelMeasurement.label(pixels: run.count, pixelsPerPoint: pixelsPerPoint)
+        self.sensitivity = sensitivity
+        label = PixelMeasurement.label(pixels: run.count, pixelsPerPoint: pixelsPerPoint, sensitivity: sensitivity)
     }
 }

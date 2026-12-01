@@ -68,7 +68,7 @@ struct AnnotationToolDock: View {
             AnnotationDockButton(
                 systemImage: "ruler",
                 title: "Measure",
-                help: "Measure: point at the image for the width and height under the pointer. Or hold 1 (height) or 2 (width) with any tool.",
+                help: "Measure between edges under the pointer. Hold Option for sensitive edges, Shift for outer size, or 1 (height) or 2 (width) with any tool.",
                 isSelected: probe.isMeasuringTool
             ) {
                 probe.isMeasuringTool.toggle()

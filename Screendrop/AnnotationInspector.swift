@@ -26,7 +26,14 @@ struct AnnotationEditorInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if toolSlot != .tool(.select) || model.selectionCount > 0 {
-                InspectorSection(toolSlot.heading) {
+                InspectorSection(
+                    toolSlot.heading,
+                    accessory: {
+                        if toolSlot == .measure, let sensitivity = probe?.measureSensitivity {
+                            measureModeBadge(sensitivity)
+                        }
+                    }
+                ) {
                     if toolSlot == .crop {
                         AnnotationCropControls(model: model, onEditorAction: onEditorAction)
                             .help(toolSlot.line)
@@ -321,6 +328,17 @@ struct AnnotationEditorInspector: View {
                     .foregroundStyle(InspectorControlPalette.label)
             }
         }
+    }
+
+    private func measureModeBadge(_ sensitivity: PixelMeasureSensitivity) -> some View {
+        Text(sensitivity.label)
+            .font(DS.TypeScale.badge)
+            .foregroundStyle(InspectorControlPalette.label)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Palette.fill, in: Capsule())
+            .accessibilityLabel("Ruler mode")
+            .accessibilityValue(sensitivity.label)
     }
 
     private var toolSlot: AnnotationToolSlot {

@@ -219,6 +219,25 @@ struct EditorInspectorTests {
         #expect(!EditorKeyChords.isSave([.command], characters: "d"))
     }
 
+    /// 1/2 and arrows measure in tolerant mode, and with Option (sensitive) and/or Shift (outer size).
+    /// Command and Control chords stay free for Fit Canvas (⌘1) and system shortcuts.
+    @Test static func measureKeysAcceptOptionAndShiftOnly() {
+        for mods in [NSEvent.ModifierFlags(), .shift, .option, [.shift, .option]] {
+            #expect(EditorKeyChords.measureAxis(keyCode: 18, modifiers: mods) == .vertical)
+            #expect(EditorKeyChords.measureAxis(keyCode: 19, modifiers: mods) == .horizontal)
+            #expect(EditorKeyChords.measureAxis(keyCode: 125, modifiers: mods) == .vertical)
+            #expect(EditorKeyChords.measureAxis(keyCode: 126, modifiers: mods) == .vertical)
+            #expect(EditorKeyChords.measureAxis(keyCode: 123, modifiers: mods) == .horizontal)
+            #expect(EditorKeyChords.measureAxis(keyCode: 124, modifiers: mods) == .horizontal)
+        }
+        for blocked in [NSEvent.ModifierFlags.command, .control, [.command, .option], [.control, .option]] {
+            #expect(EditorKeyChords.measureAxis(keyCode: 18, modifiers: blocked) == nil)
+            #expect(EditorKeyChords.measureAxis(keyCode: 19, modifiers: blocked) == nil)
+            #expect(EditorKeyChords.measureAxis(keyCode: 125, modifiers: blocked) == nil)
+        }
+        #expect(EditorKeyChords.measureAxis(keyCode: 0, modifiers: []) == nil)
+    }
+
     /// A capture saved with a camera tilt opens with the switch on.
     @Test static func aSavedTiltOpensWithTheSwitchOn() {
         var settings = AnnotationBackgroundSettings()

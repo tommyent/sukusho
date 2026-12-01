@@ -35,6 +35,8 @@ struct AnnotationKeyCommandHandler: NSViewRepresentable {
     /// A held arrow key measures (an axis); its release, or the window
     /// losing focus, ends that (nil). Returns whether the key was used.
     let onMeasure: (PixelMeasureAxis?) -> Bool
+    /// Live modifier state for the ruler (Option for sensitive edges, Shift for outer size).
+    let onMeasureModifiers: (NSEvent.ModifierFlags, Bool) -> Void
     /// An arrow key with annotations selected: moves them by this many
     /// points. Returns false with nothing selected.
     let onNudge: (CGVector) -> Bool
@@ -77,6 +79,7 @@ struct AnnotationKeyCommandHandler: NSViewRepresentable {
         view.onCopyColor = onCopyColor
         view.onPaste = onPaste
         view.onMeasure = onMeasure
+        view.onMeasureModifiers = onMeasureModifiers
         view.onNudge = onNudge
         view.onEscape = onEscape
     }
@@ -105,6 +108,7 @@ final class AnnotationKeyCommandHandlerView: NSView {
     var onCopyColor: (() -> Bool)?
     var onPaste: (() -> Bool)?
     var onMeasure: ((PixelMeasureAxis?) -> Bool)?
+    var onMeasureModifiers: ((NSEvent.ModifierFlags, Bool) -> Void)?
     var onNudge: ((CGVector) -> Bool)?
     var onEscape: (() -> Void)?
 
@@ -113,6 +117,8 @@ final class AnnotationKeyCommandHandlerView: NSView {
     private var isMeasuringHold = false
     private var localKeyMonitor: Any?
     private var localKeyUpMonitor: Any?
+    private var localFlagsMonitor: Any?
+    private var becomeKeyObserver: NSObjectProtocol?
     private var resignKeyObserver: NSObjectProtocol?
     private let clipboardResponder = AnnotationClipboardResponder()
     private weak var clipboardWindow: NSWindow?
@@ -120,6 +126,10 @@ final class AnnotationKeyCommandHandlerView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         detachClipboardResponder()
+        if let becomeKeyObserver {
+            NotificationCenter.default.removeObserver(becomeKeyObserver)
+            self.becomeKeyObserver = nil
+        }
         if let resignKeyObserver {
             NotificationCenter.default.removeObserver(resignKeyObserver)
             self.resignKeyObserver = nil
@@ -133,15 +143,28 @@ final class AnnotationKeyCommandHandlerView: NSView {
         window.nextResponder = clipboardResponder
         clipboardWindow = window
         updateLocalKeyMonitor()
+        becomeKeyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onMeasureModifiers?(NSEvent.modifierFlags, false) }
+        }
         // A key released while another window has focus never reaches us.
         resignKeyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.endMeasuring() }
+            MainActor.assumeIsolated {
+                self?.endMeasuring()
+                self?.onMeasureModifiers?([], false)
+            }
+        }
+        if window.isKeyWindow {
+            onMeasureModifiers?(NSEvent.modifierFlags, false)
         }
     }
 
     func detach() {
         detachClipboardResponder()
         removeEventMonitors()
+        if let becomeKeyObserver {
+            NotificationCenter.default.removeObserver(becomeKeyObserver)
+            self.becomeKeyObserver = nil
+        }
         if let resignKeyObserver {
             NotificationCenter.default.removeObserver(resignKeyObserver)
             self.resignKeyObserver = nil
@@ -168,6 +191,7 @@ final class AnnotationKeyCommandHandlerView: NSView {
         onCopyColor = nil
         onPaste = nil
         onMeasure = nil
+        onMeasureModifiers = nil
         onNudge = nil
         onEscape = nil
     }
@@ -180,6 +204,10 @@ final class AnnotationKeyCommandHandlerView: NSView {
         if let localKeyUpMonitor {
             NSEvent.removeMonitor(localKeyUpMonitor)
             self.localKeyUpMonitor = nil
+        }
+        if let localFlagsMonitor {
+            NSEvent.removeMonitor(localFlagsMonitor)
+            self.localFlagsMonitor = nil
         }
     }
 
@@ -207,6 +235,12 @@ final class AnnotationKeyCommandHandlerView: NSView {
         }
         if let localKeyUpMonitor {
             NSEvent.removeMonitor(localKeyUpMonitor)
+        }
+        if let localFlagsMonitor {
+            NSEvent.removeMonitor(localFlagsMonitor)
+        }
+        if let becomeKeyObserver {
+            NotificationCenter.default.removeObserver(becomeKeyObserver)
         }
         if let resignKeyObserver {
             NotificationCenter.default.removeObserver(resignKeyObserver)
@@ -278,12 +312,15 @@ final class AnnotationKeyCommandHandlerView: NSView {
                 return nil
             }
 
-            // Holding an arrow key over the image measures, as in Shottr:
-            // up or down the height under the pointer, left or right the
-            // width. Shift may be held too; it includes the border.
-            if nothingFocused, let axis = Self.measureAxis(event), self.onMeasure?(axis) == true {
-                self.isMeasuringHold = true
-                return nil
+            // Holding 1, 2 or an arrow key over the image measures, as in Shottr:
+            // 1 or up/down the height under the pointer, 2 or left/right the
+            // width. Shift includes the border; Option switches to sensitive edges.
+            if nothingFocused, let axis = Self.measureAxis(event) {
+                self.onMeasureModifiers?(event.modifierFlags, false)
+                if self.onMeasure?(axis) == true {
+                    self.isMeasuringHold = true
+                    return nil
+                }
             }
 
             if Self.isEscape(event) {
@@ -372,6 +409,12 @@ final class AnnotationKeyCommandHandlerView: NSView {
             }
             return event
         }
+
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            guard let self, self.window?.isKeyWindow == true, self.isEnabled?() != false else { return event }
+            self.onMeasureModifiers?(event.modifierFlags, !Self.isEditingText(in: self.window))
+            return event
+        }
     }
 
     private static func isMeasureKey(_ event: NSEvent) -> Bool {
@@ -399,14 +442,9 @@ final class AnnotationKeyCommandHandlerView: NSView {
 
     /// 1 measures down and 2 across, as in Shottr, so the left hand can hold
     /// them while the right one is on the mouse; ↑/↓ and ←/→ do the same.
-    /// With Command, Option or Control they are left alone.
+    /// Shift and Option modify the ruler; Command or Control leave it alone.
     private static func measureAxis(_ event: NSEvent) -> PixelMeasureAxis? {
-        guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return nil }
-        switch event.keyCode {
-        case 19, 123, 124: return .horizontal
-        case 18, 125, 126: return .vertical
-        default: return nil
-        }
+        EditorKeyChords.measureAxis(keyCode: event.keyCode, modifiers: event.modifierFlags)
     }
 
     private static func isPlainDelete(_ event: NSEvent) -> Bool {

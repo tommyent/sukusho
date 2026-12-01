@@ -144,18 +144,20 @@ struct PixelMathTests {
     }
 
     @Test func syntheticFaintHeaderEdges() throws {
-        // Flat surfaces differ by only 6–8 levels: the faint-edge path must find them.
+        // Flat surfaces differ by only 6–8 levels: Option (sensitive) finds them, tolerant runs through.
         let source = SyntheticFixtures.faintHeaderEdges()
         let buffer = try #require(PixelBuffer(image: source))
-        #expect(buffer.span(x: 0, y: 250)?.vertical == 223...290)
-        #expect(buffer.span(x: 0, y: 210)?.vertical == 199...222)
-        #expect(buffer.span(x: 0, y: 250, includingBorder: true)?.vertical == 222...291)
-        #expect(buffer.span(x: 1, y: 250)?.vertical == 223...290)
+        #expect(buffer.span(x: 0, y: 250, sensitivity: .sensitive)?.vertical == 223...290)
+        #expect(buffer.span(x: 0, y: 210, sensitivity: .sensitive)?.vertical == 199...222)
+        #expect(buffer.span(x: 0, y: 250, includingBorder: true, sensitivity: .sensitive)?.vertical == 222...291)
+        #expect(buffer.span(x: 1, y: 250, sensitivity: .sensitive)?.vertical == 223...290)
+        #expect(buffer.span(x: 0, y: 250)?.vertical == 0...(buffer.height - 1))
     }
 
-    private func image(_ width: Int, _ height: Int = 1, paint: (CGContext) -> Void) -> CGImage {
+    private func image(_ width: Int, _ height: Int = 1, space: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!,
+                       paint: (CGContext) -> Void) -> CGImage {
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bytesPerRow: width * 4, space: space,
                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         context.translateBy(x: 0, y: CGFloat(height)); context.scaleBy(x: 1, y: -1)
         paint(context)
@@ -173,37 +175,63 @@ struct PixelMathTests {
     }
     private func grey(_ values: [Int]) -> PixelBuffer { row(values.map { ($0, $0, $0) }) }
     private func flat(_ v: Int, _ n: Int) -> [Int] { Array(repeating: v, count: n) }
-    private func run(_ b: PixelBuffer, _ x: Int, border: Bool = false) -> ClosedRange<Int>? {
-        b.span(x: x, y: 0, includingBorder: border)?.horizontal
+    private func run(
+        _ b: PixelBuffer,
+        _ x: Int,
+        border: Bool = false,
+        sensitivity: PixelMeasureSensitivity = .tolerant
+    ) -> ClosedRange<Int>? {
+        b.span(x: x, y: 0, includingBorder: border, sensitivity: sensitivity)?.horizontal
     }
 
     @Test func flatSurfaceEdges() {
-        #expect(run(grey(flat(200, 50) + flat(224, 50)), 10) == 0...49)
-        #expect(run(grey(flat(200, 50) + flat(202, 50)), 10) == 0...99)
-        #expect(run(grey(flat(200, 50) + flat(203, 50)), 10) == 0...49)
-        #expect(run(grey(flat(200, 50) + flat(208, 50)), 70) == 50...99)
-        #expect(run(row(Array(repeating: (21, 27, 36), count: 50)
-                        + Array(repeating: (27, 34, 44), count: 50)), 10) == 0...49)
+        // Hard edges (> 12) stop both tolerant and sensitive modes, including light-UI sidebar (13).
+        for sensitivity in [PixelMeasureSensitivity.tolerant, .sensitive] {
+            #expect(run(grey(flat(200, 50) + flat(224, 50)), 10, sensitivity: sensitivity) == 0...49)
+            #expect(run(grey(flat(200, 50) + flat(202, 50)), 10, sensitivity: sensitivity) == 0...99)
+            #expect(run(row(Array(repeating: (232, 232, 237), count: 50)
+                            + Array(repeating: (245, 245, 247), count: 50)), 10, sensitivity: sensitivity) == 0...49)
+        }
+        // Faint flat-surface steps (3–12) stop sensitive (Option) mode only.
+        let faint3 = grey(flat(200, 50) + flat(203, 50))
+        #expect(run(faint3, 10, sensitivity: .sensitive) == 0...49)
+        #expect(run(faint3, 10, sensitivity: .tolerant) == 0...99)
+
+        let faint8 = grey(flat(200, 50) + flat(208, 50))
+        #expect(run(faint8, 70, sensitivity: .sensitive) == 50...99)
+        #expect(run(faint8, 70, sensitivity: .tolerant) == 0...99)
+
+        let darkCard = row(Array(repeating: (21, 27, 36), count: 50)
+                           + Array(repeating: (27, 34, 44), count: 50))
+        #expect(run(darkCard, 10, sensitivity: .sensitive) == 0...49)
+        #expect(run(darkCard, 10, sensitivity: .tolerant) == 0...99)
     }
 
     @Test func antialiasedEdgesAndHairlines() {
-        #expect(run(grey(flat(21, 50) + [24] + flat(27, 50)), 10) == 0...49)
-        #expect(run(grey(flat(21, 50) + [23] + flat(27, 50)), 10) == 0...49)
-        #expect(run(grey(flat(21, 50) + [23] + flat(27, 50)), 80) == 51...100)
-        #expect(run(grey(flat(21, 50) + [27] + flat(21, 50)), 10) == 0...49)
-        #expect(run(grey(flat(21, 50) + [27] + flat(21, 50)), 10, border: true) == 0...50)
+        // Faint 6-level antialiased edges and hairlines are caught in Option (sensitive) mode.
+        #expect(run(grey(flat(21, 50) + [24] + flat(27, 50)), 10, sensitivity: .sensitive) == 0...49)
+        #expect(run(grey(flat(21, 50) + [23] + flat(27, 50)), 10, sensitivity: .sensitive) == 0...49)
+        #expect(run(grey(flat(21, 50) + [23] + flat(27, 50)), 80, sensitivity: .sensitive) == 51...100)
+        #expect(run(grey(flat(21, 50) + [27] + flat(21, 50)), 10, sensitivity: .sensitive) == 0...49)
+        #expect(run(grey(flat(21, 50) + [27] + flat(21, 50)), 10, border: true, sensitivity: .sensitive) == 0...50)
+
+        // High-contrast borders stop both modes identically, with Shift adding the border pixels.
         let box = grey(flat(255, 10) + [0] + flat(237, 20) + [0] + flat(255, 10))
-        #expect(run(box, 20) == 11...30)
-        #expect(run(box, 20, border: true) == 10...31)
+        for sensitivity in [PixelMeasureSensitivity.tolerant, .sensitive] {
+            #expect(run(box, 20, sensitivity: sensitivity) == 11...30)
+            #expect(run(box, 20, border: true, sensitivity: sensitivity) == 10...31)
+        }
     }
 
     @Test(arguments: [0.3, 0.5, 0.8, 1, 1.2, 1.3, 1.5, 1.7, 2, 2.5, 3, 4, 6, 10])
     func gradientsHaveNoFalseEdge(slope: Double) {
         let n = Int(240 / slope)
         let ramp = (0..<n).map { 10 + Int((Double($0) * slope).rounded()) }
-        #expect(run(grey(ramp), n / 2) == 0...(n - 1))
         let framed = flat(10, 30) + ramp + flat(ramp.last!, 30)
-        #expect(run(grey(framed), 30 + n / 2) == 0...(framed.count - 1))
+        for sensitivity in [PixelMeasureSensitivity.tolerant, .sensitive] {
+            #expect(run(grey(ramp), n / 2, sensitivity: sensitivity) == 0...(n - 1))
+            #expect(run(grey(framed), 30 + n / 2, sensitivity: sensitivity) == 0...(framed.count - 1))
+        }
     }
 
     @Test(arguments: [2.0, 3, 4, 5, 6, 8, 10, 15, 20, 30])
@@ -211,7 +239,87 @@ struct PixelMathTests {
         let shadow = (0..<200).map { x in
             240 - Int((60 * (1 + erf((Double(x) - 160) / (sigma * 2.squareRoot()))) / 2).rounded())
         }
-        #expect(run(grey(shadow + flat(255, 40)), 20) == 0...199)
+        for sensitivity in [PixelMeasureSensitivity.tolerant, .sensitive] {
+            #expect(run(grey(shadow + flat(255, 40)), 20, sensitivity: sensitivity) == 0...199)
+        }
+    }
+
+    /// A banded, slightly noisy sky gradient (like a Retina screenshot of a compressed ad banner)
+    /// must read its full height in default tolerant mode from any row inside, while stopping at
+    /// the real white borders above and below — and Option (sensitive) reproduces the faint-edge stops.
+    @Test func tolerantRulerCrossesBandedSkyGradientAndForwardsColorSpace() throws {
+        let margin = 40
+        let skyHeight = 649
+        let totalHeight = margin * 2 + skyHeight
+        // Deterministic ±2 noise pattern layered over 4-px quantized sky bands (#2372B2 -> #538ABF).
+        let jitter = [0, 0, -1, 1, 2, 0, -2, -1, 1, 0, 2, -2, 0, 1, -1, 0]
+        func skyPixel(_ row: Int) -> (Int, Int, Int) {
+            let band = (row / 4) * 4
+            let t = Double(band) / Double(skyHeight - 1)
+            let noise = jitter[(row / 3) % jitter.count]
+            func clamp(_ v: Int) -> Int { min(255, max(0, v)) }
+            let r = clamp(Int((35 + t * 48).rounded()) + noise)
+            let g = clamp(Int((114 + t * 24).rounded()) + noise)
+            let b = clamp(Int((178 + t * 13).rounded()) - noise)
+            return (r, g, b)
+        }
+
+        for spaceName in [CGColorSpace.sRGB, CGColorSpace.displayP3] {
+            let space = try #require(CGColorSpace(name: spaceName))
+            let picture = image(1, totalHeight, space: space) { c in
+                c.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+                c.fill(CGRect(x: 0, y: 0, width: 1, height: totalHeight))
+                for i in 0..<skyHeight {
+                    let (r, g, b) = skyPixel(i)
+                    c.setFillColor(CGColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255,
+                                           blue: CGFloat(b) / 255, alpha: 1))
+                    c.fill(CGRect(x: 0, y: margin + i, width: 1, height: 1))
+                }
+            }
+            let buffer = try #require(PixelBuffer(image: picture))
+            let expected = margin...(margin + skyHeight - 1)
+            for sampleY in [margin, margin + 80, margin + 250, margin + 400, margin + skyHeight - 1] {
+                let tolerant = try #require(buffer.span(x: 0, y: sampleY))
+                #expect(tolerant.vertical == expected)
+                #expect(tolerant.vertical.count == skyHeight)
+            }
+            // Shift still adds the top and bottom border pixels.
+            #expect(buffer.span(x: 0, y: margin + 250, includingBorder: true)?.vertical == (margin - 1)...(margin + skyHeight))
+            // Sensitive (Option) mode stops early on the faint banded steps, including in Display P3.
+            let sensitive = try #require(buffer.span(x: 0, y: margin + 250, sensitivity: .sensitive))
+            #expect(sensitive.vertical.count < skyHeight)
+        }
+    }
+
+    @Test func tolerantRulerKeepsFlatUICardButtonAndTextStemsExact() throws {
+        // Flat UI: sidebar (#E8E8ED, width 320), ground (#F5F5F7), card (600x400 with 1 px #D1D1D6 border),
+        // blue button (240x64), and a dark letter stem (6x26) inside.
+        let picture = image(1200, 800) { c in
+            func fill(_ r: CGRect, _ red: Int, _ green: Int, _ blue: Int) {
+                c.setFillColor(CGColor(srgbRed: CGFloat(red) / 255, green: CGFloat(green) / 255,
+                                       blue: CGFloat(blue) / 255, alpha: 1))
+                c.fill(r)
+            }
+            fill(CGRect(x: 0, y: 0, width: 1200, height: 800), 245, 245, 247)
+            fill(CGRect(x: 0, y: 0, width: 320, height: 800), 232, 232, 237)
+            fill(CGRect(x: 440, y: 120, width: 600, height: 400), 209, 209, 214)
+            fill(CGRect(x: 441, y: 121, width: 598, height: 398), 255, 255, 255)
+            fill(CGRect(x: 488, y: 410, width: 240, height: 64), 0, 122, 255)
+            fill(CGRect(x: 488, y: 180, width: 6, height: 26), 29, 29, 31)
+        }
+        let buffer = try #require(PixelBuffer(image: picture))
+        for sensitivity in [PixelMeasureSensitivity.tolerant, .sensitive] {
+            let card = try #require(buffer.span(x: 900, y: 300, sensitivity: sensitivity))
+            #expect(card.horizontal.count == 598 && card.vertical.count == 398)
+            let cardOuter = try #require(buffer.span(x: 900, y: 300, includingBorder: true, sensitivity: sensitivity))
+            #expect(cardOuter.horizontal.count == 600 && cardOuter.vertical.count == 400)
+            let button = try #require(buffer.span(x: 600, y: 440, sensitivity: sensitivity))
+            #expect(button.horizontal.count == 240 && button.vertical.count == 64)
+            let sidebar = try #require(buffer.span(x: 160, y: 400, sensitivity: sensitivity))
+            #expect(sidebar.horizontal.count == 320)
+            let stem = try #require(buffer.span(x: 490, y: 192, sensitivity: sensitivity))
+            #expect(stem.horizontal.count == 6 && stem.vertical.count == 26)
+        }
     }
 
     @Test func rulerGeometryAndLabels() throws {
@@ -230,20 +338,33 @@ struct PixelMathTests {
         let pointer = CGPoint(x: 541, y: 381)
         let v = try #require(PixelRuler(buffer: buffer, imageFrame: frame, pointer: pointer,
                                       axis: .vertical, includingBorder: false, pixelsPerPoint: 2))
-        #expect(v.pixels == 100 && v.label == "50 pt · 100 px")
+        #expect(v.pixels == 100 && v.label == "50 pt · 100 px" && v.sensitivity == .tolerant)
         #expect(v.pageStart == CGPoint(x: 250.5, y: 101) && v.pageEnd == CGPoint(x: 250.5, y: 201))
         #expect(v.start == CGPoint(x: 541, y: 242) && v.end == CGPoint(x: 541, y: 442))
         let h = try #require(PixelRuler(buffer: buffer, imageFrame: frame, pointer: pointer,
                                       axis: .horizontal, includingBorder: false, pixelsPerPoint: 2))
         #expect(h.pixels == 200 && h.label == "100 pt · 200 px")
         #expect(h.pageStart == CGPoint(x: 101, y: 170.5) && h.pageEnd == CGPoint(x: 301, y: 170.5))
+        let hSensitive = try #require(PixelRuler(buffer: buffer, imageFrame: frame, pointer: pointer,
+                                                 axis: .horizontal, includingBorder: false,
+                                                 sensitivity: .sensitive, pixelsPerPoint: 2))
+        #expect(hSensitive.pixels == 200 && hSensitive.sensitivity == .sensitive
+                && hSensitive.label == "100 pt · 200 px · Sensitive")
         #expect(PixelRuler(buffer: buffer, imageFrame: frame, pointer: pointer, axis: .horizontal,
                            includingBorder: true, pixelsPerPoint: 2)?.pixels == 202)
         #expect(PixelRuler(buffer: buffer, imageFrame: frame, pointer: CGPoint(x: 10, y: 10),
                            axis: .vertical, includingBorder: false, pixelsPerPoint: 2) == nil)
         #expect(PixelMeasurement.label(pixels: 101, pixelsPerPoint: 2) == "50.5 pt · 101 px")
         #expect(PixelMeasurement.label(pixels: 101, pixelsPerPoint: 1) == "101 px")
+        #expect(PixelMeasurement.label(pixels: 101, pixelsPerPoint: 2, sensitivity: .sensitive) == "50.5 pt · 101 px · Sensitive")
+        #expect(PixelMeasurement.label(pixels: 101, pixelsPerPoint: 1, sensitivity: .sensitive) == "101 px · Sensitive")
         #expect(PixelMeasurement.label(width: 886, height: 101, pixelsPerPoint: 2) == "443 × 50.5 pt · 886 × 101 px")
         #expect(PixelMeasurement.label(width: 886, height: 178, pixelsPerPoint: 1) == "886 × 178 px")
+        #expect(PixelMeasurement.label(width: 886, height: 101, pixelsPerPoint: 2, sensitivity: .sensitive) == "443 × 50.5 pt · 886 × 101 px · Sensitive")
+        #expect(PixelMeasurement.label(width: 886, height: 178, pixelsPerPoint: 1, sensitivity: .sensitive) == "886 × 178 px · Sensitive")
+        #expect(PixelMeasureSensitivity.tolerant.label == "Tolerant")
+        #expect(PixelMeasureSensitivity.sensitive.label == "Sensitive")
+        #expect(PixelMeasureSensitivity.tolerant.accessibilityAnnouncement == "Tolerant ruler")
+        #expect(PixelMeasureSensitivity.sensitive.accessibilityAnnouncement == "Sensitive ruler")
     }
 }

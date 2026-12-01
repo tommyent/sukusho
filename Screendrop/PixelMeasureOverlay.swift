@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// The arrow-key ruler over the canvas (sd-p31), Shottr's way: while ↑/↓ or
-/// ←/→ is held, one line through the pointer from edge to edge, with end
-/// bars and one horizontal label. Shift includes the border pixels. It
-/// takes no clicks; the canvas handles those.
+/// The arrow-key ruler over the canvas (sd-p31, sd-855v), Shottr's way: while
+/// 1/2 or ↑/↓/←/→ is held, or the dock's Measure tool is armed, a line (or
+/// crosshair) runs through the pointer from edge to edge with end bars and one
+/// horizontal label. Option switches to sensitive faint-edge mode; Shift
+/// includes the border pixels. It takes no clicks; the canvas handles those.
 struct PixelMeasureOverlay: View {
     let probe: PixelProbe
     let axis: PixelMeasureAxis
@@ -13,12 +14,20 @@ struct PixelMeasureOverlay: View {
     let pointer: CGPoint?
     /// Set by the render check; otherwise Shift as held.
     var forcesBorder = false
+    /// Set by the render check; otherwise Option as held.
+    var forcesSensitive = false
     /// The dock's crosshair draws both rulers with one shared label.
     var crossAxis: PixelMeasureAxis?
 
-    @State private var shiftHeld = false
-
     static let tint = Color(red: 0.93, green: 0.29, blue: 0.07)
+
+    private var sensitivity: PixelMeasureSensitivity {
+        forcesSensitive ? .sensitive : probe.measureSensitivity
+    }
+
+    private var includingBorder: Bool {
+        probe.includesMeasureBorder || forcesBorder
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -34,7 +43,6 @@ struct PixelMeasureOverlay: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .allowsHitTesting(false)
-        .onModifierKeysChanged(mask: .shift) { _, keys in shiftHeld = keys.contains(.shift) }
         .accessibilityHidden(true)
     }
 
@@ -43,7 +51,8 @@ struct PixelMeasureOverlay: View {
     private func ruler(_ axis: PixelMeasureAxis) -> PixelRuler? {
         guard let pointer, let buffer = probe.buffer else { return nil }
         return PixelRuler(buffer: buffer, imageFrame: imageFrame, pointer: pointer, axis: axis,
-                          includingBorder: shiftHeld || forcesBorder, pixelsPerPoint: probe.pixelsPerPoint)
+                          includingBorder: includingBorder, sensitivity: sensitivity,
+                          pixelsPerPoint: probe.pixelsPerPoint)
     }
 
     /// One bubble for both rulers, in the quadrant below and right of the crossing, where
@@ -52,8 +61,8 @@ struct PixelMeasureOverlay: View {
         let horizontal = first.axis == .horizontal ? first : second
         let vertical = first.axis == .horizontal ? second : first
         let text = PixelMeasurement.label(width: horizontal.pixels, height: vertical.pixels,
-                                          pixelsPerPoint: probe.pixelsPerPoint)
-        let room = CGSize(width: 220, height: 20), gap: CGFloat = 10
+                                          pixelsPerPoint: probe.pixelsPerPoint, sensitivity: sensitivity)
+        let room = CGSize(width: sensitivity == .sensitive ? 290 : 220, height: 20), gap: CGFloat = 10
         return GeometryReader { proxy in
             let right = pointer.x + gap + room.width <= proxy.size.width
             let below = pointer.y + gap + room.height <= proxy.size.height
@@ -100,7 +109,7 @@ struct PixelMeasureOverlay: View {
     /// canvas; above a horizontal one, below near the top.
     private func label(_ ruler: PixelRuler) -> some View {
         let mid = CGPoint(x: (ruler.start.x + ruler.end.x) / 2, y: (ruler.start.y + ruler.end.y) / 2)
-        let room: CGFloat = 130, gap: CGFloat = 8
+        let room: CGFloat = ruler.sensitivity == .sensitive ? 200 : 130, gap: CGFloat = 8
         let pill = self.pill(ruler.label)
         return Group {
             if ruler.axis == .vertical {

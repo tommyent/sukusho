@@ -836,13 +836,13 @@ struct AnnotationCanvas: View {
     }
 
     /// Command-click with Select starts a crop around the box under the
-    /// pointer, as in Shottr (sd-qid): the run of like pixels through it,
-    /// across and down, which the ruler measures too.
+    /// pointer, as in Shottr (sd-qid): uses the sensitive faint-edge walk so
+    /// low-contrast UI boxes keep cropping as before.
     private func cropToRegion(at location: CGPoint, imageFrame: CGRect) -> Bool {
         guard !model.isCropping, model.selectedTool == .select, NSEvent.modifierFlags.contains(.command),
               let buffer = probe?.buffer, buffer.width > 0, buffer.height > 0,
               let pixel = buffer.pixel(at: location, imageFrame: imageFrame),
-              let span = buffer.span(x: pixel.x, y: pixel.y) else { return false }
+              let span = buffer.span(x: pixel.x, y: pixel.y, sensitivity: .sensitive) else { return false }
         let scaleX = model.imageSize.width / CGFloat(buffer.width)
         let scaleY = model.imageSize.height / CGFloat(buffer.height)
         let region = CGRect(

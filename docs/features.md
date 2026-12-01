@@ -90,7 +90,7 @@ Editing is non-destructive. The untouched image and an editable copy of your mar
 - **Tools stay armed:** after you place an annotation it is selected and its tool stays active for the next one. **Escape** goes back to Select; a second **Escape** clears the selection. The Highlighter draws a straight horizontal or vertical line in see-through yellow, with its own remembered style.
 - **Copy and paste:** **Command + C** and **Command + V** copy and paste the selected annotations. Paste an image from the clipboard to add it as a picture you can move and resize; dragging it past the edge grows the canvas.
 - **Text labels** can sit in a box, with the text centred in it. Drag the round handle under a selected boxed label to pull out a speech-bubble tail; drop it back on the box to remove it. A selected **numbered circle** has the same handle for a short pointer.
-- **Pick Color** copies a pixel's hex colour (or press **Tab** over the image). **Measure** shows the width and height under the pointer; hold **1** for height or **2** for width with any tool.
+- **Pick Color** copies a pixel's hex colour (or press **Tab** over the image). **Measure** measures between edges under the pointer; hold **1** for height or **2** for width (or an arrow key) with any tool, **Option** for faint edges in dark UIs, and **Shift** to include the border pixels.
 - **Crop** freeform or to a fixed ratio, or **Command-click** the image to crop to the box under the pointer. Annotations follow the crop.
 - **Alignment guides:** shapes snap to each other and to the image's edges and centre, with alignment guides. The colour popover includes an opacity slider.
 - **Find sensitive text…**, with pixelate or blur chosen, finds sensitive text and covers it.
