@@ -161,6 +161,21 @@ struct AnnotationCanvas: View {
                     .position(x: boundaryFrame.midX, y: boundaryFrame.midY)
                     .allowsHitTesting(false)
                 }
+
+                // The ruler: the dock's crosshair, which also measures between two
+                // clicked points with a loupe (sd-855v), or one way while 1, 2 or an
+                // arrow is held. Over the scene, not inside it: the camera's clip and
+                // Bleed's blur and settled frame hid its labels and loupe (Sol's
+                // review). Its lines still tilt and clip with the image.
+                if !model.isCropping, let probe, probe.isMeasuringTool || probe.measuring != nil {
+                    PixelMeasureOverlay(
+                        probe: probe, axis: probe.measuring ?? .horizontal, imageFrame: imageFrame,
+                        pointer: hoveredLocation, projection: projection,
+                        clip: effectiveCamera.hasEffect || usesSceneBlur ? displayLayout.canvasFrame : nil,
+                        crossAxis: probe.isMeasuringTool && probe.measuring == nil ? .vertical : nil,
+                        placesPoints: probe.isMeasuringTool
+                    )
+                }
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             // Image, background, AppKit annotations, crop and watermark share
@@ -531,23 +546,13 @@ struct AnnotationCanvas: View {
             )
             .animation(.canvasMoveIfAllowed) { $0.opacity(model.isCropping ? 1 : 0) }
 
-            if !model.isCropping {
-                if let probe, probe.isMeasuringTool {
-                    // The dock's ruler: a crosshair, both ways at once, under one label
-                    // (one way while 1, 2 or an arrow is held), and clicks measure
-                    // between two points with a loupe. Inside the camera's projection,
-                    // so the ruler tilts with the image it measures.
-                    PixelMeasureOverlay(probe: probe, axis: probe.measuring ?? .horizontal, imageFrame: imageFrame,
-                                        pointer: hoveredLocation, crossAxis: probe.measuring == nil ? .vertical : nil,
-                                        placesPoints: true)
-                } else if let probe, let axis = probe.measuring {
-                    PixelMeasureOverlay(probe: probe, axis: axis, imageFrame: imageFrame, pointer: hoveredLocation)
-                } else if let probe, probe.isPicking || probe.copiedHex != nil,
-                          let color = probe.hovered, let pointer = hoveredLocation {
-                    PixelColorBadge(color: color, copied: probe.copiedHex != nil)
-                        .fixedSize()
-                        .position(x: pointer.x + 64, y: pointer.y - 22)
-                }
+            // The ruler is drawn over the whole scene, in the body.
+            if !model.isCropping, let probe, probe.measuring == nil, !probe.isMeasuringTool,
+               probe.isPicking || probe.copiedHex != nil,
+               let color = probe.hovered, let pointer = hoveredLocation {
+                PixelColorBadge(color: color, copied: probe.copiedHex != nil)
+                    .fixedSize()
+                    .position(x: pointer.x + 64, y: pointer.y - 22)
             }
         }
         .frame(width: viewportSize.width, height: viewportSize.height, alignment: .topLeading)

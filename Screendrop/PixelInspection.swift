@@ -453,3 +453,59 @@ nonisolated struct PixelRuler: Equatable, Sendable {
         label = PixelMeasurement.label(pixels: pixels, pixelsPerPoint: pixelsPerPoint)
     }
 }
+
+/// Where the ruler's labels and the two-point loupe go (sd-855v), in the
+/// viewport's flat points beside projected anchors: outside the camera's tilt
+/// and Bleed's mask, which cut a loupe drawn inside them away (Sol's review).
+nonisolated enum PixelMeasureLayout {
+    static let gap: CGFloat = 10
+    /// The area picker's loupe: 25 pixels at 7 pt.
+    static let loupeSide = CGFloat(SmartAreaLoupe.pixels) * SmartAreaLoupe.cell
+
+    /// A label of `size` at a corner of `anchor`: below and right first, where
+    /// no crosshair line runs, then below left, above right and above left. The
+    /// first inside `bounds` that misses `avoiding`, else the first inside them.
+    static func label(beside anchor: CGPoint, size: CGSize, in bounds: CGRect, avoiding: [CGRect] = []) -> CGRect {
+        let right = anchor.x + gap, left = anchor.x - gap - size.width
+        let corners = [anchor.y + gap, anchor.y - gap - size.height].flatMap { y in
+            [right, left].map { CGRect(x: $0, y: y, width: size.width, height: size.height) }
+        }
+        let inside = corners.filter { bounds.contains($0) }
+        return inside.first { box in !avoiding.contains { $0.intersects(box) } } ?? inside.first ?? corners[0]
+    }
+
+    /// The loupe beside the pointer, in one of its corners so it never covers
+    /// the crosshair through it: above first, as the area picker's, then below,
+    /// right before left. Never over a label nor outside `bounds` (the viewport
+    /// below the tool dock): where a label is in the way it slides past it,
+    /// the nearest place winning, but no further than `loupeReach` from the
+    /// pointer. Nil where nothing fits that close.
+    static func loupe(beside pointer: CGPoint, in bounds: CGRect, avoiding labels: [CGRect]) -> CGRect? {
+        let side = loupeSide, slack = gap - 0.5
+        let xs = [pointer.x + gap, pointer.x - gap - side] + labels.flatMap { [$0.maxX + gap, $0.minX - gap - side] }
+        let ys = [pointer.y - gap - side, pointer.y + gap] + labels.flatMap { [$0.minY - gap - side, $0.maxY + gap] }
+        func distance(_ box: CGRect) -> CGFloat {
+            hypot(max(box.minX - pointer.x, 0, pointer.x - box.maxX), max(box.minY - pointer.y, 0, pointer.y - box.maxY))
+        }
+        return ys.flatMap { y in xs.map { CGRect(x: $0, y: y, width: side, height: side) } }
+            .filter { box in
+                (box.minX >= pointer.x + slack || box.maxX <= pointer.x - slack)
+                    && (box.minY >= pointer.y + slack || box.maxY <= pointer.y - slack)
+                    && bounds.contains(box) && !labels.contains { $0.intersects(box) }
+                    && distance(box) <= loupeReach
+            }
+            // The first of equals wins, so the plain corners keep the order above.
+            .min { distance($0) < distance($1) }
+    }
+
+    /// How far from the pointer the loupe may slide to clear a label: past the
+    /// pointer's own label, not across the canvas.
+    static let loupeReach: CGFloat = 60
+
+    /// Whether the loupe shows pixels larger than the canvas does: not once the
+    /// canvas shows an image pixel `SmartAreaLoupe.cell` display pixels wide or
+    /// more, so one editor zoom hides it on any display (Sol's review).
+    static func showsLoupe(pointsPerPixel: CGFloat, displayScale: CGFloat) -> Bool {
+        pointsPerPixel * displayScale < SmartAreaLoupe.cell
+    }
+}

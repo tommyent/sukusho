@@ -482,4 +482,65 @@ struct PixelMathTests {
         ended = click(&measure, 20, 20)
         #expect(!ended && measure == PixelTwoPoint())
     }
+
+    /// The finished reading stays readable while the pointer moves around it
+    /// (Sol's review): the pointer's label keeps clear of it where it can, and
+    /// the loupe always does, as it does of the pointer's label and of the
+    /// crosshair through the pointer, inside the viewport below the tool dock.
+    @Test func measureLabelsAndLoupeKeepClear() {
+        let viewport = CGRect(x: 0, y: 0, width: 712, height: 580)
+        let bounds = CGRect(x: 0, y: 66, width: 712, height: 514)
+        let finished = PixelMeasureLayout.label(beside: CGPoint(x: 300.5, y: 240.5),
+                                                size: CGSize(width: 110, height: 17), in: viewport)
+        #expect(finished == CGRect(x: 310.5, y: 250.5, width: 110, height: 17))
+        // Sol's case: the loupe used to sit above and right of (295, 330), over the reading.
+        func place(_ pointer: CGPoint) -> (label: CGRect, loupe: CGRect?) {
+            let label = PixelMeasureLayout.label(beside: pointer, size: CGSize(width: 180, height: 17),
+                                                 in: viewport, avoiding: [finished])
+            return (label, PixelMeasureLayout.loupe(beside: pointer, in: bounds, avoiding: [finished, label]))
+        }
+        let sol = place(CGPoint(x: 295, y: 330))
+        #expect(sol.loupe == CGRect(x: 110, y: 145, width: 175, height: 175))
+        var shown = 0, checked = 0
+        for x in stride(from: CGFloat(0), through: 712, by: 8) {
+            for y in stride(from: CGFloat(66), through: 580, by: 8) {
+                let placed = place(CGPoint(x: x, y: y))
+                checked += 1
+                guard let loupe = placed.loupe else { continue }
+                shown += 1
+                let reach = hypot(max(loupe.minX - x, 0, x - loupe.maxX), max(loupe.minY - y, 0, y - loupe.maxY))
+                #expect(!loupe.intersects(finished) && !loupe.intersects(placed.label) && bounds.contains(loupe)
+                        && !(loupe.minX < x && x < loupe.maxX) && !(loupe.minY < y && y < loupe.maxY)
+                        && reach <= PixelMeasureLayout.loupeReach,
+                        "pointer (\(x), \(y))")
+            }
+        }
+        // It hides only where the one side with room is the reading's, within
+        // reach: 89% shows in this small viewport with the reading in its middle.
+        #expect(shown * 100 > checked * 85, "\(shown) of \(checked)")
+        // Around the reading itself it still shows.
+        for pointer in [CGPoint(x: 365, y: 259), CGPoint(x: 300, y: 300), CGPoint(x: 430, y: 270)] {
+            #expect(place(pointer).loupe != nil, "pointer \(pointer)")
+        }
+        // A label flips at the viewport's right and bottom edges.
+        #expect(PixelMeasureLayout.label(beside: CGPoint(x: 700, y: 570), size: CGSize(width: 110, height: 17), in: viewport)
+            == CGRect(x: 580, y: 543, width: 110, height: 17))
+    }
+
+    /// The loupe hides once the canvas shows an image pixel 7 display pixels
+    /// wide, at the same editor zoom on a 1x and a 2x display, up to the
+    /// viewport's own maximum (Sol's review: on 2x it never hid).
+    @Test func loupeHidesAtTheSameZoomOnBothScales() {
+        for scale: CGFloat in [1, 2] {
+            let layout = AnnotationCanvasViewport.Layout(
+                canvasSize: CGSize(width: 1655, height: 1106), viewportSize: CGSize(width: 712, height: 580),
+                displayScale: scale, fitInsets: .zero)
+            // The viewport's scale is points per image pixel; its zoom is that times the display scale.
+            func shows(zoom: CGFloat) -> Bool {
+                PixelMeasureLayout.showsLoupe(pointsPerPixel: zoom / 100 / scale, displayScale: scale)
+            }
+            #expect(!PixelMeasureLayout.showsLoupe(pointsPerPixel: layout.scaleLimits.upperBound, displayScale: scale))
+            #expect(!shows(zoom: 700) && shows(zoom: 690) && shows(zoom: 100) && shows(zoom: 10))
+        }
+    }
 }
