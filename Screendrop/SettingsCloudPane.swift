@@ -8,7 +8,6 @@
 //
 
 import AppKit
-import AVKit
 import Security
 import SwiftUI
 
@@ -23,7 +22,9 @@ struct CloudSettingsPane: View {
     @State private var isLoading = true
     @State private var tokenRevealed = false
     @State private var tokenCopied = ActionFeedback()
-    @State private var setupGuideExpanded = true
+    @State private var setupGuideExpanded = false
+    @State private var hasR2 = false
+    @State private var hasGitAccount = false
     /// The guide leads until a Worker is set up: decided when the pane
     /// opens and on a successful Verify, never while typing, so the
     /// sections don't jump about mid-edit.
@@ -45,67 +46,39 @@ struct CloudSettingsPane: View {
 
     // MARK: - Setup Guide
 
-    /// Where the connection fields sit relative to the guide.
-    private var connectionPlace: String { showsSetupFirst ? "below" : "above" }
+    private static let guideURL = URL(string: "https://github.com/tommyent/sukusho/blob/main/docs/sharing-setup.md")!
+    private static let deployURL = URL(string: "https://deploy.workers.cloudflare.com/?url=https://github.com/tommyent/sukusho-worker")!
 
-    private var setupGuide: some View {
+    private var guideButton: some View {
+        Button("Open the Short Setup Guide") { NSWorkspace.shared.open(Self.guideURL) }
+    }
+
+    @ViewBuilder private var guidedSetup: some View {
+        Section("Share from Your Own Account") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Cloudflare hosts your links. GitHub or GitLab keeps your copy of the sharing software.")
+                Text("Before you start").font(.headline)
+                Toggle("I have a Cloudflare account with R2 storage turned on.", isOn: $hasR2)
+                Toggle("I can create a private repository on GitHub or GitLab.", isOn: $hasGitAccount)
+                guideButton
+            }
+            .toggleStyle(.checkbox)
+        }
+
         Section {
-            Button {
-                if let url = URL(string: "https://deploy.workers.cloudflare.com/?url=https://github.com/tommyent/sukusho-worker") {
-                    NSWorkspace.shared.open(url)
-                }
-            } label: {
-                Label("Deploy to Cloudflare", systemImage: "cloud.fill")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("1. Copy Your Upload Token").font(.headline)
+                Text("Paste it into UPLOAD_TOKEN when Cloudflare asks.")
+                copyTokenButton
+                DisclosureGroup("Use an Existing Worker’s Token") { tokenField }
             }
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    setupGuideExpanded.toggle()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("2. Create Your Sharing Service").font(.headline)
+                Button {
+                    NSWorkspace.shared.open(Self.deployURL)
+                } label: {
+                    Label("Open Cloudflare Setup", systemImage: "arrow.up.right")
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(setupGuideExpanded ? 90 : 0))
-                    Text("Setup steps & demo")
-                    Spacer()
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if setupGuideExpanded {
-                VStack(alignment: .leading, spacing: 14) {
-                    SetupStepView(
-                        number: 1,
-                        text: "Copy the upload token \(connectionPlace) - you'll paste it into Cloudflare in the next step."
-                    )
-                    SetupStepView(
-                        number: 2,
-                        text: "Click \"Deploy to Cloudflare\". It clones the worker, provisions R2 + D1, and asks for the UPLOAD_TOKEN secret - paste the token you copied."
-                    )
-                    SetupStepView(
-                        number: 3,
-                        text: "Paste your worker URL \(connectionPlace), then click \"Verify Connection\" to finish setup and confirm."
-                    )
-
-                    SetupVideoPlayer()
-                        .frame(height: 200)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                }
-                .padding(.top, 4)
-            }
-        } header: {
-            HStack {
-                Text("Setup Guide")
-                Spacer()
-                Button("View on GitHub") {
-                    if let url = URL(string: "https://github.com/tommyent/sukusho-worker") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
-                .controlSize(.small)
             }
         }
     }
@@ -118,16 +91,16 @@ struct CloudSettingsPane: View {
     var body: some View {
         Form {
             if showsSetupFirst {
-                setupGuide
+                guidedSetup.disabled(workerStatus == .checking)
             }
 
             // MARK: - Connection
 
             Section {
                 HStack(spacing: 12) {
-                    Text("Worker URL")
+                    Text(showsSetupFirst ? "Worker address" : "Worker URL")
                         .frame(width: 100, alignment: .leading)
-                    TextField("Worker URL", text: $workerURL, prompt: Text("https://…workers.dev"))
+                    TextField(showsSetupFirst ? "Worker address" : "Worker URL", text: $workerURL, prompt: Text("https://…workers.dev"))
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(1)
@@ -140,47 +113,14 @@ struct CloudSettingsPane: View {
                         }
                 }
 
-                HStack(spacing: 12) {
-                    Text("Upload Token")
-                        .frame(width: 100, alignment: .leading)
-                    Group {
-                        if tokenRevealed {
-                            TextField("Upload Token", text: $uploadToken, prompt: Text("Paste your token"))
-                        } else {
-                            SecureField("Upload Token", text: $uploadToken, prompt: Text("Paste your token"))
-                        }
-                    }
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .lineLimit(1)
-                    .onChange(of: uploadToken) { fieldDidChange() }
-
-                    Button {
-                        tokenRevealed.toggle()
-                    } label: {
-                        Image(systemName: tokenRevealed ? "eye.slash" : "eye")
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .disabled(uploadToken.isEmpty)
-                    .help(tokenRevealed ? "Hide token" : "Reveal token")
-                }
+                if !showsSetupFirst { tokenField }
 
                 HStack(spacing: 8) {
-                    Button {
-                        copyToken()
-                    } label: {
-                        Label(tokenCopied.message ?? "Copy Token", systemImage: tokenCopied.isShowing ? "checkmark" : "doc.on.doc")
+                    if !showsSetupFirst {
+                        copyTokenButton
+                        Button("Regenerate") { regenerateToken() }
+                            .controlSize(.small)
                     }
-                    .actionFeedback(tokenCopied, label: "Copy Token")
-                    .controlSize(.small)
-                    .disabled(uploadToken.isEmpty)
-
-                    Button("Regenerate") {
-                        regenerateToken()
-                    }
-                    .controlSize(.small)
-
                     Spacer()
 
                     if case .checking = workerStatus {
@@ -201,7 +141,7 @@ struct CloudSettingsPane: View {
                     .disabled(!isWorkerConfigured)
                 }
             } header: {
-                Text("Connection")
+                Text(showsSetupFirst ? "3. Connect This Mac" : "Connection")
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     if case .failed(let message) = workerStatus {
@@ -209,9 +149,12 @@ struct CloudSettingsPane: View {
                             .foregroundStyle(.red)
                             .font(.callout)
                     }
-                    Text("Paste this token as the **UPLOAD_TOKEN** secret when you deploy the worker to Cloudflare.")
+                    if !showsSetupFirst {
+                        Text("Paste this token as the **UPLOAD_TOKEN** secret when you deploy the worker to Cloudflare.")
+                    }
                 }
             }
+            .disabled(workerStatus == .checking)
 
             // MARK: - Update notice
 
@@ -252,7 +195,19 @@ struct CloudSettingsPane: View {
 
                 CloudBrandingSettingsGroup(workerURL: store.workerURL)
 
-                setupGuide
+                Section {
+                    Button("Deploy to Cloudflare") { NSWorkspace.shared.open(Self.deployURL) }
+                    DisclosureGroup("Setup Steps", isExpanded: $setupGuideExpanded) { guideButton }
+                } header: {
+                    HStack {
+                        Text("Setup Guide")
+                        Spacer()
+                        Button("View on GitHub") {
+                            NSWorkspace.shared.open(URL(string: "https://github.com/tommyent/sukusho-worker")!)
+                        }
+                        .controlSize(.small)
+                    }
+                }
             }
         }
         .formStyle(.grouped)
@@ -283,6 +238,51 @@ struct CloudSettingsPane: View {
         }
     }
 
+    private var tokenField: some View {
+        HStack(spacing: 12) {
+            Text("Upload Token")
+                .frame(width: 100, alignment: .leading)
+            Group {
+                if tokenRevealed {
+                    TextField("Upload Token", text: $uploadToken, prompt: Text("Paste your token"))
+                } else {
+                    SecureField("Upload Token", text: $uploadToken, prompt: Text("Paste your token"))
+                }
+            }
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+            .lineLimit(1)
+            .onChange(of: uploadToken) {
+                if showsSetupFirst && !isLoading {
+                    store.uploadToken = uploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                fieldDidChange()
+            }
+
+            Button {
+                tokenRevealed.toggle()
+            } label: {
+                Image(systemName: tokenRevealed ? "eye.slash" : "eye")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .disabled(uploadToken.isEmpty)
+            .help(tokenRevealed ? "Hide token" : "Reveal token")
+        }
+    }
+
+    private var copyTokenButton: some View {
+        let label = showsSetupFirst ? "Copy Upload Token" : "Copy Token"
+        return Button {
+            copyToken()
+        } label: {
+            Label(tokenCopied.message ?? label, systemImage: tokenCopied.isShowing ? "checkmark" : "doc.on.doc")
+        }
+        .actionFeedback(tokenCopied, label: label)
+        .controlSize(.small)
+        .disabled(uploadToken.isEmpty)
+    }
+
     // MARK: - Helpers
 
     private func loadFromStore() {
@@ -290,8 +290,6 @@ struct CloudSettingsPane: View {
         workerURL = store.workerURL
         uploadToken = store.uploadToken
 
-        // Collapse the setup guide for users who already have a worker URL.
-        setupGuideExpanded = workerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         showsSetupFirst = !isWorkerConfigured
 
         // Auto-generate a strong token on first visit so the user has one ready
@@ -341,7 +339,7 @@ struct CloudSettingsPane: View {
         guard !isLoading else { return }
         workerStatus = .unchecked
         deployedWorkerVersion = nil
-        saveSettings()
+        if !showsSetupFirst { saveSettings() }
     }
 
     private func saveSettings() {
@@ -352,7 +350,6 @@ struct CloudSettingsPane: View {
     // MARK: - Connection Test
 
     private func testWorkerConnection() async {
-        saveSettings()
         workerStatus = .checking
 
         let raw = workerURL
@@ -361,9 +358,10 @@ struct CloudSettingsPane: View {
         let base = raw.lowercased().hasPrefix("http") ? raw : "https://\(raw)"
         let token = uploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard let setupURL = URL(string: "\(base)/api/setup"),
+        guard URL(string: base)?.host?.isEmpty == false,
+              let setupURL = URL(string: "\(base)/api/setup"),
               let pingURL = URL(string: "\(base)/api/ping") else {
-            workerStatus = .failed("Invalid URL")
+            workerStatus = .failed("Check the Worker address. Paste the live address from Cloudflare.")
             return
         }
 
@@ -381,15 +379,18 @@ struct CloudSettingsPane: View {
                 case 200, 404:
                     break
                 case 401, 403:
-                    workerStatus = .failed("Invalid token")
+                    workerStatus = .failed("The Worker rejected the upload token. Check its UPLOAD_TOKEN secret in Cloudflare.")
+                    return
+                case 500:
+                    workerStatus = .failed("The Worker couldn’t set up its database. Check its D1 binding in Cloudflare (HTTP 500).")
                     return
                 default:
-                    workerStatus = .failed("Setup failed (HTTP \(http.statusCode))")
+                    workerStatus = .failed("Check the Worker address. Setup failed (HTTP \(http.statusCode))")
                     return
                 }
             }
         } catch {
-            workerStatus = .failed(error.localizedDescription)
+            workerStatus = .failed("Couldn’t reach the Worker at this address. \(error.localizedDescription)")
             return
         }
 
@@ -408,17 +409,31 @@ struct CloudSettingsPane: View {
 
             switch http.statusCode {
             case 200:
+                let ping = try? JSONDecoder().decode(WorkerPing.self, from: data)
+                if showsSetupFirst {
+                    guard ping?.ok == true else {
+                        workerStatus = .failed("This address didn’t return a Sukusho Worker response. Check the Worker address.")
+                        return
+                    }
+                    do {
+                        _ = try await CloudUsage.fetch(workerBase: base, token: token)
+                    } catch {
+                        workerStatus = .failed("Couldn’t verify R2 storage. Check the Worker’s bucket binding in Cloudflare.")
+                        return
+                    }
+                }
+                saveSettings()
                 workerStatus = .connected
                 showsSetupFirst = false
-                deployedWorkerVersion = Self.decodeVersion(from: data)
+                deployedWorkerVersion = ping?.version
                 await fetchLatestWorkerInfo()
             case 401, 403:
-                workerStatus = .failed("Invalid token")
+                workerStatus = .failed("The Worker rejected the upload token. Check its UPLOAD_TOKEN secret in Cloudflare.")
             default:
-                workerStatus = .failed("HTTP \(http.statusCode)")
+                workerStatus = .failed("Check the Worker address. The connection check returned HTTP \(http.statusCode).")
             }
         } catch {
-            workerStatus = .failed(error.localizedDescription)
+            workerStatus = .failed("Couldn’t reach the Worker at this address. \(error.localizedDescription)")
         }
     }
 
@@ -444,9 +459,9 @@ struct CloudSettingsPane: View {
         }
     }
 
-    private static func decodeVersion(from data: Data) -> String? {
-        struct PingResponse: Decodable { let version: String? }
-        return (try? JSONDecoder().decode(PingResponse.self, from: data))?.version
+    private struct WorkerPing: Decodable {
+        let ok: Bool?
+        let version: String?
     }
 
     /// Numeric semantic-version comparison. Returns true if `lhs` is strictly
@@ -528,75 +543,4 @@ private enum ConnectionStatus: Equatable {
 private struct WorkerVersionManifest: Decodable {
     let version: String
     let updateGuide: String?
-}
-
-private struct SetupStepView: View {
-    let number: Int
-    let text: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text("\(number)")
-                .font(.system(size: 11, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-                .frame(width: 20, height: 20)
-                .background(Circle().fill(.tertiary))
-
-            Text(text)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .lineSpacing(2)
-        }
-    }
-}
-
-private struct SetupVideoPlayer: View {
-    private static let videoURL = URL(string: "https://static.fayazahmed.com/8130A265-enable-cloud-screendrop.mp4")!
-    @State private var player: AVPlayer?
-    @State private var failed = false
-    @State private var attempt = 0
-
-    var body: some View {
-        Group {
-            if let player {
-                SetupPlaybackView(player: player)
-            } else if failed {
-                VStack(spacing: 8) {
-                    Label("Setup video unavailable", systemImage: "video.slash")
-                    Text("You can follow the steps above while offline.").foregroundStyle(.secondary)
-                    Button("Retry") { attempt += 1 }
-                }
-            } else {
-                ProgressView("Loading setup video…")
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: attempt) {
-            failed = false
-            let asset = AVURLAsset(url: Self.videoURL)
-            do {
-                let playable = try await asset.load(.isPlayable)
-                try Task.checkCancellation()
-                if playable { player = AVPlayer(playerItem: AVPlayerItem(asset: asset)) }
-                else { failed = true }
-            } catch {
-                if !Task.isCancelled { failed = true }
-            }
-        }
-    }
-}
-
-private struct SetupPlaybackView: NSViewRepresentable {
-    let player: AVPlayer
-
-    func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
-        view.controlsStyle = .inline
-        view.showsFullScreenToggleButton = true
-        return view
-    }
-
-    func updateNSView(_ view: AVPlayerView, context: Context) {
-        if view.player !== player { view.player = player }
-    }
 }
