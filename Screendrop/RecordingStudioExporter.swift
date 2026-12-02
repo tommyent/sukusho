@@ -185,16 +185,10 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
         }
     }
 
-    private final class CancelFlag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var cancelled = false
-
-        func cancel() {
-            lock.withLock { cancelled = true }
-        }
-
-        var isCancelled: Bool {
-            lock.withLock { cancelled }
+    private static func checkWriting(_ writer: AVAssetWriter) throws {
+        try Task.checkCancellation()
+        guard writer.status == .writing else {
+            throw ExportError.writerFailed(writer.error)
         }
     }
 
@@ -207,20 +201,18 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
         _ configuration: Configuration,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
-        let cancelFlag = CancelFlag()
         let started = CFAbsoluteTimeGetCurrent()
-        return try await withTaskCancellationHandler {
-            let result = try await run(configuration, cancelFlag: cancelFlag, progress: progress)
+        do {
+            let result = try await run(configuration, progress: progress)
             Self.logger.info("Export completed totalSeconds=\(CFAbsoluteTimeGetCurrent() - started)")
             return result
-        } onCancel: {
-            cancelFlag.cancel()
+        } catch is CancellationError {
+            throw ExportError.cancelled
         }
     }
 
     private func run(
         _ configuration: Configuration,
-        cancelFlag: CancelFlag,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
         let timing = RecordingExportTiming(settings: configuration.exportSettings)
@@ -425,7 +417,18 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
         // Writer
         let container = configuration.exportSettings.effectiveContainer
         let outputURL = Self.temporaryOutputURL(container: container)
+        var keepOutput = false
+        defer {
+            cameraFeed?.cancel()
+            videoOverlayFeed?.cancel()
+            if !keepOutput { try? FileManager.default.removeItem(at: outputURL) }
+        }
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: container.fileType)
+        defer {
+            if screenReader.status == .reading { screenReader.cancelReading() }
+            if let audioReader, audioReader.status == .reading { audioReader.cancelReading() }
+            if writer.status == .writing { writer.cancelWriting() }
+        }
         // Faststart puts the index ahead of the media so a shared link plays
         // before it finishes downloading. The writer pays for that with an
         // extra pass at the end, so only MP4 - the container people actually
@@ -482,16 +485,14 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
             audioInput = input
         }
 
+        try Task.checkCancellation()
         guard screenReader.startReading() else {
-            throw screenReader.error ?? ExportError.writerFailed(nil)
+            throw ExportError.readerFailed(screenReader.error)
         }
         if let audioReader, !audioReader.startReading() {
-            screenReader.cancelReading()
-            throw audioReader.error ?? ExportError.writerFailed(nil)
+            throw ExportError.readerFailed(audioReader.error)
         }
         guard writer.startWriting() else {
-            screenReader.cancelReading()
-            audioReader?.cancelReading()
             throw ExportError.writerFailed(writer.error)
         }
         writer.startSession(atSourceTime: exportStartTime)
@@ -526,65 +527,63 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
         let screenAudioOutput = audioOutput
         let writerAudioInput = audioInput
 
-        do {
-            async let videoDone: Int = pumpVideo(
-                output: videoOutput,
-                input: videoInput,
-                writer: writer,
-                adaptor: adaptor,
-                compositor: compositor,
-                cameraFeed: cameraFeed,
-                videoOverlayFeed: videoOverlayFeed,
-                timeMap: timeMap,
-                timing: timing,
-                cancelFlag: cancelFlag,
-                progress: progress
-            )
-            async let audioDone: Void = pumpAudio(
-                output: screenAudioOutput,
-                input: writerAudioInput,
-                writer: writer,
-                endTime: exportTimeRange.end,
-                cancelFlag: cancelFlag
-            )
-            let (renderedFrames, _) = try await (videoDone, audioDone)
-            if screenReader.status == .failed {
-                throw ExportError.readerFailed(screenReader.error)
+        let readerForAudio = audioReader
+        let renderedFrames = try await withThrowingTaskGroup(of: Int.self) { group in
+            group.addTask {
+                let frames = try await self.pumpVideo(
+                    output: videoOutput,
+                    input: videoInput,
+                    writer: writer,
+                    adaptor: adaptor,
+                    compositor: compositor,
+                    cameraFeed: cameraFeed,
+                    videoOverlayFeed: videoOverlayFeed,
+                    timeMap: timeMap,
+                    timing: timing,
+                    progress: progress
+                )
+                if screenReader.status == .failed {
+                    throw ExportError.readerFailed(screenReader.error)
+                }
+                if let cameraFailure = cameraFeed?.failureError {
+                    throw ExportError.readerFailed(cameraFailure)
+                }
+                if let videoOverlayFailure = videoOverlayFeed?.failureError {
+                    throw ExportError.readerFailed(videoOverlayFailure)
+                }
+                guard frames > 0 else { throw ExportError.readerFailed(nil) }
+                return frames
             }
-            if let audioReader, audioReader.status == .failed {
-                throw ExportError.readerFailed(audioReader.error)
+            group.addTask {
+                try await self.pumpAudio(
+                    output: screenAudioOutput,
+                    input: writerAudioInput,
+                    writer: writer,
+                    endTime: exportTimeRange.end
+                )
+                if let readerForAudio, readerForAudio.status == .failed {
+                    throw ExportError.readerFailed(readerForAudio.error)
+                }
+                return 0
             }
-            if let cameraFailure = cameraFeed?.failureError {
-                throw ExportError.readerFailed(cameraFailure)
-            }
-            if let videoOverlayFailure = videoOverlayFeed?.failureError {
-                throw ExportError.readerFailed(videoOverlayFailure)
-            }
-            guard renderedFrames > 0 else { throw ExportError.readerFailed(nil) }
-        } catch {
-            screenReader.cancelReading()
-            audioReader?.cancelReading()
-            cameraFeed?.cancel()
-            videoOverlayFeed?.cancel()
-            writer.cancelWriting()
-            try? FileManager.default.removeItem(at: outputURL)
-            throw error
+            var frames = 0
+            while let result = try await group.next() { frames += result }
+            return frames
         }
+        guard renderedFrames > 0 else { throw ExportError.readerFailed(nil) }
 
-        cameraFeed?.cancel()
-        videoOverlayFeed?.cancel()
         withExtendedLifetime((preparedAudio, retainedImportedSources)) {}
 
+        try Self.checkWriting(writer)
         writer.endSession(atSourceTime: exportTimeRange.end)
         await withCheckedContinuation { continuation in
             writer.finishWriting {
                 continuation.resume()
             }
         }
-        guard writer.status == .completed else {
-            try? FileManager.default.removeItem(at: outputURL)
-            throw ExportError.writerFailed(writer.error)
-        }
+        guard writer.status == .completed else { throw ExportError.writerFailed(writer.error) }
+        try Task.checkCancellation()
+        keepOutput = true
         progress(1)
         return outputURL
     }
@@ -599,7 +598,6 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
         videoOverlayFeed: VideoOverlayFrameFeed?,
         timeMap: StudioCompositionTimeMap,
         timing: RecordingExportTiming,
-        cancelFlag: CancelFlag,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> Int {
         // Render on a fixed output clock, not per source frame. Screen
@@ -657,10 +655,10 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
             renderedFrames += 1
 
             let waitStart = CFAbsoluteTimeGetCurrent()
+            try Self.checkWriting(writer)
             while !input.isReadyForMoreMediaData {
-                if cancelFlag.isCancelled { throw ExportError.cancelled }
-                if writer.status == .failed { throw ExportError.writerFailed(writer.error) }
                 try await Task.sleep(nanoseconds: 2_000_000)
+                try Self.checkWriting(writer)
             }
             writerWaitSeconds += CFAbsoluteTimeGetCurrent() - waitStart
 
@@ -673,7 +671,7 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
         }
 
         for frame in 0..<frameCount {
-            if cancelFlag.isCancelled { throw ExportError.cancelled }
+            try Self.checkWriting(writer)
             let editorCMTime = timing.presentationTime(forFrame: frame)
             if frame > 0, CMTimeCompare(editorCMTime, timeMap.duration) >= 0 { break }
             let editorTime = editorCMTime.seconds
@@ -781,18 +779,17 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
         output: AVAssetReaderAudioMixOutput?,
         input: AVAssetWriterInput?,
         writer: AVAssetWriter,
-        endTime: CMTime,
-        cancelFlag: CancelFlag
+        endTime: CMTime
     ) async throws {
         guard let output, let input else { return }
 
-        while let sampleBuffer = output.copyNextSampleBuffer() {
-            if cancelFlag.isCancelled { throw ExportError.cancelled }
+        while true {
+            try Self.checkWriting(writer)
+            guard let sampleBuffer = output.copyNextSampleBuffer() else { break }
             guard let sampleBuffer = try RecordingAudioExporter.clipped(sampleBuffer, endingAt: endTime) else { continue }
             while !input.isReadyForMoreMediaData {
-                if cancelFlag.isCancelled { throw ExportError.cancelled }
-                if writer.status == .failed { throw ExportError.writerFailed(writer.error) }
                 try await Task.sleep(nanoseconds: 2_000_000)
+                try Self.checkWriting(writer)
             }
             if !input.append(sampleBuffer) {
                 throw ExportError.writerFailed(writer.error)
