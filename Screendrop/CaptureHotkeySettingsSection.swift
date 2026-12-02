@@ -236,7 +236,7 @@ struct CaptureHotkeySettingsSection: View {
     private func rowMessage(for action: CaptureHotkeyAction) -> (text: String, isError: Bool)? {
         if isRecording(action) {
             if recorder.keyIsHeld && showsHeldKeyHint {
-                return ("A key is held down. Release it to record a double press.", false)
+                return ("A key is held down. Release it to tap a modifier key.", false)
             }
             return (recorder.rejection ?? (recorder.canRecordTaps ? Self.recordingHint : Self.waitingHint), recorder.rejection != nil)
         }
