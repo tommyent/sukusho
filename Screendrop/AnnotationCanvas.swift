@@ -882,15 +882,6 @@ struct AnnotationCanvas: View {
         return true
     }
 
-    private func viewRect(_ rect: CGRect, in imageFrame: CGRect) -> CGRect {
-        CGRect(
-            x: imageFrame.minX + rect.minX * imageFrame.width,
-            y: imageFrame.minY + rect.minY * imageFrame.height,
-            width: rect.width * imageFrame.width,
-            height: rect.height * imageFrame.height
-        )
-    }
-
     private func refreshCursor(imageFrame: CGRect, boundaryFrame: CGRect) {
         guard let hoveredLocation else { return }
         model.updateHoveredAnnotation(at: hoveredLocation, imageFrame: imageFrame, boundaryFrame: boundaryFrame)
