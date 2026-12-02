@@ -693,10 +693,6 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
                 pending = nextSourceFrame()
             }
             let damagedTail = pending == nil && reader.status == .failed
-            if damagedTail, let currentSample,
-               editorTime >= currentSample.pts.seconds + timing.frameInterval {
-                break
-            }
 
             // Select ONLY a sample whose own provenance belongs to this cut's
             // segment; never fall back to a sample from a different segment.
