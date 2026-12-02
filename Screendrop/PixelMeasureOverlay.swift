@@ -12,21 +12,17 @@ struct PixelMeasureOverlay: View {
     let imageFrame: CGRect
     /// The pointer in canvas points, after the camera's unproject.
     let pointer: CGPoint?
-    /// Set by the render check; otherwise Shift as held.
-    var forcesBorder = false
-    /// Set by the render check; otherwise Option as held.
-    var forcesSensitive = false
     /// The dock's crosshair draws both rulers with one shared label.
     var crossAxis: PixelMeasureAxis?
 
     static let tint = Color(red: 0.93, green: 0.29, blue: 0.07)
 
     private var sensitivity: PixelMeasureSensitivity {
-        forcesSensitive ? .sensitive : probe.measureSensitivity
+        probe.measureSensitivity
     }
 
     private var includingBorder: Bool {
-        probe.includesMeasureBorder || forcesBorder
+        probe.includesMeasureBorder
     }
 
     var body: some View {

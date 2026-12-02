@@ -411,7 +411,9 @@ final class AnnotationKeyCommandHandlerView: NSView {
         }
 
         localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            guard let self, self.window?.isKeyWindow == true, self.isEnabled?() != false else { return event }
+            // Also during a blocking save: recording Option and Shift does nothing else, and a
+            // release missed then would leave the ruler sensitive.
+            guard let self, self.window?.isKeyWindow == true else { return event }
             self.onMeasureModifiers?(event.modifierFlags, !Self.isEditingText(in: self.window))
             return event
         }
