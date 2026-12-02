@@ -119,6 +119,14 @@ struct RecordingRecoveryChecks {
                   "Recovery race processed \(raceCount) sessions: \(raceImported)")
         try check(try Data(contentsOf: second.captureManifestURL) == midScanBytes,
                   "Recovery overwrote manifest written mid-scan")
+
+        let live = try RecordingSessionStore.createSession()
+        try FileManager.default.copyItem(at: first.screenURL, to: live.screenURL)
+        let liveCount = await RecordingRecoveryCoordinator.recoverInterrupted([live], activeSessionURL: {
+            live.directoryURL
+        }) { imported.append($0.directoryURL) }
+        try check(liveCount == 0 && !imported.contains(live.directoryURL), "Recovery imported a live take")
+        try check(try live.loadCaptureManifestStrict() == nil, "Recovery wrote a manifest for a live take")
         print("CHECK: unknown captureMode, corrupt JSON, dangling symlink, and mid-scan manifest survive recovery untouched; missing manifest recovers")
     }
 }

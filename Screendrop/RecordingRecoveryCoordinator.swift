@@ -25,13 +25,13 @@ enum RecordingRecoveryCoordinator {
 
     static func recoverInterrupted(
         _ sessions: [RecordingSession],
+        activeSessionURL: @MainActor () -> URL? = { ScreenRecordingManager.shared.activeSessionDirectoryURL },
         importSession: (RecordingSession) async -> Void = { _ = await ScreenshotHistoryStore.shared.importRecordingSession($0) }
     ) async -> Int {
-        let candidates = sessions.filter(needsRecovery)
-        guard !candidates.isEmpty else { return 0 }
-
         var recoveredCount = 0
-        for session in candidates {
+        for session in sessions {
+            let directory = session.directoryURL.standardizedFileURL
+            guard directory != activeSessionURL()?.standardizedFileURL, needsRecovery(session) else { continue }
             guard let metadata = await playableMetadata(for: session.screenURL) else {
                 // Never delete uncertain footage. It remains in Recordings
                 // for manual inspection even when AVFoundation cannot open it.
@@ -42,7 +42,8 @@ enum RecordingRecoveryCoordinator {
             manifest.duration = metadata.duration
             manifest.pixelWidth = metadata.width
             manifest.pixelHeight = metadata.height
-            guard (try? session.writeCaptureManifestIfAbsent(manifest)) == true else {
+            guard directory != activeSessionURL()?.standardizedFileURL,
+                  (try? session.writeCaptureManifestIfAbsent(manifest)) == true else {
                 continue
             }
             await importSession(session)
