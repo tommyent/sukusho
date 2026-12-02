@@ -205,7 +205,7 @@ enum AnnotationToolSlot: Equatable {
         case .annotations: "Their color and width are in the toolbar."
         case .crop: "Drag the edges, or ⌘-click a box in the image. Press Return to crop."
         case .pickColor: "Click the image to copy a color’s hex. Tab copies the color under the pointer any time."
-        case .measure: "Point at the image to measure between edges. Hold Option for faint edges or Shift for outer size. Hold 1 or 2 to measure with any tool."
+        case .measure: "Point at the image to measure between edges. Click two points to measure between them. Hold Option for faint edges or Shift for outer size. Hold 1 or 2 to measure with any tool."
         }
     }
 }

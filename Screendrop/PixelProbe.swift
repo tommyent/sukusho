@@ -35,15 +35,24 @@ final class PixelProbe {
         didSet { if isPicking { isMeasuringTool = false } }
     }
     /// The dock's ruler is armed: the pointer shows the distance between edges
-    /// under it until Escape or another tool.
+    /// under it, and clicks measure between two points, until Escape or another tool.
     var isMeasuringTool = false {
         didSet {
             if isMeasuringTool {
                 isPicking = false
                 updateMeasureModifiers(NSEvent.modifierFlags, announce: false)
+            } else if twoPoint.start != nil {
+                twoPoint = PixelTwoPoint()
+                measureRestPoint = nil
             }
         }
     }
+    /// The armed ruler's clicks: a start pixel, then an end (sd-855v).
+    private(set) var twoPoint = PixelTwoPoint()
+    /// Where the click that ended a measurement landed, in canvas points,
+    /// until the pointer moves off it: the result shows alone meanwhile,
+    /// without the hover ruler or the loupe over it.
+    private(set) var measureRestPoint: CGPoint?
 
     @ObservationIgnored private var previewID: ObjectIdentifier?
     @ObservationIgnored private var generation = UUID()
@@ -94,6 +103,8 @@ final class PixelProbe {
         measuring = nil
         isSensitiveMeasuring = false
         includesMeasureBorder = false
+        twoPoint = PixelTwoPoint()
+        measureRestPoint = nil
     }
 
     /// Follows the pointer, in canvas points after the camera's unproject;
@@ -106,6 +117,29 @@ final class PixelProbe {
         // Leaving the canvas ends a measurement; the held key's repeats
         // start it again on the way back.
         if location == nil { measuring = nil }
+        if let rest = measureRestPoint, location.map({ hypot($0.x - rest.x, $0.y - rest.y) > 3 }) ?? true {
+            measureRestPoint = nil
+        }
+    }
+
+    /// A click with the ruler armed (sd-855v): the first sets the start pixel,
+    /// the second the end, and VoiceOver reads the result once.
+    func placeMeasurePoint(at location: CGPoint, imageFrame: CGRect) {
+        guard let buffer else { return }
+        let ended = twoPoint.click(on: buffer.pixel(at: location, imageFrame: imageFrame),
+                                   nearest: buffer.pixel(at: location, imageFrame: imageFrame, clamped: true))
+        measureRestPoint = ended ? location : nil
+        guard ended, let start = twoPoint.start, let end = twoPoint.end else { return }
+        let pixels = PixelRuler(from: start, to: end, width: buffer.width, height: buffer.height,
+                                imageFrame: imageFrame, pixelsPerPoint: pixelsPerPoint).pixels
+        AccessibilityNotification.Announcement(PixelMeasurement.spoken(pixels: pixels, pixelsPerPoint: pixelsPerPoint)).post()
+    }
+
+    /// Escape clears a two-point measurement first; false when there's none.
+    func clearMeasurePoints() -> Bool {
+        guard twoPoint.start != nil else { return false }
+        measureRestPoint = nil
+        return twoPoint.clear()
     }
 
     /// Updates live ruler modifiers (Option for sensitive edges, Shift for outer size).

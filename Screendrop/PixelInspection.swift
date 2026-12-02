@@ -257,15 +257,22 @@ nonisolated enum PixelMeasurement {
         pixelsPerPoint: CGFloat,
         sensitivity: PixelMeasureSensitivity = .tolerant
     ) -> String {
-        let base: String
-        if pixelsPerPoint > 1.001 {
-            let points = Double(pixels) / Double(pixelsPerPoint)
-            let shown = points.rounded() == points ? String(Int(points)) : String(format: "%.1f", points)
-            base = "\(shown) pt · \(pixels) px"
-        } else {
-            base = "\(pixels) px"
-        }
+        let base = pixelsPerPoint > 1.001 ? "\(points(pixels, pixelsPerPoint)) pt · \(pixels) px" : "\(pixels) px"
         return sensitivity == .sensitive ? "\(base) · \(sensitivity.label)" : base
+    }
+
+    /// What VoiceOver says for a two-point measurement: "324.5 points, 649 pixels".
+    static func spoken(pixels: Int, pixelsPerPoint: CGFloat) -> String {
+        let px = pixels == 1 ? "1 pixel" : "\(pixels) pixels"
+        guard pixelsPerPoint > 1.001 else { return px }
+        let pt = points(pixels, pixelsPerPoint)
+        return "\(pt) \(pt == "1" ? "point" : "points"), \(px)"
+    }
+
+    /// Points to one decimal, whole numbers without one.
+    private static func points(_ pixels: Int, _ pixelsPerPoint: CGFloat) -> String {
+        let points = Double(pixels) / Double(pixelsPerPoint)
+        return points.rounded() == points ? String(Int(points)) : String(format: "%.1f", points)
     }
 
     /// Width by height, for the crosshair's one label: "443 × 89 pt · 886 × 178 px".
@@ -294,16 +301,69 @@ nonisolated struct PixelPoint: Hashable, Sendable {
     var y: Int
 }
 
+extension PixelPoint {
+    /// The pixel drawn under a canvas point when an image of `width` by
+    /// `height` pixels fills `imageFrame`: the engine's screenToPage, done
+    /// here without moving the engine's own viewport. Nil off the image,
+    /// unless `clamped`, which takes the image's nearest pixel instead.
+    nonisolated init?(canvas point: CGPoint, imageFrame: CGRect, width: Int, height: Int, clamped: Bool = false) {
+        guard imageFrame.width > 0, imageFrame.height > 0, width > 0, height > 0 else { return nil }
+        let x = ((point.x - imageFrame.minX) / imageFrame.width * CGFloat(width)).rounded(.down)
+        let y = ((point.y - imageFrame.minY) / imageFrame.height * CGFloat(height)).rounded(.down)
+        guard x.isFinite, y.isFinite else { return nil }
+        if clamped {
+            self.init(x: Int(min(max(x, 0), CGFloat(width - 1))), y: Int(min(max(y, 0), CGFloat(height - 1))))
+        } else {
+            guard x >= 0, x < CGFloat(width), y >= 0, y < CGFloat(height) else { return nil }
+            self.init(x: Int(x), y: Int(y))
+        }
+    }
+}
+
 extension PixelBuffer {
     /// The pixel drawn under a canvas point when the image fills
-    /// `imageFrame`: the engine's screenToPage, done here without moving
-    /// the engine's own viewport. Nil off the image.
-    nonisolated func pixel(at point: CGPoint, imageFrame: CGRect) -> PixelPoint? {
-        guard imageFrame.width > 0, imageFrame.height > 0 else { return nil }
-        let x = Int(((point.x - imageFrame.minX) / imageFrame.width * CGFloat(width)).rounded(.down))
-        let y = Int(((point.y - imageFrame.minY) / imageFrame.height * CGFloat(height)).rounded(.down))
-        guard (0..<width).contains(x), (0..<height).contains(y) else { return nil }
-        return PixelPoint(x: x, y: y)
+    /// `imageFrame`; nil off the image unless `clamped`.
+    nonisolated func pixel(at point: CGPoint, imageFrame: CGRect, clamped: Bool = false) -> PixelPoint? {
+        PixelPoint(canvas: point, imageFrame: imageFrame, width: width, height: height, clamped: clamped)
+    }
+}
+
+/// The dock ruler's two-point measurement (sd-855v): a click on the image
+/// sets the start pixel and the next click the end, on the start's row or
+/// column. A click after that starts again, and Escape clears it. It's drawn
+/// over the canvas only, never into the image.
+nonisolated struct PixelTwoPoint: Equatable, Sendable {
+    private(set) var start: PixelPoint?
+    private(set) var end: PixelPoint?
+
+    /// The first click is placed and the line follows the pointer.
+    var isPlacing: Bool { start != nil && end == nil }
+
+    /// Where a line from `start` toward `pixel` ends: on the start's row or
+    /// column, whichever is closer to the pointer's direction. A tie goes across.
+    static func lockedEnd(from start: PixelPoint, toward pixel: PixelPoint) -> PixelPoint {
+        abs(pixel.x - start.x) >= abs(pixel.y - start.y)
+            ? PixelPoint(x: pixel.x, y: start.y)
+            : PixelPoint(x: start.x, y: pixel.y)
+    }
+
+    /// A click: `pixel` is the one under it, nil off the image, and `nearest`
+    /// the image's pixel nearest to it, which an end may take. A start needs
+    /// the image. Returns true when the click set the end.
+    mutating func click(on pixel: PixelPoint?, nearest: PixelPoint?) -> Bool {
+        if let start, end == nil, let nearest {
+            end = Self.lockedEnd(from: start, toward: nearest)
+            return true
+        }
+        start = pixel
+        end = nil
+        return false
+    }
+
+    /// Escape: false when there was nothing to clear.
+    mutating func clear() -> Bool {
+        defer { start = nil; end = nil }
+        return start != nil
     }
 }
 
@@ -352,5 +412,29 @@ nonisolated struct PixelRuler: Equatable, Sendable {
         pixels = run.count
         self.sensitivity = sensitivity
         label = PixelMeasurement.label(pixels: run.count, pixelsPerPoint: pixelsPerPoint, sensitivity: sensitivity)
+    }
+
+    /// A two-point measurement (sd-855v): from `start` to `end`, both pixels
+    /// counted, on the axis they share once `end` is locked to it. Like the
+    /// edge ruler, it runs between the outer edges of its end pixels.
+    init(from start: PixelPoint, to end: PixelPoint, width: Int, height: Int,
+         imageFrame: CGRect, pixelsPerPoint: CGFloat) {
+        let end = PixelTwoPoint.lockedEnd(from: start, toward: end)
+        let axis: PixelMeasureAxis = end.y == start.y ? .horizontal : .vertical
+        let across = CGFloat(axis == .horizontal ? start.y : start.x) + 0.5
+        let a = axis == .horizontal ? start.x : start.y, b = axis == .horizontal ? end.x : end.y
+        let from = CGFloat(min(a, b)), to = CGFloat(max(a, b) + 1)
+        pageStart = axis == .horizontal ? CGPoint(x: from, y: across) : CGPoint(x: across, y: from)
+        pageEnd = axis == .horizontal ? CGPoint(x: to, y: across) : CGPoint(x: across, y: to)
+        func canvas(_ page: CGPoint) -> CGPoint {
+            CGPoint(x: imageFrame.minX + page.x / CGFloat(max(1, width)) * imageFrame.width,
+                    y: imageFrame.minY + page.y / CGFloat(max(1, height)) * imageFrame.height)
+        }
+        self.axis = axis
+        self.start = canvas(pageStart)
+        self.end = canvas(pageEnd)
+        pixels = abs(b - a) + 1
+        sensitivity = .tolerant
+        label = PixelMeasurement.label(pixels: pixels, pixelsPerPoint: pixelsPerPoint)
     }
 }

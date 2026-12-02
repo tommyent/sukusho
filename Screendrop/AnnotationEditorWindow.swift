@@ -255,6 +255,8 @@ private struct AnnotationEditorContent: View {
                 },
                 onEscape: {
                     if EditorPopovers.closeNewest() { return }
+                    // A two-point measurement goes first; the next Escape leaves Measure.
+                    if probe.clearMeasurePoints() { return }
                     if probe.isPicking || probe.isMeasuringTool {
                         probe.isPicking = false
                         probe.isMeasuringTool = false

@@ -367,4 +367,89 @@ struct PixelMathTests {
         #expect(PixelMeasureSensitivity.tolerant.accessibilityAnnouncement == "Tolerant ruler")
         #expect(PixelMeasureSensitivity.sensitive.accessibilityAnnouncement == "Sensitive ruler")
     }
+
+    /// A 400 × 300 image shown at 800 × 600 from (40, 40): two canvas points a pixel.
+    private static let twoPointFrame = CGRect(x: 40, y: 40, width: 800, height: 600)
+
+    /// Two-point clicks (sd-855v) land on whole pixels; an end may also take
+    /// the nearest pixel from off the image.
+    @Test func twoPointClicksSnapToWholePixels() {
+        func pixel(_ x: CGFloat, _ y: CGFloat, clamped: Bool = false) -> PixelPoint? {
+            PixelPoint(canvas: CGPoint(x: x, y: y), imageFrame: Self.twoPointFrame, width: 400, height: 300, clamped: clamped)
+        }
+        #expect(pixel(40, 40) == PixelPoint(x: 0, y: 0))
+        #expect(pixel(41.9, 41.9) == PixelPoint(x: 0, y: 0))
+        #expect(pixel(42, 43.5) == PixelPoint(x: 1, y: 1))
+        #expect(pixel(839.9, 639.9) == PixelPoint(x: 399, y: 299))
+        #expect(pixel(840, 300) == nil && pixel(39.9, 300) == nil)
+        #expect(pixel(900, 20, clamped: true) == PixelPoint(x: 399, y: 0))
+        #expect(pixel(-50, 700, clamped: true) == PixelPoint(x: 0, y: 299))
+    }
+
+    /// The end locks to the start's row or column, whichever the pointer is further along.
+    @Test func twoPointLocksToTheCloserAxis() {
+        let start = PixelPoint(x: 100, y: 100)
+        #expect(PixelTwoPoint.lockedEnd(from: start, toward: PixelPoint(x: 160, y: 130)) == PixelPoint(x: 160, y: 100))
+        #expect(PixelTwoPoint.lockedEnd(from: start, toward: PixelPoint(x: 70, y: 40)) == PixelPoint(x: 100, y: 40))
+        // A tie goes across.
+        #expect(PixelTwoPoint.lockedEnd(from: start, toward: PixelPoint(x: 90, y: 110)) == PixelPoint(x: 90, y: 100))
+        #expect(PixelTwoPoint.lockedEnd(from: start, toward: start) == start)
+    }
+
+    /// Both end pixels count, as the edge ruler counts its run, in pt and px.
+    @Test func twoPointLengthInPointsAndPixels() {
+        let tall = CGRect(x: 0, y: 0, width: 200, height: 350)
+        let down = PixelRuler(from: PixelPoint(x: 20, y: 10), to: PixelPoint(x: 23, y: 658),
+                              width: 400, height: 700, imageFrame: tall, pixelsPerPoint: 2)
+        #expect(down.axis == .vertical && down.pixels == 649 && down.label == "324.5 pt · 649 px")
+        #expect(down.pageStart == CGPoint(x: 20.5, y: 10) && down.pageEnd == CGPoint(x: 20.5, y: 659))
+        #expect(down.start == CGPoint(x: 10.25, y: 5) && down.end == CGPoint(x: 10.25, y: 329.5))
+        #expect(PixelRuler(from: PixelPoint(x: 20, y: 10), to: PixelPoint(x: 20, y: 658),
+                           width: 400, height: 700, imageFrame: tall, pixelsPerPoint: 1).label == "649 px")
+        let across = PixelRuler(from: PixelPoint(x: 300, y: 5), to: PixelPoint(x: 101, y: 9),
+                                width: 400, height: 300, imageFrame: Self.twoPointFrame, pixelsPerPoint: 1)
+        #expect(across.axis == .horizontal && across.pixels == 200 && across.label == "200 px")
+        #expect(across.pageStart == CGPoint(x: 101, y: 5.5) && across.pageEnd == CGPoint(x: 301, y: 5.5))
+        #expect(across.start == CGPoint(x: 242, y: 51) && across.end == CGPoint(x: 642, y: 51))
+        #expect(PixelRuler(from: PixelPoint(x: 300, y: 5), to: PixelPoint(x: 101, y: 9), width: 400, height: 300,
+                           imageFrame: Self.twoPointFrame, pixelsPerPoint: 2).label == "100 pt · 200 px")
+        let one = PixelRuler(from: PixelPoint(x: 7, y: 7), to: PixelPoint(x: 7, y: 7), width: 400, height: 300,
+                             imageFrame: Self.twoPointFrame, pixelsPerPoint: 2)
+        #expect(one.pixels == 1 && one.label == "0.5 pt · 1 px")
+        #expect(PixelMeasurement.spoken(pixels: 649, pixelsPerPoint: 2) == "324.5 points, 649 pixels")
+        #expect(PixelMeasurement.spoken(pixels: 2, pixelsPerPoint: 2) == "1 point, 2 pixels")
+        #expect(PixelMeasurement.spoken(pixels: 1, pixelsPerPoint: 1) == "1 pixel")
+    }
+
+    /// The first click starts on the image, the second ends at the nearest
+    /// pixel, the next starts again, and Escape clears either.
+    @Test func twoPointClicksAndEscape() {
+        let start = PixelPoint(x: 100, y: 100)
+        var measure = PixelTwoPoint()
+        // Mutating calls stay out of #expect, which can't take them.
+        var ended = measure.click(on: nil, nearest: PixelPoint(x: 0, y: 0))
+        #expect(!ended && measure.start == nil)
+        ended = measure.click(on: start, nearest: start)
+        #expect(!ended && measure.isPlacing)
+        ended = measure.click(on: nil, nearest: PixelPoint(x: 399, y: 120))
+        #expect(ended && measure.start == start && measure.end == PixelPoint(x: 399, y: 100) && !measure.isPlacing)
+        ended = measure.click(on: PixelPoint(x: 5, y: 6), nearest: PixelPoint(x: 5, y: 6))
+        #expect(!ended && measure.start == PixelPoint(x: 5, y: 6) && measure.end == nil)
+        // Escape while placing.
+        var cleared = measure.clear()
+        #expect(cleared && measure == PixelTwoPoint())
+        // Escape after the end, then nothing is left for the next Escape, which leaves Measure.
+        _ = measure.click(on: start, nearest: start)
+        ended = measure.click(on: PixelPoint(x: 100, y: 200), nearest: PixelPoint(x: 100, y: 200))
+        #expect(ended && measure.end == PixelPoint(x: 100, y: 200))
+        cleared = measure.clear()
+        #expect(cleared && measure == PixelTwoPoint())
+        cleared = measure.clear()
+        #expect(!cleared)
+        // A click off the image after a finished measurement clears it too.
+        _ = measure.click(on: start, nearest: start)
+        _ = measure.click(on: start, nearest: start)
+        ended = measure.click(on: nil, nearest: start)
+        #expect(!ended && measure == PixelTwoPoint())
+    }
 }

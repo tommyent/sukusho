@@ -532,14 +532,16 @@ struct AnnotationCanvas: View {
             .animation(.canvasMoveIfAllowed) { $0.opacity(model.isCropping ? 1 : 0) }
 
             if !model.isCropping {
-                if let probe, let axis = probe.measuring {
-                    // Inside the camera's projection, so the ruler tilts with
-                    // the image it measures.
+                if let probe, probe.isMeasuringTool {
+                    // The dock's ruler: a crosshair, both ways at once, under one label
+                    // (one way while 1, 2 or an arrow is held), and clicks measure
+                    // between two points with a loupe. Inside the camera's projection,
+                    // so the ruler tilts with the image it measures.
+                    PixelMeasureOverlay(probe: probe, axis: probe.measuring ?? .horizontal, imageFrame: imageFrame,
+                                        pointer: hoveredLocation, crossAxis: probe.measuring == nil ? .vertical : nil,
+                                        placesPoints: true)
+                } else if let probe, let axis = probe.measuring {
                     PixelMeasureOverlay(probe: probe, axis: axis, imageFrame: imageFrame, pointer: hoveredLocation)
-                } else if let probe, probe.isMeasuringTool {
-                    // The dock's ruler: a crosshair, both ways at once, under one label.
-                    PixelMeasureOverlay(probe: probe, axis: .horizontal, imageFrame: imageFrame, pointer: hoveredLocation,
-                                        crossAxis: .vertical)
                 } else if let probe, probe.isPicking || probe.copiedHex != nil,
                           let color = probe.hovered, let pointer = hoveredLocation {
                     PixelColorBadge(color: color, copied: probe.copiedHex != nil)
@@ -781,7 +783,7 @@ struct AnnotationCanvas: View {
                 let location = projection.unproject(value.location)
                 if !hasActiveInteraction, pickColor()
                     || cropToRegion(at: startLocation, imageFrame: imageFrame)
-                    || swallowsMeasuringClick() {
+                    || measuringClick(at: startLocation, imageFrame: imageFrame) {
                     swallowsPress = true
                     return
                 }
@@ -861,14 +863,17 @@ struct AnnotationCanvas: View {
         return true
     }
 
-    /// While 1, 2 or an arrow key measures, or the dock's ruler is armed, a
-    /// click does nothing: measuring only shows the numbers (the user,
-    /// 2026-10-13), and it mustn't draw either. False when nothing measures.
-    private func swallowsMeasuringClick() -> Bool {
+    /// With the dock's ruler armed, a click places a two-point measurement's
+    /// start or end (sd-855v). While 1, 2 or an arrow key measures with
+    /// another tool, a click does nothing. Either way it never draws: the
+    /// measurement stays over the image, not in it (the user, 2026-10-13).
+    /// False when nothing measures.
+    private func measuringClick(at location: CGPoint, imageFrame: CGRect) -> Bool {
         guard !model.isCropping, let probe, probe.measuring != nil || probe.isMeasuringTool else { return false }
         // Still the canvas's click: Escape and Tab must come here, not stay in an inspector field.
         onEditorInteraction()
         takeKeyboardFocusFromInspector()
+        if probe.isMeasuringTool { probe.placeMeasurePoint(at: location, imageFrame: imageFrame) }
         return true
     }
 
