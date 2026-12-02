@@ -19,6 +19,7 @@ final class HotkeyShortcutRecorder {
     private(set) var rejection: String?
     /// Whether a modifier tap can be recorded yet: not until the keyboard has been seen quiet, with no other key down.
     private(set) var canRecordTaps = false
+    private(set) var keyIsHeld = false
 
     @ObservationIgnored private var monitor: Any?
     /// Settings stopped being the key window (another window or app came forward): the recording ends there.
@@ -63,6 +64,7 @@ final class HotkeyShortcutRecorder {
         pendingTap = nil
         arming.stop()
         canRecordTaps = false
+        keyIsHeld = false
 
         if let monitor {
             NSEvent.removeMonitor(monitor)
@@ -103,7 +105,7 @@ final class HotkeyShortcutRecorder {
             }
             return event
         case .keyDown:
-            if taps.keyEvent(event.cgEvent, at: event.timestamp) { armWhenQuiet() }
+            observeKey(event)
             // A repeat only counts as a key held: it never records, refuses or cancels.
             guard let shortcut = HotkeyShortcut.recording(
                 keyCode: Int(event.keyCode), flags: event.modifierFlags, isRepeat: event.isARepeat
@@ -120,7 +122,7 @@ final class HotkeyShortcutRecorder {
             finish(with: shortcut)
             return nil
         case .keyUp:
-            if taps.keyEvent(event.cgEvent, at: event.timestamp) { armWhenQuiet() }
+            observeKey(event)
             return event
         default:
             // A click or a scroll isn't part of a shortcut, and ends a tap; it still does what it does.
@@ -129,9 +131,22 @@ final class HotkeyShortcutRecorder {
         }
     }
 
+    private func observeKey(_ event: NSEvent) {
+        if taps.keyEvent(event.cgEvent, at: event.timestamp) { armWhenQuiet() }
+        if taps.hasHeldKey {
+            keyIsHeld = true
+        } else if event.type == .keyUp, keyIsHeld {
+            // Before arming, a second key could have been held since before Record was clicked.
+            keyIsHeld = taps.isUnsure && ModifierTapDetector.otherKeyDown()
+        }
+    }
+
     private func armWhenQuiet() {
         canRecordTaps = false
-        arming.start({ [weak self] in self?.taps }, arm: { [weak self] start, end in
+        arming.start({ [weak self] in self?.taps }, onHeldKey: { [weak self] in
+            self?.keyIsHeld = true
+        }, arm: { [weak self] start, end in
+            self?.keyIsHeld = false
             self?.taps.arm(readFrom: start, to: end)
             self?.canRecordTaps = true
         })

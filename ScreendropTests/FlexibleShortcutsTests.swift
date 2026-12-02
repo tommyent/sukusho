@@ -234,11 +234,14 @@ struct FlexibleShortcutsTests {
     /// A key held since before watching started shows only by repeating; its release brings taps back.
     @Test func aRepeatingKeyCountsAsHeld() {
         var detector = ModifierTapDetector()
+        #expect(!detector.hasHeldKey)
         detector.keyDown(isRepeat: true, at: 0.8)
         detector.keyDown(isRepeat: true, at: 0.9)
+        #expect(detector.hasHeldKey)
         _ = detector.flagsChanged(keyCode: kVK_RightOption, flags: option | rightOptionBit, at: 1)
         #expect(detector.flagsChanged(keyCode: kVK_RightOption, flags: 0, at: 1.1).isEmpty)
         detector.keyUp(at: 1.2)
+        #expect(!detector.hasHeldKey)
         _ = detector.flagsChanged(keyCode: kVK_RightOption, flags: option | rightOptionBit, at: 2)
         #expect(detector.flagsChanged(keyCode: kVK_RightOption, flags: 0, at: 2.1) == [.once(keyCode: kVK_RightOption)])
     }

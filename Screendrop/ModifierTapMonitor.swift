@@ -20,7 +20,8 @@ final class ModifierTapArming {
 
     /// `detector` gives the detector as it is now (nil when its owner is gone); `arm` arms it with when the reading
     /// started and when it was complete.
-    func start(_ detector: @escaping () -> ModifierTapDetector?, arm: @escaping (TimeInterval, TimeInterval) -> Void) {
+    func start(_ detector: @escaping () -> ModifierTapDetector?, onHeldKey: (() -> Void)? = nil,
+               arm: @escaping (TimeInterval, TimeInterval) -> Void) {
         task?.cancel()
         task = Task {
             while !Task.isCancelled, let current = detector(), current.isUnsure {
@@ -31,6 +32,7 @@ final class ModifierTapArming {
                 }
                 let keyDown = ModifierTapDetector.otherKeyDown()
                 guard keyDown else { return arm(now, ProcessInfo.processInfo.systemUptime) }
+                onHeldKey?()
                 try? await Task.sleep(for: .seconds(0.25))
             }
         }

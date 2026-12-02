@@ -53,6 +53,7 @@ struct ModifierTapDetector {
     private var lastTap: (keyCode: Int, releasedAt: TimeInterval)?
     /// How many other keys are down, from their down and up events: a count, never which keys.
     private var keysDown = 0
+    var hasHeldKey: Bool { keysDown > 0 }
     /// After events were missed (watching just started, or macOS withheld some), a key can be down that was never seen
     /// going down. Nothing taps until the caller arms it (`arm`): once the events show the keyboard quiet for `quiet`
     /// (`canArm`), it asks macOS once whether any other key is down, a yes or no (`otherKeyDown`), and arms at that
@@ -114,8 +115,8 @@ struct ModifierTapDetector {
     }
 
     /// One reading of whether any key other than a modifier is down, reduced at once to a yes or no: which key is never
-    /// kept, logged or used. Read only to arm (desk-lead, 2026-11-18: one yes-or-no reading at the end of the quiet
-    /// stretch, since with key repeat off a held key sends no event at all).
+    /// kept, logged or used. While waiting to arm, this also lets the recorder clear its held-key hint on release.
+    /// With key repeat off, a key held since before recording may never have sent a down event.
     static func otherKeyDown(read: (CGEventSourceStateID, CGKeyCode) -> Bool = CGEventSource.keyState) -> Bool {
         (0..<128).contains { code in
             ModifierKeys.keys[code] == nil && code != kVK_Function && code != kVK_CapsLock

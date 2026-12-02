@@ -16,6 +16,7 @@ struct CaptureHotkeySettingsSection: View {
 
     @State private var shortcuts = CaptureHotkeyPreferences.shortcuts()
     @State private var recorder = HotkeyShortcutRecorder()
+    @State private var showsHeldKeyHint = false
     @State private var recordingAction: CaptureHotkeyAction?
     @State private var errorMessage: String?
     /// The row `errorMessage` is about; it shows under that row.
@@ -101,6 +102,12 @@ struct CaptureHotkeySettingsSection: View {
         }
         .onChange(of: recorder.rejection) {
             if let recordingAction { reveal(recordingAction) }
+        }
+        .task(id: recorder.keyIsHeld) {
+            showsHeldKeyHint = false
+            guard recorder.keyIsHeld else { return }
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { showsHeldKeyHint = true }
         }
         // Back from System Settings with macOS's shortcut turned off: the warning goes without a relaunch.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -228,6 +235,9 @@ struct CaptureHotkeySettingsSection: View {
     /// failed, why.
     private func rowMessage(for action: CaptureHotkeyAction) -> (text: String, isError: Bool)? {
         if isRecording(action) {
+            if recorder.keyIsHeld && showsHeldKeyHint {
+                return ("A key is held down. Release it to record a double press.", false)
+            }
             return (recorder.rejection ?? (recorder.canRecordTaps ? Self.recordingHint : Self.waitingHint), recorder.rejection != nil)
         }
         if errorAction == action, let errorMessage { return (errorMessage, true) }
