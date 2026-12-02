@@ -21,7 +21,6 @@ nonisolated struct RecordingProjectSummary: Identifiable, Equatable, Sendable {
     var isSaved: Bool
     /// Autosaved edits sitting on top of the saved state.
     var hasUnsavedDraft: Bool
-    var sizeOnDisk: Int64
     var lastOpenedAt: Date?
     /// Makes summaries unequal after edits so Library refreshes thumbnails even when size and draft status stay unchanged.
     var lastEditedAt: Date?
@@ -95,31 +94,11 @@ final class RecordingProjectStore {
             ),
             isSaved: session.hasSavedProject,
             hasUnsavedDraft: session.hasUnsavedDraft,
-            sizeOnDisk: sizeOnDisk(of: session.directoryURL),
             lastOpenedAt: metadata?.lastOpenedAt,
             lastEditedAt: [session.editDocumentURL, session.draftDocumentURL].compactMap {
                 try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             }.max()
         )
-    }
-
-    nonisolated private static func sizeOnDisk(of directoryURL: URL) -> Int64 {
-        let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
-        guard let enumerator = FileManager.default.enumerator(
-            at: directoryURL,
-            includingPropertiesForKeys: keys
-        ) else {
-            return 0
-        }
-
-        var total: Int64 = 0
-        for case let url as URL in enumerator {
-            guard !Task.isCancelled else { return total }
-            let values = try? url.resourceValues(forKeys: Set(keys))
-            let size = values?.totalFileAllocatedSize ?? values?.fileAllocatedSize ?? 0
-            total += Int64(size)
-        }
-        return total
     }
 }
 
