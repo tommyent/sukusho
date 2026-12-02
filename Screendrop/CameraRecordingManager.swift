@@ -427,6 +427,7 @@ nonisolated private final class CameraMovieWriter: @unchecked Sendable {
     private var videoInput: AVAssetWriterInput?
     private var outputURL: URL?
     private var isSessionStarted = false
+    private var hasAppendedFrame = false
     private var sessionStartTime: CMTime?
     private var isPaused = false
     private var pauseStartTime: CMTime?
@@ -550,7 +551,9 @@ nonisolated private final class CameraMovieWriter: @unchecked Sendable {
                       let retimed = Self.retime(sampleBuffer, to: adjusted) else {
                     return
                 }
-                videoInput.append(retimed)
+                if videoInput.append(retimed) {
+                    self.hasAppendedFrame = true
+                }
             }
         }
     }
@@ -563,21 +566,24 @@ nonisolated private final class CameraMovieWriter: @unchecked Sendable {
                     return
                 }
 
-                let result: CameraRecordingResult? = self.sessionStartTime.map {
-                    CameraRecordingResult(
-                        firstFrameUptime: $0.seconds,
-                        pixelWidth: self.pixelWidth,
-                        pixelHeight: self.pixelHeight
-                    )
+                guard self.hasAppendedFrame, let sessionStartTime = self.sessionStartTime else {
+                    if assetWriter.status == .writing { assetWriter.cancelWriting() }
+                    if let outputURL = self.outputURL { try? FileManager.default.removeItem(at: outputURL) }
+                    self.reset()
+                    continuation.resume(returning: nil)
+                    return
                 }
+
+                let result = CameraRecordingResult(
+                    firstFrameUptime: sessionStartTime.seconds,
+                    pixelWidth: self.pixelWidth,
+                    pixelHeight: self.pixelHeight
+                )
 
                 guard assetWriter.status == .writing else {
                     // No longer writing (it failed): skip finalization, as the
                     // screen writer does, and leave whatever fragments reached
-                    // disk, unless the session never started.
-                    if result == nil, let outputURL = self.outputURL {
-                        try? FileManager.default.removeItem(at: outputURL)
-                    }
+                    // disk.
                     self.reset()
                     continuation.resume(returning: result)
                     return
@@ -618,6 +624,7 @@ nonisolated private final class CameraMovieWriter: @unchecked Sendable {
         videoInput = nil
         outputURL = nil
         isSessionStarted = false
+        hasAppendedFrame = false
         sessionStartTime = nil
         isPaused = false
         pauseStartTime = nil
