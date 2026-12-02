@@ -304,27 +304,28 @@ nonisolated struct PixelPoint: Hashable, Sendable {
 extension PixelPoint {
     /// The pixel drawn under a canvas point when an image of `width` by
     /// `height` pixels fills `imageFrame`: the engine's screenToPage, done
-    /// here without moving the engine's own viewport. Nil off the image,
-    /// unless `clamped`, which takes the image's nearest pixel instead.
-    nonisolated init?(canvas point: CGPoint, imageFrame: CGRect, width: Int, height: Int, clamped: Bool = false) {
+    /// here without moving the engine's own viewport. Nil off the image.
+    nonisolated init?(canvas point: CGPoint, imageFrame: CGRect, width: Int, height: Int) {
+        guard let p = Self.unbounded(point, imageFrame: imageFrame, width: width, height: height),
+              p.x >= 0, p.x < CGFloat(width), p.y >= 0, p.y < CGFloat(height) else { return nil }
+        self.init(x: Int(p.x), y: Int(p.y))
+    }
+
+    /// The column and row a canvas point falls in, whole but not held to the
+    /// image, so a point past its edge keeps its direction. Nil for an empty frame.
+    nonisolated static func unbounded(_ point: CGPoint, imageFrame: CGRect, width: Int, height: Int) -> CGPoint? {
         guard imageFrame.width > 0, imageFrame.height > 0, width > 0, height > 0 else { return nil }
         let x = ((point.x - imageFrame.minX) / imageFrame.width * CGFloat(width)).rounded(.down)
         let y = ((point.y - imageFrame.minY) / imageFrame.height * CGFloat(height)).rounded(.down)
-        guard x.isFinite, y.isFinite else { return nil }
-        if clamped {
-            self.init(x: Int(min(max(x, 0), CGFloat(width - 1))), y: Int(min(max(y, 0), CGFloat(height - 1))))
-        } else {
-            guard x >= 0, x < CGFloat(width), y >= 0, y < CGFloat(height) else { return nil }
-            self.init(x: Int(x), y: Int(y))
-        }
+        return x.isFinite && y.isFinite ? CGPoint(x: x, y: y) : nil
     }
 }
 
 extension PixelBuffer {
     /// The pixel drawn under a canvas point when the image fills
-    /// `imageFrame`; nil off the image unless `clamped`.
-    nonisolated func pixel(at point: CGPoint, imageFrame: CGRect, clamped: Bool = false) -> PixelPoint? {
-        PixelPoint(canvas: point, imageFrame: imageFrame, width: width, height: height, clamped: clamped)
+    /// `imageFrame`; nil off the image.
+    nonisolated func pixel(at point: CGPoint, imageFrame: CGRect) -> PixelPoint? {
+        PixelPoint(canvas: point, imageFrame: imageFrame, width: width, height: height)
     }
 }
 
@@ -347,15 +348,29 @@ nonisolated struct PixelTwoPoint: Equatable, Sendable {
             : PixelPoint(x: start.x, y: pixel.y)
     }
 
-    /// A click: `pixel` is the one under it, nil off the image, and `nearest`
-    /// the image's pixel nearest to it, which an end may take. A start needs
-    /// the image. Returns true when the click set the end.
-    mutating func click(on pixel: PixelPoint?, nearest: PixelPoint?) -> Bool {
-        if let start, end == nil, let nearest {
-            end = Self.lockedEnd(from: start, toward: nearest)
+    /// Where a line from `start` toward a canvas point ends, for the line that
+    /// follows the pointer and for the click that ends it alike. The axis comes
+    /// from the pointer's own direction, past the image's edge too (Sol's review),
+    /// and only then is the end held to the image along that axis.
+    static func end(from start: PixelPoint, toward point: CGPoint, imageFrame: CGRect,
+                    width: Int, height: Int) -> PixelPoint? {
+        guard let p = PixelPoint.unbounded(point, imageFrame: imageFrame, width: width, height: height) else { return nil }
+        if abs(p.x - CGFloat(start.x)) >= abs(p.y - CGFloat(start.y)) {
+            return PixelPoint(x: Int(min(max(p.x, 0), CGFloat(width - 1))), y: start.y)
+        }
+        return PixelPoint(x: start.x, y: Int(min(max(p.y, 0), CGFloat(height - 1))))
+    }
+
+    /// A click at a canvas point on an image of `width` by `height` pixels in
+    /// `imageFrame`. A start needs the image; an end takes `end(from:toward:)`.
+    /// Returns true when the click set the end.
+    mutating func click(at point: CGPoint, imageFrame: CGRect, width: Int, height: Int) -> Bool {
+        if let start, end == nil,
+           let end = Self.end(from: start, toward: point, imageFrame: imageFrame, width: width, height: height) {
+            self.end = end
             return true
         }
-        start = pixel
+        start = PixelPoint(canvas: point, imageFrame: imageFrame, width: width, height: height)
         end = nil
         return false
     }

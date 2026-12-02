@@ -69,11 +69,14 @@ struct PixelMeasureOverlay: View {
     private func twoPointLayer(_ buffer: PixelBuffer, size: CGSize) -> some View {
         let twoPoint = probe.twoPoint
         let resting = probe.measureRestPoint != nil
-        // The pixel a click takes: on the image to start, the nearest to end.
-        let pointerPixel = pointer.flatMap { buffer.pixel(at: $0, imageFrame: imageFrame, clamped: twoPoint.isPlacing) }
+        // The pixel a click takes: on the image to start, the click's own end to end.
         let target = twoPoint.isPlacing
-            ? twoPoint.start.flatMap { start in pointerPixel.map { PixelTwoPoint.lockedEnd(from: start, toward: $0) } }
-            : pointerPixel
+            ? twoPoint.start.flatMap { start in
+                pointer.flatMap {
+                    PixelTwoPoint.end(from: start, toward: $0, imageFrame: imageFrame, width: buffer.width, height: buffer.height)
+                }
+            }
+            : pointer.flatMap { buffer.pixel(at: $0, imageFrame: imageFrame) }
         let pointerLabelRoom = CGSize(width: twoPoint.isPlacing ? 130 : sensitivity == .sensitive ? 290 : 220, height: 20)
 
         if !twoPoint.isPlacing, !resting {

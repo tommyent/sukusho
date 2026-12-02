@@ -371,19 +371,20 @@ struct PixelMathTests {
     /// A 400 × 300 image shown at 800 × 600 from (40, 40): two canvas points a pixel.
     private static let twoPointFrame = CGRect(x: 40, y: 40, width: 800, height: 600)
 
-    /// Two-point clicks (sd-855v) land on whole pixels; an end may also take
-    /// the nearest pixel from off the image.
+    /// Two-point clicks (sd-855v) land on whole pixels; past the image's edge
+    /// a point keeps its column and row, for the end's direction.
     @Test func twoPointClicksSnapToWholePixels() {
-        func pixel(_ x: CGFloat, _ y: CGFloat, clamped: Bool = false) -> PixelPoint? {
-            PixelPoint(canvas: CGPoint(x: x, y: y), imageFrame: Self.twoPointFrame, width: 400, height: 300, clamped: clamped)
+        func pixel(_ x: CGFloat, _ y: CGFloat) -> PixelPoint? {
+            PixelPoint(canvas: CGPoint(x: x, y: y), imageFrame: Self.twoPointFrame, width: 400, height: 300)
         }
         #expect(pixel(40, 40) == PixelPoint(x: 0, y: 0))
         #expect(pixel(41.9, 41.9) == PixelPoint(x: 0, y: 0))
         #expect(pixel(42, 43.5) == PixelPoint(x: 1, y: 1))
         #expect(pixel(839.9, 639.9) == PixelPoint(x: 399, y: 299))
         #expect(pixel(840, 300) == nil && pixel(39.9, 300) == nil)
-        #expect(pixel(900, 20, clamped: true) == PixelPoint(x: 399, y: 0))
-        #expect(pixel(-50, 700, clamped: true) == PixelPoint(x: 0, y: 299))
+        #expect(PixelPoint.unbounded(CGPoint(x: 900, y: 20), imageFrame: Self.twoPointFrame, width: 400, height: 300)
+            == CGPoint(x: 430, y: -10))
+        #expect(PixelPoint.unbounded(CGPoint(x: 900, y: 20), imageFrame: .zero, width: 400, height: 300) == nil)
     }
 
     /// The end locks to the start's row or column, whichever the pointer is further along.
@@ -394,6 +395,30 @@ struct PixelMathTests {
         // A tie goes across.
         #expect(PixelTwoPoint.lockedEnd(from: start, toward: PixelPoint(x: 90, y: 110)) == PixelPoint(x: 90, y: 100))
         #expect(PixelTwoPoint.lockedEnd(from: start, toward: start) == start)
+    }
+
+    /// Past the image's edge the axis still follows the pointer, and only then
+    /// is the end held to the image (Sol's review: it used to turn 90°).
+    /// The line that follows the pointer and the click take the same end.
+    @Test func twoPointAxisPastTheImageEdge() {
+        // 100 × 100 pixels, a point a pixel.
+        let frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+        func end(_ start: PixelPoint, _ x: CGFloat, _ y: CGFloat) -> PixelPoint? {
+            PixelTwoPoint.end(from: start, toward: CGPoint(x: x, y: y), imageFrame: frame, width: 100, height: 100)
+        }
+        let start = PixelPoint(x: 98, y: 50)
+        // 72 pt right and 10 pt down: across, stopped at the last column.
+        #expect(end(start, 170.5, 60.5) == PixelPoint(x: 99, y: 50))
+        #expect(PixelRuler(from: start, to: PixelPoint(x: 99, y: 50), width: 100, height: 100,
+                           imageFrame: frame, pixelsPerPoint: 1).pixels == 2)
+        // Far below and a little left: down, stopped at the last row.
+        #expect(end(PixelPoint(x: 50, y: 98), 40.5, 400.5) == PixelPoint(x: 50, y: 99))
+        // Up and left past the corner, further up than left: up its column to row 0.
+        #expect(end(PixelPoint(x: 5, y: 5), -20, -60) == PixelPoint(x: 5, y: 0))
+        var measure = PixelTwoPoint()
+        _ = measure.click(at: CGPoint(x: 98.5, y: 50.5), imageFrame: frame, width: 100, height: 100)
+        let ended = measure.click(at: CGPoint(x: 170.5, y: 60.5), imageFrame: frame, width: 100, height: 100)
+        #expect(ended && measure.end == end(start, 170.5, 60.5))
     }
 
     /// Both end pixels count, as the edge ruler counts its run, in pt and px.
@@ -424,32 +449,37 @@ struct PixelMathTests {
     /// The first click starts on the image, the second ends at the nearest
     /// pixel, the next starts again, and Escape clears either.
     @Test func twoPointClicksAndEscape() {
+        // Canvas points on the 400 × 300 image at two points a pixel.
+        func click(_ measure: inout PixelTwoPoint, _ x: CGFloat, _ y: CGFloat) -> Bool {
+            measure.click(at: CGPoint(x: x, y: y), imageFrame: Self.twoPointFrame, width: 400, height: 300)
+        }
         let start = PixelPoint(x: 100, y: 100)
         var measure = PixelTwoPoint()
         // Mutating calls stay out of #expect, which can't take them.
-        var ended = measure.click(on: nil, nearest: PixelPoint(x: 0, y: 0))
+        var ended = click(&measure, 20, 20)
         #expect(!ended && measure.start == nil)
-        ended = measure.click(on: start, nearest: start)
-        #expect(!ended && measure.isPlacing)
-        ended = measure.click(on: nil, nearest: PixelPoint(x: 399, y: 120))
+        ended = click(&measure, 241, 241)
+        #expect(!ended && measure.isPlacing && measure.start == start)
+        // Past the right edge: across, at the last column.
+        ended = click(&measure, 900, 280)
         #expect(ended && measure.start == start && measure.end == PixelPoint(x: 399, y: 100) && !measure.isPlacing)
-        ended = measure.click(on: PixelPoint(x: 5, y: 6), nearest: PixelPoint(x: 5, y: 6))
+        ended = click(&measure, 51, 53)
         #expect(!ended && measure.start == PixelPoint(x: 5, y: 6) && measure.end == nil)
         // Escape while placing.
         var cleared = measure.clear()
         #expect(cleared && measure == PixelTwoPoint())
         // Escape after the end, then nothing is left for the next Escape, which leaves Measure.
-        _ = measure.click(on: start, nearest: start)
-        ended = measure.click(on: PixelPoint(x: 100, y: 200), nearest: PixelPoint(x: 100, y: 200))
+        _ = click(&measure, 241, 241)
+        ended = click(&measure, 241, 441)
         #expect(ended && measure.end == PixelPoint(x: 100, y: 200))
         cleared = measure.clear()
         #expect(cleared && measure == PixelTwoPoint())
         cleared = measure.clear()
         #expect(!cleared)
         // A click off the image after a finished measurement clears it too.
-        _ = measure.click(on: start, nearest: start)
-        _ = measure.click(on: start, nearest: start)
-        ended = measure.click(on: nil, nearest: start)
+        _ = click(&measure, 241, 241)
+        _ = click(&measure, 241, 241)
+        ended = click(&measure, 20, 20)
         #expect(!ended && measure == PixelTwoPoint())
     }
 }

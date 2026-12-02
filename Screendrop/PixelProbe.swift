@@ -126,8 +126,7 @@ final class PixelProbe {
     /// the second the end, and VoiceOver reads the result once.
     func placeMeasurePoint(at location: CGPoint, imageFrame: CGRect) {
         guard let buffer else { return }
-        let ended = twoPoint.click(on: buffer.pixel(at: location, imageFrame: imageFrame),
-                                   nearest: buffer.pixel(at: location, imageFrame: imageFrame, clamped: true))
+        let ended = twoPoint.click(at: location, imageFrame: imageFrame, width: buffer.width, height: buffer.height)
         measureRestPoint = ended ? location : nil
         guard ended, let start = twoPoint.start, let end = twoPoint.end else { return }
         let pixels = PixelRuler(from: start, to: end, width: buffer.width, height: buffer.height,
