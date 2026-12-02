@@ -1650,6 +1650,10 @@ enum CaptureLibrarySidebarSelection: Hashable {
 
     /// Shows a page, as a click on its sidebar row does; the command palette's Go to too.
     static func show(_ selection: Self?) {
+        if selection == .cloud && !CloudUploader.shared.isConfigured {
+            SettingsWindowController.show(tab: .cloud)
+            return
+        }
         guard selection != current else { return }
         let model = CaptureLibraryModel.shared, cloud = CloudLibraryModel.shared, clipboard = ClipboardHistoryModel.shared
         if QuickLookPreviewPresenter.followsLibrary { QuickLookPreviewPresenter.dismiss() }
