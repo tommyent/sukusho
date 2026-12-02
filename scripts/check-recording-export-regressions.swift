@@ -64,6 +64,152 @@ struct RecordingExportRegressionChecks {
         return bytes
     }
 
+    static func damagedFragment(in directory: URL) async throws -> URL {
+        let live = directory.appendingPathComponent("fragment-writer.mov")
+        let writer = try AVAssetWriter(outputURL: live, fileType: .mov)
+        writer.movieFragmentInterval = CMTime(value: 1, timescale: 2)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 180,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoMaxKeyFrameIntervalKey: 1, AVVideoAllowFrameReorderingKey: false
+            ],
+        ])
+        let attributes = CVPixelBufferCreationAttributes(pixelFormatType: .init(rawValue: kCVPixelFormatType_32ARGB),
+                                                       size: .init(width: 320, height: 180))
+        let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: attributes)
+        try writer.start()
+        defer { if writer.status == .writing { writer.cancelWriting() } }
+        writer.startSession(atSourceTime: .zero)
+        for tick in Array(0...8) + [38] + (0..<48).map({ 40 + $0 * 4 }) {
+            var pixels = try CVMutablePixelBuffer(attributes)
+            pixels.accessUnsafeMutableRawPlaneBytes { planes in
+                let bytes = planes[0].bytes
+                if tick == 38 {
+                    var random: UInt32 = 13
+                    for index in bytes.indices {
+                        random = 1664525 &* random &+ 1013904223
+                        bytes[index] = UInt8(truncatingIfNeeded: random >> 24)
+                    }
+                } else {
+                    let color: UInt32 = tick < 3 ? 0xff0000ff : 0x0000ffff
+                    for index in stride(from: 0, to: bytes.count, by: 4) {
+                        bytes.storeBytes(of: color.littleEndian, toByteOffset: index, as: UInt32.self)
+                    }
+                }
+            }
+            try await receiver.append(CVReadOnlyPixelBuffer(pixels), with: CMTime(value: Int64(tick), timescale: 10))
+        }
+
+        func truncate(_ snapshot: Data) -> Data? {
+            var offset = 0
+            var largeSampleStart: Int?
+            while offset + 8 <= snapshot.count {
+                let size = snapshot[offset..<(offset + 4)].reduce(0) { ($0 << 8) | Int($1) }
+                guard size >= 8, size <= snapshot.count - offset else { break }
+                let end = offset + size
+                switch String(decoding: snapshot[(offset + 4)..<(offset + 8)], as: UTF8.self) {
+                case "mdat" where size > 8192:
+                    largeSampleStart = offset + 8
+                case "moof":
+                    if let start = largeSampleStart, snapshot.count - end >= 4096 {
+                        // An ordinary EOF cut loses the last fragment index and looks
+                        // like clean EOF to AVFoundation. Keep this index and damage
+                        // the indexed sample so the reader fails after its good prefix.
+                        var truncated = Data(snapshot.prefix(end))
+                        truncated.replaceSubrange(start..<(start + 4096), with: repeatElement(UInt8.max, count: 4096))
+                        return truncated
+                    }
+                    largeSampleStart = nil
+                default: break
+                }
+                offset = end
+            }
+            return nil
+        }
+
+        var damaged: Data?
+        for _ in 0..<100 {
+            // AVAssetWriter consolidates the fragments when it finishes. A
+            // crash leaves the on-disk snapshot from before finalization.
+            damaged = try truncate(Data(contentsOf: live))
+            if damaged != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        receiver.finish()
+        await writer.finishWriting()
+        guard let damaged else { throw Failure(description: "Writer did not emit an indexed tail fragment") }
+        let url = directory.appendingPathComponent("fragment-damaged.mov")
+        try damaged.write(to: url)
+        return url
+    }
+
+    static func damagedTailExports(in directory: URL) async throws {
+        let damaged = try await damagedFragment(in: directory)
+        let asset = AVURLAsset(url: damaged)
+        guard let video = try await asset.loadTracks(withMediaType: .video).first else {
+            throw Failure(description: "Damaged fixture lost its video track")
+        }
+        func verifyReadablePrefix(in asset: AVAsset, track: AVAssetTrack, range: CMTimeRange? = nil) throws {
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ])
+            reader.add(output)
+            if let range { reader.timeRange = range }
+            try check(reader.startReading(), "Damaged fixture failed to open")
+            var lastGoodFrame: TimeInterval?
+            while let sample = output.copyNextSampleBuffer() {
+                lastGoodFrame = sample.presentationTimeStamp.seconds
+            }
+            try check(reader.status == .failed && lastGoodFrame.map { (0.3...0.8).contains($0) } == true,
+                      "Fixture must fail after the red frames. Last frame \(String(describing: lastGoodFrame)), status \(reader.status.rawValue)")
+        }
+        try verifyReadablePrefix(in: asset, track: video)
+        let timeline = RecordingClipTimeline(segments: [.init(sourceStart: 0, sourceEnd: 4)])
+        let (composition, timeMap) = try RecordingCompositionBuilder.makeVideoCompositionWithTimeMap(
+            videoTrack: video, timeline: timeline
+        )
+        guard let composedVideo = try await composition.loadTracks(withMediaType: .video).first else {
+            throw Failure(description: "Damaged fixture lost its composed video track")
+        }
+        try verifyReadablePrefix(in: composition, track: composedVideo, range: timeMap.timeRange)
+
+        let narration = directory.appendingPathComponent("fragment-narration.wav")
+        try audioTone(at: narration, frequency: 440, active: { (2...3.5).contains($0) })
+        let healthy = directory.appendingPathComponent("fragment-healthy.mov")
+        try await movie(at: healthy)
+        var style = RecordingStudioStyle()
+        style.padding = 0; style.shadow = 0; style.cornerRadius = 0
+        var settings = VideoCompressionSettings()
+        settings.frameRate = .fps30; settings.motionBlurEnabled = false
+        for asCamera in [false, true] {
+            let label = asCamera ? "camera" : "screen"
+            let configuration = RecordingStudioExporter.Configuration(
+                screenURL: asCamera ? healthy : damaged, cameraURL: asCamera ? damaged : nil, cameraOffset: 0,
+                style: style, viewportTimeline: .identity, pointerTimeline: nil, showsPressEffects: false,
+                keystrokeTimeline: nil, keystrokePlacement: .bottomCenter, subtitleTimeline: nil,
+                subtitleStyle: SubtitleBarStyle(), canvasSize: CGSize(width: 320, height: 180),
+                clipTimeline: timeline,
+                exportSettings: settings, audioReplacementURL: narration
+            )
+            let rendered: URL
+            do { rendered = try await RecordingStudioExporter().export(configuration) { _ in } }
+            catch { throw Failure(description: "Damaged \(label) export failed: \(error)") }
+            defer { try? FileManager.default.removeItem(at: rendered) }
+            let level = try await audioLevels(at: rendered, time: 2.5, length: 0.2, frequencies: [440])[0]
+            try check(level > 0.08, "Damaged \(label) export lost the late narration: \(level)")
+            let early = try await pixels(in: rendered, at: 1)
+            let late = try await pixels(in: rendered, at: 2.5)
+            let redPixels = stride(from: 0, to: early.count, by: 4).filter {
+                early[$0] > 170 && early[$0 + 1] < 70 && early[$0 + 2] < 70
+            }
+            try check(redPixels.count > 100 && redPixels.allSatisfy {
+                late[$0] > 150 && late[$0 + 1] < 85 && late[$0 + 2] < 85
+            }, "Damaged \(label) export did not hold the last red frame")
+            print("PASS: damaged \(label) tail holds the last frame and keeps narration at 2.5 s")
+        }
+    }
+
     static func difference(_ lhs: [UInt8], _ rhs: [UInt8]) throws -> Int {
         try check(lhs.count == rhs.count, "Render dimensions differ")
         return zip(lhs, rhs).count { abs(Int($0.0) - Int($0.1)) > 20 }
@@ -2620,6 +2766,10 @@ struct RecordingExportRegressionChecks {
         let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath()
         let support = ScreendropStorage.applicationSupportDirectory.resolvingSymlinksInPath().path
         try check(home == directory && support.hasPrefix(directory.path + "/"), "Foundation storage escaped isolated home")
+        if ProcessInfo.processInfo.environment["SCREENDROP_CHECK_DAMAGED_TAIL_ONLY"] == "1" {
+            try await damagedTailExports(in: directory)
+            return
+        }
         if ProcessInfo.processInfo.environment["SCREENDROP_CHECK_STUDIO_TEARDOWN_ONLY"] == "1" {
             try await studioTeardown(in: directory)
             return
@@ -2628,6 +2778,7 @@ struct RecordingExportRegressionChecks {
             try await musicDelivery(in: directory)
             return
         }
+        try await damagedTailExports(in: directory)
         try await cloudShareReplacementBanner(in: directory)
         try await cloudShareTitleAndDraft(in: directory)
         var securityFailures: [String] = []
