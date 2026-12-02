@@ -923,6 +923,7 @@ nonisolated final class RecordingCameraFrameFeed: @unchecked Sendable {
     private var pendingFrame: (buffer: CVPixelBuffer, time: TimeInterval)?
     private var lastScreenTime: TimeInterval?
     private var isFinished = false
+    private var hasDecodedFrame = false
 
     init?(url: URL?, offset: TimeInterval) async throws {
         guard let url else { return nil }
@@ -1004,6 +1005,7 @@ nonisolated final class RecordingCameraFrameFeed: @unchecked Sendable {
                 break
             }
             guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            hasDecodedFrame = true
             let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds + offset
             pendingFrame = (buffer: buffer, time: time)
         }
@@ -1015,6 +1017,7 @@ nonisolated final class RecordingCameraFrameFeed: @unchecked Sendable {
     }
 
     var failureError: Error? {
-        reader.status == .failed ? reader.error : nil
+        guard reader.status == .failed, !hasDecodedFrame else { return nil }
+        return reader.error ?? CocoaError(.fileReadCorruptFile)
     }
 }
