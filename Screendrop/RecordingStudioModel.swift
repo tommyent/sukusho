@@ -4302,12 +4302,6 @@ final class RecordingStudioModel {
         seek(to: target)
     }
 
-    /// Cue under the playhead right now, for highlighting the list row.
-    var activeSubtitleCue: RecordingSubtitleCue? {
-        guard let activeSubtitleCueID else { return nil }
-        return subtitleCues.first { $0.id == activeSubtitleCueID }
-    }
-
     // MARK: - Chapters
 
     var visibleChapters: [RecordingChapter] {
