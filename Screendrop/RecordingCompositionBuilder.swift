@@ -10,6 +10,7 @@ import CoreGraphics
 import CoreImage
 import CoreVideo
 import Foundation
+import OSLog
 import UniformTypeIdentifiers
 
 /// Resolved metadata and track handle for one video source (primary or imported).
@@ -903,6 +904,7 @@ nonisolated final class StudioMultiSourceRedactionCompositor: NSObject, AVVideoC
 /// backward jump cancels and restarts the reader near the target moment and
 /// drops the cached frame rather than freezing on later footage.
 nonisolated final class RecordingCameraFrameFeed: @unchecked Sendable {
+    private static let logger = Logger(subsystem: "com.fayazahmed.Screendrop", category: "StudioExport")
     private static let readerOutputSettings: [String: Any] = [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         // IOSurface-backed so the bubble scaler can read it on the GPU.
@@ -1002,6 +1004,10 @@ nonisolated final class RecordingCameraFrameFeed: @unchecked Sendable {
             }
             guard let sample = output.copyNextSampleBuffer() else {
                 isFinished = true
+                if hasDecodedFrame, reader.status == .failed {
+                    let error = reader.error ?? CocoaError(.fileReadCorruptFile)
+                    Self.logger.error("Studio export kept partial camera video: \(error.localizedDescription, privacy: .private)")
+                }
                 break
             }
             guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
