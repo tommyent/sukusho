@@ -428,6 +428,7 @@ nonisolated private final class CameraMovieWriter: @unchecked Sendable {
     private var outputURL: URL?
     private var isSessionStarted = false
     private var hasAppendedFrame = false
+    private var hasLoggedWriteFailure = false
     private var sessionStartTime: CMTime?
     private var isPaused = false
     private var pauseStartTime: CMTime?
@@ -510,6 +511,10 @@ nonisolated private final class CameraMovieWriter: @unchecked Sendable {
                       let videoInput = self.videoInput else {
                     return
                 }
+                guard assetWriter.status == .writing else {
+                    if assetWriter.status == .failed { self.logWriteFailure(assetWriter.error) }
+                    return
+                }
 
                 let sampleBuffer = sendable.sampleBuffer
                 let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
@@ -553,13 +558,21 @@ nonisolated private final class CameraMovieWriter: @unchecked Sendable {
                 }
                 if videoInput.append(retimed) {
                     self.hasAppendedFrame = true
+                } else {
+                    self.logWriteFailure(assetWriter.error)
                 }
             }
         }
     }
 
+    private func logWriteFailure(_ error: Error?) {
+        guard !hasLoggedWriteFailure else { return }
+        hasLoggedWriteFailure = true
+        NSLog("[Screendrop] Camera movie write failed: %@", String(describing: error ?? CocoaError(.fileWriteUnknown)))
+    }
+
     func finish() async -> CameraRecordingResult? {
-        await withCheckedContinuation { continuation in
+        let outcome: (result: CameraRecordingResult, failedFile: URL?)? = await withCheckedContinuation { continuation in
             writingQueue.async { [weak self] in
                 guard let self, let assetWriter = self.assetWriter else {
                     continuation.resume(returning: nil)
@@ -581,25 +594,51 @@ nonisolated private final class CameraMovieWriter: @unchecked Sendable {
                 )
 
                 guard assetWriter.status == .writing else {
-                    // No longer writing (it failed): skip finalization, as the
-                    // screen writer does, and leave whatever fragments reached
-                    // disk.
+                    if assetWriter.status == .failed { self.logWriteFailure(assetWriter.error) }
+                    let file = self.outputURL.flatMap {
+                        FileManager.default.fileExists(atPath: $0.path) ? $0 : nil
+                    }
                     self.reset()
-                    continuation.resume(returning: result)
+                    continuation.resume(returning: file.map { (result, $0) })
                     return
                 }
 
                 self.videoInput?.markAsFinished()
                 assetWriter.finishWriting {
-                    let succeeded = assetWriter.status == .completed
-                    if !succeeded, let outputURL = self.outputURL {
-                        try? FileManager.default.removeItem(at: outputURL)
+                    self.writingQueue.async {
+                        let completed = assetWriter.status == .completed
+                        if !completed { self.logWriteFailure(assetWriter.error) }
+                        // A failed finalization can still leave readable movie fragments.
+                        let file = self.outputURL.flatMap {
+                            FileManager.default.fileExists(atPath: $0.path) ? $0 : nil
+                        }
+                        self.reset()
+                        continuation.resume(returning: file.map { (result, completed ? nil : $0) })
                     }
-                    self.reset()
-                    continuation.resume(returning: succeeded ? result : nil)
                 }
             }
         }
+        guard let outcome else { return nil }
+        guard let url = outcome.failedFile else { return outcome.result }
+        if await Self.hasReadableVideo(at: url) { return outcome.result }
+
+        // Keep the original bytes for recovery without offering a broken track to Studio.
+        let unfinalized = url.deletingLastPathComponent().appendingPathComponent("camera-unfinalized.mov")
+        do { try FileManager.default.moveItem(at: url, to: unfinalized) }
+        catch { NSLog("[Screendrop] Could not set aside the unfinalized camera movie: %@", error.localizedDescription) }
+        return nil
+    }
+
+    private static func hasReadableVideo(at url: URL) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        guard let video = try? await asset.loadTracks(withMediaType: .video).first,
+              let reader = try? AVAssetReader(asset: asset) else { return false }
+        let output = AVAssetReaderTrackOutput(track: video, outputSettings: nil)
+        guard reader.canAdd(output) else { return false }
+        reader.add(output)
+        guard reader.startReading() else { return false }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        return output.copyNextSampleBuffer() != nil
     }
 
     func cancel() async {
@@ -625,6 +664,7 @@ nonisolated private final class CameraMovieWriter: @unchecked Sendable {
         outputURL = nil
         isSessionStarted = false
         hasAppendedFrame = false
+        hasLoggedWriteFailure = false
         sessionStartTime = nil
         isPaused = false
         pauseStartTime = nil
