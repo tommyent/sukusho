@@ -436,12 +436,6 @@ final class ScreenshotHistoryStore {
         saveMetadata()
     }
 
-    func reveal(_ item: ScreenshotHistoryItem) {
-        NSWorkspace.shared.activateFileViewerSelecting([
-            item.recordingSession?.directoryURL ?? item.url
-        ])
-    }
-
     /// Resolves a flattened recording URL back to its non-destructive project
     /// package. Every editor entry point uses this so overlay cards, History,
     /// and after-capture actions cannot accidentally open different editors.
