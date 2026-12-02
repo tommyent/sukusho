@@ -7120,6 +7120,9 @@ final class RecordingStudioModel {
         audioPeaks[Self.soundtrackPeaksKey] = nil
         for source in Array(audioPeakTasks.keys) {
             audioPeakTasks[source]?.keys.remove(Self.soundtrackPeaksKey)
+            if audioPeakTasks[source]?.keys.isEmpty == true {
+                audioPeakTasks.removeValue(forKey: source)?.task.cancel()
+            }
         }
     }
 
