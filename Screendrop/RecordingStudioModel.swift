@@ -334,7 +334,7 @@ final class RecordingStudioModel {
     /// recording's own audio and the soundtrack replacing it under
     /// `recordingPeaksKey` and `soundtrackPeaksKey`.
     private(set) var audioPeaks: [String: RecordingAudioWaveform] = [:]
-    private var audioPeakTasks: [String: Task<Void, Never>] = [:]
+    private var audioPeakTasks: [URL: (task: Task<Void, Never>, keys: Set<String>)] = [:]
     /// File names of audio clips whose files are missing or unreadable.
     private(set) var missingAudioClipFiles: Set<String> = []
     static let recordingPeaksKey = "\u{1}recording"
@@ -825,6 +825,7 @@ final class RecordingStudioModel {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var exportTask: Task<Void, Never>?
+    private var exportRunID: UUID?
     private var audioExportTask: Task<Void, Never>?
     private var replacementAudioTask: Task<Void, Never>?
     /// The screen movie's video track, kept from load so the player item
@@ -832,6 +833,7 @@ final class RecordingStudioModel {
     /// composition has to be assembled track by track.
     private var screenVideoTrack: AVAssetTrack?
     private var shareTask: Task<Void, Never>?
+    private var shareRunID: UUID?
     private var transcriptionTask: Task<Void, Never>?
     private var projectSaveTask: Task<Void, Never>?
     private var autosaveTask: Task<Void, Never>?
@@ -1351,8 +1353,7 @@ final class RecordingStudioModel {
         if replacementAudio?.url.lastPathComponent != document.replacementAudioFileName {
             replacementAudio = nil
             audioSources.replacement = []
-            audioPeaks[Self.soundtrackPeaksKey] = nil
-            audioPeakTasks.removeValue(forKey: Self.soundtrackPeaksKey)?.cancel()
+            discardSoundtrackPeaks()
         }
         audioClips = (document.audioClips ?? []).map { $0.sanitized() }
         hiddenLinkedAudio = (document.hiddenLinkedAudio ?? []).map { entry in
@@ -1449,6 +1450,7 @@ final class RecordingStudioModel {
         isLoaded = false
         StudioProjectRegistry.shared.unregister(self)
         exportTask?.cancel()
+        exportRunID = nil
         playerItemGate.invalidate()
         readyCutPlayerItem = nil
         activeTrimSourcePreviewTime = nil
@@ -1487,6 +1489,7 @@ final class RecordingStudioModel {
         replacementAudioTask?.cancel()
         cancelVoiceIsolation()
         cancelShare()
+        shareRunID = nil
         transcriptionTask?.cancel()
         projectSaveTask?.cancel()
         autosaveTask?.cancel()
@@ -1565,7 +1568,7 @@ final class RecordingStudioModel {
         soloAudioLane = nil
         selectedAudioClipID = nil
         selectedAudioClipIDs.removeAll()
-        for task in audioPeakTasks.values { task.cancel() }
+        for pending in audioPeakTasks.values { pending.task.cancel() }
         audioPeakTasks.removeAll()
         audioPeaks.removeAll()
         missingAudioClipFiles.removeAll()
@@ -1872,6 +1875,7 @@ final class RecordingStudioModel {
     }
 
     func seek(to time: TimeInterval) {
+        guard time.isFinite, duration.isFinite else { return }
         let clamped = min(max(time, 0), max(duration, 0))
         currentTime = clamped
         updateActiveTranscriptWord()
@@ -1886,6 +1890,7 @@ final class RecordingStudioModel {
     /// so hover skimming can preview a frame and cleanly hand back to the
     /// real playhead position afterward.
     private func movePlayers(to time: TimeInterval) {
+        guard time.isFinite, duration.isFinite else { return }
         let editorTime = min(max(time, 0), max(duration, 0))
         let target = CMTime(seconds: editorTime, preferredTimescale: StudioPlayback.seekTimescale)
         screenPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
@@ -4261,6 +4266,8 @@ final class RecordingStudioModel {
             FailureAlert.present(message: "The transcription could not be removed", error: error)
             return
         }
+        transcriptionTask?.cancel()
+        transcriptionTask = nil
         summary = nil
         summaryNote = nil
         captionTracks = []
@@ -6492,12 +6499,11 @@ final class RecordingStudioModel {
         let configuration: RecordingStudioExporter.Configuration?
         do { configuration = try makeAgentPromptConfiguration() }
         catch { exportState = .failed(error.localizedDescription); return }
-        let report: @Sendable (Double) -> Void = { [weak self] progress in
-            Task { @MainActor [weak self] in
-                if self?.exportState.isExporting == true { self?.exportState = .exporting(progress: progress) }
-            }
-        }
         startExportTask { [weak self] in
+            guard let runID = self?.exportRunID else { return }
+            let report: @Sendable (Double) -> Void = { [weak self] progress in
+                Task { @MainActor [weak self] in self?.updateExportProgress(progress, runID: runID) }
+            }
             self?.isExportingAgentPrompt = true
             defer { self?.isExportingAgentPrompt = false }
             do {
@@ -6552,10 +6558,11 @@ final class RecordingStudioModel {
             let suggestedFileName = exportSuggestedFileName
             let settings = exportSettings
             startExportTask { [weak self] in
+                guard let runID = self?.exportRunID else { return }
                 do {
                     let savedURL = try await Self.save(movie: cached, as: settings, suggestedFileName: suggestedFileName) { progress in
                         Task { @MainActor [weak self] in
-                            if self?.exportState.isExporting == true { self?.exportState = .exporting(progress: progress) }
+                            self?.updateExportProgress(progress, runID: runID)
                         }
                     }
                     RecordingExportNotifier.notifySuccess(fileURL: savedURL)
@@ -6586,14 +6593,16 @@ final class RecordingStudioModel {
         let dockProgressID = DockExportProgressCoordinator.shared.start()
 
         startExportTask { [weak self] in
+            guard let runID = self?.exportRunID else {
+                DockExportProgressCoordinator.shared.finish(dockProgressID)
+                return
+            }
             do {
                 let exporter = RecordingStudioExporter()
                 let report: @Sendable (Double) -> Void = { progress in
                     Task { @MainActor [weak self] in
                         DockExportProgressCoordinator.shared.update(dockProgressID, progress: progress)
-                        if self?.exportState.isExporting == true {
-                            self?.exportState = .exporting(progress: progress)
-                        }
+                        self?.updateExportProgress(progress, runID: runID)
                     }
                 }
                 let temporaryURL = try await exporter.export(configuration) { report($0 * renderShare) }
@@ -6627,11 +6636,20 @@ final class RecordingStudioModel {
         }
     }
 
+    private func updateExportProgress(_ progress: Double, runID: UUID) {
+        guard exportRunID == runID, exportState.isExporting else { return }
+        exportState = .exporting(progress: progress)
+    }
+
     func startExportTask(_ operation: @escaping @MainActor () async -> Void) {
-        guard exportTask == nil else { return }
+        guard exportTask == nil, !isTornDown else { return }
+        exportRunID = UUID()
         exportState = .exporting(progress: 0)
         exportTask = Task { [weak self] in
-            defer { self?.exportTask = nil }
+            defer {
+                self?.exportTask = nil
+                self?.exportRunID = nil
+            }
             await operation()
         }
     }
@@ -7081,23 +7099,33 @@ final class RecordingStudioModel {
     }
 
     private func loadPeaks(for fileName: String, url: URL) {
-        guard audioPeaks[fileName] == nil, audioPeakTasks[fileName] == nil else { return }
-        audioPeakTasks[fileName] = Task { [weak self] in
+        guard !isTornDown, audioPeaks[fileName] == nil else { return }
+        let source = url.standardizedFileURL
+        if audioPeakTasks[source] != nil {
+            audioPeakTasks[source]?.keys.insert(fileName)
+            return
+        }
+        let task = Task { [weak self] in
             let decode = Task.detached(priority: .utility) {
                 guard !Task.isCancelled else { return RecordingAudioWaveform.empty }
-                return await RecordingAudioPeaks.loadWaveform(url: url)
+                return await RecordingAudioPeaks.loadWaveform(url: source)
             }
             let waveform = await withTaskCancellationHandler {
                 await decode.value
             } onCancel: {
                 decode.cancel()
             }
-            guard let self, !Task.isCancelled, !self.isTornDown else { return }
-            self.audioPeakTasks[fileName] = nil
-            // A soundtrack replaced while this one was being read must not
-            // have its outline taken over by the old file's.
-            if fileName == Self.soundtrackPeaksKey, self.replacementAudio?.url != url { return }
-            self.audioPeaks[fileName] = waveform
+            guard let self, !Task.isCancelled, !self.isTornDown,
+                  let pending = self.audioPeakTasks.removeValue(forKey: source) else { return }
+            for key in pending.keys { self.audioPeaks[key] = waveform }
+        }
+        audioPeakTasks[source] = (task, [fileName])
+    }
+
+    private func discardSoundtrackPeaks() {
+        audioPeaks[Self.soundtrackPeaksKey] = nil
+        for source in Array(audioPeakTasks.keys) {
+            audioPeakTasks[source]?.keys.remove(Self.soundtrackPeaksKey)
         }
     }
 
@@ -7701,8 +7729,7 @@ final class RecordingStudioModel {
         sync: RecordingAudioSync?
     ) {
         replacementAudio = audio
-        audioPeaks[Self.soundtrackPeaksKey] = nil
-        audioPeakTasks.removeValue(forKey: Self.soundtrackPeaksKey)?.cancel()
+        discardSoundtrackPeaks()
         if let audio {
             replacementAudioReference = nil
             replacementAudioError = nil
@@ -7950,6 +7977,7 @@ final class RecordingStudioModel {
         shareState = cachedDeliverable == nil ? .rendering(progress: 0) : .uploading
 
         startShareTask { [weak self] in
+            guard let runID = self?.shareRunID else { return }
             // Bare (session-less) videos upload straight from the render's
             // temp file; whatever happens, it must not outlive the share.
             var temporaryUploadURL: URL?
@@ -7972,7 +8000,7 @@ final class RecordingStudioModel {
                         temporaryURL = try await RecordingStudioExporter().export(configuration) { progress in
                             Task { @MainActor [weak self] in
                                 DockExportProgressCoordinator.shared.update(dockProgressID, progress: progress)
-                                if case .rendering = self?.shareState {
+                                if self?.shareRunID == runID, case .rendering = self?.shareState {
                                     self?.shareState = .rendering(progress: progress)
                                 }
                             }
@@ -8041,11 +8069,13 @@ final class RecordingStudioModel {
     }
 
     func startShareTask(_ operation: @escaping @MainActor () async -> Void) {
-        guard shareTask == nil else { return }
+        guard shareTask == nil, !isTornDown else { return }
+        shareRunID = UUID()
         shareTask = Task { [weak self] in
             defer {
                 if Task.isCancelled, self?.shareState.isBusy == true { self?.shareState = .idle }
                 self?.shareTask = nil
+                self?.shareRunID = nil
             }
             await operation()
         }
