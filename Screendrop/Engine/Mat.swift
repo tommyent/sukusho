@@ -38,7 +38,8 @@ struct Mat: Equatable {
 
     var inverse: Mat {
         let denom = a * d - b * c
-        return Mat(
+        guard denom.isFinite, denom != 0 else { return .identity }
+        let inverse = Mat(
             d / denom,
             b / -denom,
             c / -denom,
@@ -46,6 +47,9 @@ struct Mat: Equatable {
             (d * e - c * f) / -denom,
             (b * e - a * f) / denom
         )
+        guard inverse.a.isFinite, inverse.b.isFinite, inverse.c.isFinite,
+              inverse.d.isFinite, inverse.e.isFinite, inverse.f.isFinite else { return .identity }
+        return inverse
     }
 
     func applyToPoint(_ p: Vec) -> Vec {

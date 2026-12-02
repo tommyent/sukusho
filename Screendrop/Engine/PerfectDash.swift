@@ -34,7 +34,8 @@ func perfectDashProps(
         return ([], 0)
     }
 
-    guard dashLength > 0 else { return ([], 0) }
+    guard totalLength.isFinite, strokeWidth.isFinite, dashLength.isFinite,
+          dashLength > 0, snap > 0 else { return ([], 0) }
 
     if !closed {
         switch start {
@@ -54,7 +55,8 @@ func perfectDashProps(
         }
     }
 
-    dashCount = Int(floor(totalLength / dashLength / (2 * ratio)))
+    guard let count = Int(exactly: floor(totalLength / dashLength / (2 * ratio))) else { return ([], 0) }
+    dashCount = count
     dashCount -= dashCount % snap
 
     if dashCount < 3 && style == .dashed {

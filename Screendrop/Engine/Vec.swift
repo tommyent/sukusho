@@ -81,10 +81,11 @@ struct Vec: Equatable, Hashable, Codable {
 
     /// The signed angle between two vectors treated as directions from the origin.
     static func angleBetween(_ a: Vec, _ b: Vec) -> Double {
-        let p = a.x * b.x + a.y * b.y
-        let n = ((a.x * a.x + a.y * a.y) * (b.x * b.x + b.y * b.y)).squareRoot()
-        let sign: Double = a.x * b.y - a.y * b.x < 0 ? -1 : 1
-        return sign * acos(clamp(p / n, -1, 1))
+        let aScale = max(abs(a.x), abs(a.y)), bScale = max(abs(b.x), abs(b.y))
+        guard a.isFinite, b.isFinite, aScale > 0, bScale > 0 else { return 0 }
+        let a = div(a, aScale), b = div(b, bScale)
+        let cross = a.x * b.y - a.y * b.x
+        return atan2(cross == 0 ? 0 : cross, a.x * b.x + a.y * b.y)
     }
 
     /// Rotate a vector about the origin.

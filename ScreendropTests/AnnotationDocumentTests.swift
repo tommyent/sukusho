@@ -3,6 +3,16 @@ import Testing
 
 @MainActor
 struct AnnotationDocumentTests {
+    @Test func degenerateGeometryProducesFiniteFallbacks() {
+        #expect(Mat.scale(0, 1).inverse == .identity)
+        #expect(Mat.translate(.infinity, 0).inverse == .identity)
+        #expect(getVerticesCountForArcLength(.infinity) == 8)
+        #expect(getVerticesCountForArcLength(200, spacing: 0) == 8)
+        #expect(perfectDashProps(totalLength: .greatestFiniteMagnitude, strokeWidth: 1, style: .dotted).dashes.isEmpty)
+        #expect(Vec.angleBetween(.zero, Vec(1, 0)) == 0)
+        #expect(Vec.angleBetween(Vec(1e300, 0), Vec(0, -1e300)) == -.pi / 2)
+    }
+
     private func withFiles(_ body: (URL, URL, URL) throws -> Void) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Screendrop-SidecarTests-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
