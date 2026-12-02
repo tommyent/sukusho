@@ -688,18 +688,20 @@ final class CloudUploader: NSObject {
         }
     }
 
-    /// One part, tried up to three times when the network drops, so a long
-    /// upload doesn't start over for one bad moment.
+    /// The same PUT can replace its own part in R2, so gateway and network
+    /// failures don't discard the parts the upload has already sent.
     nonisolated private static func sendPart(_ request: URLRequest, _ chunk: Data,
                                              progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> (Data, URLResponse) {
         var attempt = 1
         while true {
+            try Task.checkCancellation()
             do {
-                return try await CloudTransport.data(for: request, upload: chunk, onUpload: progress)
-            } catch let error as URLError where error.code != .cancelled && attempt < 3 {
-                attempt += 1
-                try await Task.sleep(for: .seconds(2 * attempt))
-            }
+                let result = try await CloudTransport.data(for: request, upload: chunk, onUpload: progress)
+                guard attempt < 3, let response = result.1 as? HTTPURLResponse,
+                      [502, 503, 504].contains(response.statusCode) else { return result }
+            } catch let error as URLError where error.code != .cancelled && attempt < 3 {}
+            attempt += 1
+            try await Task.sleep(for: .seconds(2 * attempt))
         }
     }
 
