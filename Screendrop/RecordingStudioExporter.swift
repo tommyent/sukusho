@@ -559,8 +559,10 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
                     writer: writer,
                     endTime: exportTimeRange.end
                 )
-                if !wroteAudio, let readerForAudio, readerForAudio.status == .failed {
-                    throw ExportError.readerFailed(readerForAudio.error)
+                if let readerForAudio, readerForAudio.status == .failed {
+                    let failure = ExportError.readerFailed(readerForAudio.error)
+                    guard wroteAudio else { throw failure }
+                    Self.logger.error("Studio export kept partial audio: \(failure.localizedDescription, privacy: .private)")
                 }
                 return nil
             }
