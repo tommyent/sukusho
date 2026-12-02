@@ -629,6 +629,7 @@ nonisolated private final class CameraMovieWriter: @unchecked Sendable {
         return nil
     }
 
+    @concurrent
     private static func hasReadableVideo(at url: URL) async -> Bool {
         let asset = AVURLAsset(url: url)
         guard let video = try? await asset.loadTracks(withMediaType: .video).first,
