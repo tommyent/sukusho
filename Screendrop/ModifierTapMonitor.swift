@@ -204,10 +204,8 @@ final class ModifierTapMonitor {
                       !self.sampleSecureInput(at: ProcessInfo.processInfo.systemUptime) else { return }
                 taps.forEach { self.onTap?($0) }
             }
-        case .keyDown:
-            if detector.keyDown(isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0, at: time) { armWhenQuiet() }
-        case .keyUp:
-            if detector.keyUp(at: time) { armWhenQuiet() }
+        case .keyDown, .keyUp:
+            if detector.keyEvent(event, at: time) { armWhenQuiet() }
         default:
             detector.interrupt()
         }

@@ -116,10 +116,10 @@ struct ModifierTapDetector {
     /// One reading of whether any key other than a modifier is down, reduced at once to a yes or no: which key is never
     /// kept, logged or used. Read only to arm (desk-lead, 2026-11-18: one yes-or-no reading at the end of the quiet
     /// stretch, since with key repeat off a held key sends no event at all).
-    static func otherKeyDown() -> Bool {
+    static func otherKeyDown(read: (CGEventSourceStateID, CGKeyCode) -> Bool = CGEventSource.keyState) -> Bool {
         (0..<128).contains { code in
             ModifierKeys.keys[code] == nil && code != kVK_Function && code != kVK_CapsLock
-                && CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(code))
+                && read(.hidSystemState, CGKeyCode(code))
         }
     }
 
@@ -147,6 +147,18 @@ struct ModifierTapDetector {
         isSecure = isOn
         eventsMissed(at: time)
         return true
+    }
+
+    /// A posted keystroke interrupts the current gesture. Only HID transitions can change how many keys remain held.
+    mutating func keyEvent(_ event: CGEvent?, at time: TimeInterval) -> Bool {
+        guard let event, event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue) else {
+            interrupt()
+            return false
+        }
+        if event.type == .keyDown {
+            return keyDown(isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0, at: time)
+        }
+        return keyUp(at: time)
     }
 
     /// Some other key went down. A repeat means one is held, even if it went down before watching started. Returns true

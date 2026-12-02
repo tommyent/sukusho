@@ -193,6 +193,44 @@ struct FlexibleShortcutsTests {
         #expect(detector.flagsChanged(keyCode: kVK_RightOption, flags: 0, at: 4.1) == [.once(keyCode: kVK_RightOption)])
     }
 
+    @Test func onlyHIDKeyStateCanBlockArming() {
+        let tab = CGKeyCode(kVK_Tab)
+        #expect(!ModifierTapDetector.otherKeyDown { source, key in
+            source == .combinedSessionState && key == tab
+        })
+        #expect(ModifierTapDetector.otherKeyDown { source, key in
+            source == .hidSystemState && key == tab
+        })
+        #expect(!ModifierTapDetector.otherKeyDown { _, key in key == kVK_Command })
+    }
+
+    @Test func postedKeysInterruptGesturesWithoutChangingHeldKeys() throws {
+        let session = try #require(CGEventSource(stateID: .combinedSessionState))
+        let hid = try #require(CGEventSource(stateID: .hidSystemState))
+        func tab(_ source: CGEventSource, down: Bool) throws -> CGEvent {
+            try #require(CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Tab), keyDown: down))
+        }
+        var detector = ModifierTapDetector.startingAt(0, quiet: 0.7)
+        _ = detector.keyEvent(try tab(session, down: true), at: 0.8)
+        #expect(detector.canArm(at: 0.9))
+        detector.arm(readFrom: 0.9, to: 0.9)
+        _ = detector.flagsChanged(keyCode: kVK_Command, flags: command, at: 1)
+        _ = detector.keyEvent(try tab(session, down: true), at: 1.04)
+        #expect(detector.flagsChanged(keyCode: kVK_Command, flags: 0, at: 1.1).isEmpty)
+        _ = detector.flagsChanged(keyCode: kVK_Command, flags: command, at: 2)
+        #expect(detector.flagsChanged(keyCode: kVK_Command, flags: 0, at: 2.1) == [.once(keyCode: kVK_Command)])
+        _ = detector.flagsChanged(keyCode: kVK_Command, flags: command, at: 2.2)
+        #expect(detector.flagsChanged(keyCode: kVK_Command, flags: 0, at: 2.3).contains(.twice(keyCode: kVK_Command)))
+
+        _ = detector.keyEvent(try tab(hid, down: true), at: 3)
+        _ = detector.keyEvent(try tab(session, down: false), at: 3.1)
+        _ = detector.flagsChanged(keyCode: kVK_Command, flags: command, at: 3.2)
+        #expect(detector.flagsChanged(keyCode: kVK_Command, flags: 0, at: 3.3).isEmpty)
+        _ = detector.keyEvent(try tab(hid, down: false), at: 3.4)
+        _ = detector.flagsChanged(keyCode: kVK_Command, flags: command, at: 4)
+        #expect(detector.flagsChanged(keyCode: kVK_Command, flags: 0, at: 4.1) == [.once(keyCode: kVK_Command)])
+    }
+
     /// A key held since before watching started shows only by repeating; its release brings taps back.
     @Test func aRepeatingKeyCountsAsHeld() {
         var detector = ModifierTapDetector()

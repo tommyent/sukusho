@@ -103,7 +103,7 @@ final class HotkeyShortcutRecorder {
             }
             return event
         case .keyDown:
-            if taps.keyDown(isRepeat: event.isARepeat, at: event.timestamp) { armWhenQuiet() }
+            if taps.keyEvent(event.cgEvent, at: event.timestamp) { armWhenQuiet() }
             // A repeat only counts as a key held: it never records, refuses or cancels.
             guard let shortcut = HotkeyShortcut.recording(
                 keyCode: Int(event.keyCode), flags: event.modifierFlags, isRepeat: event.isARepeat
@@ -120,7 +120,7 @@ final class HotkeyShortcutRecorder {
             finish(with: shortcut)
             return nil
         case .keyUp:
-            if taps.keyUp(at: event.timestamp) { armWhenQuiet() }
+            if taps.keyEvent(event.cgEvent, at: event.timestamp) { armWhenQuiet() }
             return event
         default:
             // A click or a scroll isn't part of a shortcut, and ends a tap; it still does what it does.
