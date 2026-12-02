@@ -71,20 +71,7 @@ nonisolated final class TeleprompterSpeechEngine: @unchecked Sendable {
         let (inputSequence, inputContinuation) = AsyncStream<AnalyzerInput>.makeStream()
         let analyzer = SpeechAnalyzer(modules: [transcriber])
 
-        let alreadyFinished: Bool = lock.withLock {
-            guard !isFinished else { return true }
-            self.continuation = inputContinuation
-            self.analyzerFormat = format
-            self.analyzer = analyzer
-            return false
-        }
-        if alreadyFinished {
-            // The recording ended while the model was still downloading.
-            inputContinuation.finish()
-            return
-        }
-
-        analysisTask = Task { [matcher, onProgress] in
+        let task = Task { [matcher, onProgress] in
             // Finalized segments accumulate; the volatile tail is replaced on
             // every update. Matching reruns over the whole history so revised
             // guesses converge instead of compounding.
@@ -100,6 +87,7 @@ nonisolated final class TeleprompterSpeechEngine: @unchecked Sendable {
 
             do {
                 for try await result in transcriber.results {
+                    guard !Task.isCancelled else { return }
                     let words = TeleprompterScriptText.normalizedWords(
                         String(result.text.characters)
                     )
@@ -114,6 +102,20 @@ nonisolated final class TeleprompterSpeechEngine: @unchecked Sendable {
                 // Recognition died; the prompter stays put and the recording
                 // is unaffected.
             }
+        }
+
+        let started: Bool = lock.withLock {
+            guard !isFinished else { return false }
+            self.continuation = inputContinuation
+            self.analyzerFormat = format
+            self.analyzer = analyzer
+            self.analysisTask = task
+            return true
+        }
+        guard started else {
+            inputContinuation.finish()
+            task.cancel()
+            return
         }
 
         try await analyzer.start(inputSequence: inputSequence)
@@ -152,10 +154,8 @@ nonisolated final class TeleprompterSpeechEngine: @unchecked Sendable {
             return values
         }
         continuation?.finish()
-        Task {
-            await analyzer?.cancelAndFinishNow()
-            task?.cancel()
-        }
+        task?.cancel()
+        Task { await analyzer?.cancelAndFinishNow() }
     }
 
     // MARK: - Audio plumbing
