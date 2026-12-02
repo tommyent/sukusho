@@ -528,9 +528,10 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
         let writerAudioInput = audioInput
 
         let readerForAudio = audioReader
-        let renderedFrames = try await withThrowingTaskGroup(of: Int.self) { group in
+        let videoEnd = try await withThrowingTaskGroup(of: CMTime?.self) { group in
             group.addTask {
-                let frames = try await self.pumpVideo(
+                let end = try await self.pumpVideo(
+                    reader: screenReader,
                     output: videoOutput,
                     input: videoInput,
                     writer: writer,
@@ -542,40 +543,39 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
                     timing: timing,
                     progress: progress
                 )
-                if screenReader.status == .failed {
-                    throw ExportError.readerFailed(screenReader.error)
-                }
                 if let cameraFailure = cameraFeed?.failureError {
                     throw ExportError.readerFailed(cameraFailure)
                 }
                 if let videoOverlayFailure = videoOverlayFeed?.failureError {
                     throw ExportError.readerFailed(videoOverlayFailure)
                 }
-                guard frames > 0 else { throw ExportError.readerFailed(nil) }
-                return frames
+                guard let end else { throw ExportError.readerFailed(screenReader.error) }
+                return end
             }
             group.addTask {
-                try await self.pumpAudio(
+                let wroteAudio = try await self.pumpAudio(
                     output: screenAudioOutput,
                     input: writerAudioInput,
                     writer: writer,
                     endTime: exportTimeRange.end
                 )
-                if let readerForAudio, readerForAudio.status == .failed {
+                if !wroteAudio, let readerForAudio, readerForAudio.status == .failed {
                     throw ExportError.readerFailed(readerForAudio.error)
                 }
-                return 0
+                return nil
             }
-            var frames = 0
-            while let result = try await group.next() { frames += result }
-            return frames
+            var videoEnd = exportTimeRange.end
+            while let result = try await group.next() {
+                if let result { videoEnd = result }
+            }
+            return videoEnd
         }
-        guard renderedFrames > 0 else { throw ExportError.readerFailed(nil) }
 
         withExtendedLifetime((preparedAudio, retainedImportedSources)) {}
 
         try Self.checkWriting(writer)
-        writer.endSession(atSourceTime: exportTimeRange.end)
+        let endTime = screenReader.status == .failed ? CMTimeMinimum(videoEnd, exportTimeRange.end) : exportTimeRange.end
+        writer.endSession(atSourceTime: endTime)
         await withCheckedContinuation { continuation in
             writer.finishWriting {
                 continuation.resume()
@@ -589,6 +589,7 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
     }
 
     private func pumpVideo(
+        reader: AVAssetReader,
         output: AVAssetReaderOutput,
         input: AVAssetWriterInput,
         writer: AVAssetWriter,
@@ -599,7 +600,7 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
         timeMap: StudioCompositionTimeMap,
         timing: RecordingExportTiming,
         progress: @escaping @Sendable (Double) -> Void
-    ) async throws -> Int {
+    ) async throws -> CMTime? {
         // Render on a fixed output clock, not per source frame. Screen
         // captures only contain frames where pixels changed, so a static
         // screen has second-long gaps - but the virtual camera animates
@@ -631,6 +632,7 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
 
         var currentSample: DecodedSample?
         var pending = nextSourceFrame()
+        var lastWrittenEnd: CMTime?
         var previousSegmentID: UUID?
         var renderSeconds = 0.0
         var writerWaitSeconds = 0.0
@@ -665,6 +667,7 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
             if !adaptor.append(begun.destination, withPresentationTime: timing.presentationTime(forFrame: index)) {
                 throw ExportError.writerFailed(writer.error)
             }
+            lastWrittenEnd = timing.presentationTime(forFrame: index + 1)
             if index % 10 == 0 {
                 progress(min(0.98, Double(index) / Double(frameCount)))
             }
@@ -688,6 +691,11 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
             while let sample = pending, CMTimeCompare(sample.pts, editorCMTime) <= 0 {
                 currentSample = sample
                 pending = nextSourceFrame()
+            }
+            let damagedTail = pending == nil && reader.status == .failed
+            if damagedTail, let currentSample,
+               editorTime >= currentSample.pts.seconds + timing.frameInterval {
+                break
             }
 
             // Select ONLY a sample whose own provenance belongs to this cut's
@@ -715,7 +723,7 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
                     at: editorCMTime,
                     frameDuration: timing.frameInterval
                 )
-                if CMTimeCompare(selectedSample.pts, editorCMTime) > 0 {
+                if damagedTail || CMTimeCompare(selectedSample.pts, editorCMTime) > 0 {
                     // After a cut, the next decoded sample can appear before its timestamp.
                     let sample = provenance.sourceInterval(at: selectedSample.pts, frameDuration: timing.frameInterval)
                     redactionInterval = (min(tick.start, sample.start), max(tick.end, sample.end))
@@ -772,7 +780,7 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
             try await finishAndAppend(previous.frame, at: previous.index)
         }
         input.markAsFinished()
-        return renderedFrames
+        return lastWrittenEnd
     }
 
     private func pumpAudio(
@@ -780,9 +788,10 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
         input: AVAssetWriterInput?,
         writer: AVAssetWriter,
         endTime: CMTime
-    ) async throws {
-        guard let output, let input else { return }
+    ) async throws -> Bool {
+        guard let output, let input else { return false }
 
+        var wroteAudio = false
         while true {
             try Self.checkWriting(writer)
             guard let sampleBuffer = output.copyNextSampleBuffer() else { break }
@@ -794,8 +803,10 @@ nonisolated final class RecordingStudioExporter: @unchecked Sendable {
             if !input.append(sampleBuffer) {
                 throw ExportError.writerFailed(writer.error)
             }
+            wroteAudio = true
         }
         input.markAsFinished()
+        return wroteAudio
     }
 
     private static func temporaryOutputURL(container: VideoExportContainer) -> URL {
