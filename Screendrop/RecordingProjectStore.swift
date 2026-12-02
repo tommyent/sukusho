@@ -22,7 +22,7 @@ nonisolated struct RecordingProjectSummary: Identifiable, Equatable, Sendable {
     /// Autosaved edits sitting on top of the saved state.
     var hasUnsavedDraft: Bool
     var lastOpenedAt: Date?
-    /// Makes summaries unequal after edits so Library refreshes thumbnails even when size and draft status stay unchanged.
+    /// Makes summaries unequal after edits so Library refreshes thumbnails even when draft status stays unchanged.
     var lastEditedAt: Date?
 
     var id: URL { session.directoryURL }
