@@ -3,6 +3,17 @@ import Foundation
 import Testing
 
 struct StudioTimelineBlocksTests {
+    @Test @MainActor func timelineScaleRejectsNonfiniteGeometry() {
+        let scale = StudioTimelineScale(viewportWidth: 500, duration: 100, zoom: 2)
+        #expect(scale.x(for: .nan) == 0)
+        #expect(scale.time(forX: .infinity) == 0)
+        #expect(scale.x(for: 100) == scale.contentWidth)
+        #expect(scale.time(forX: 500) == 50)
+        let invalid = StudioTimelineScale(viewportWidth: 500, duration: 100, zoom: .infinity)
+        #expect(invalid.x(for: 20) == 0)
+        #expect(invalid.time(forX: 400) == 0)
+    }
+
     // MARK: - Drag thresholds
 
     @Test @MainActor func editKindThresholdsSeparateMoveFromTrim() {

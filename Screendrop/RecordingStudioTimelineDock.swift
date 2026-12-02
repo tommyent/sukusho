@@ -1428,7 +1428,8 @@ private struct StudioTimelineMarkers: View {
     private static let flagColor = Color(nsColor: .systemCyan)
 
     var body: some View {
-        let entries = model.markerEditorTimes
+        var seenIDs: Set<UUID> = []
+        let entries = model.markerEditorTimes.filter { seenIDs.insert($0.marker.id).inserted }
         GeometryReader { proxy in
             ZStack(alignment: .topLeading) {
                 ForEach(entries, id: \.marker.id) { entry in

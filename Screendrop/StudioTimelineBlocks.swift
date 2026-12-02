@@ -34,11 +34,15 @@ struct StudioTimelineScale: Equatable {
     var zoom: Double
 
     var contentWidth: CGFloat {
-        max(viewportWidth, viewportWidth * CGFloat(zoom))
+        let zoomedWidth = viewportWidth * CGFloat(zoom)
+        guard viewportWidth.isFinite, viewportWidth > 0, zoomedWidth.isFinite else { return 0 }
+        return max(viewportWidth, zoomedWidth)
     }
 
     var pointsPerSecond: CGFloat {
-        duration > 0 ? contentWidth / CGFloat(duration) : 0
+        guard duration.isFinite, duration > 0 else { return 0 }
+        let scale = contentWidth / CGFloat(duration)
+        return scale.isFinite ? scale : 0
     }
 
     var secondsPerPoint: Double {
@@ -50,7 +54,7 @@ struct StudioTimelineScale: Equatable {
     }
 
     var maxZoom: Double {
-        guard duration > 0, viewportWidth > 1 else { return 1 }
+        guard duration.isFinite, duration > 0, viewportWidth.isFinite, viewportWidth > 1 else { return 1 }
         let widest = min(
             Self.maximumContentWidth,
             Self.maximumPointsPerSecond * CGFloat(duration)
@@ -59,13 +63,14 @@ struct StudioTimelineScale: Equatable {
     }
 
     func x(for time: TimeInterval) -> CGFloat {
-        guard duration > 0 else { return 0 }
-        return CGFloat(min(max(time, 0), duration)) * pointsPerSecond
+        guard time.isFinite, duration.isFinite, duration > 0 else { return 0 }
+        return CGFloat(min(max(time, 0), duration) / duration) * contentWidth
     }
 
     func time(forX x: CGFloat) -> TimeInterval {
-        guard pointsPerSecond > 0 else { return 0 }
-        return min(max(Double(x / pointsPerSecond), 0), duration)
+        let width = contentWidth
+        guard x.isFinite, width > 0, duration.isFinite, duration > 0 else { return 0 }
+        return Double(min(max(x, 0), width) / width) * duration
     }
 
     /// Editor time span currently on screen, padded a little so lane content
@@ -766,13 +771,16 @@ where Item.ID == UUID {
         height - StudioBlockMetrics.inset * 2
     }
 
+    private var distinctBlocks: [StudioLaneBlock<Item>] {
+        var seen: Set<StudioLaneBlockID> = []
+        return Array(blocks.reversed().filter { seen.insert($0.id).inserted }.reversed())
+    }
+
     var body: some View {
-        let frames = Dictionary(
-            blocks.map {
-                ($0.id, StudioBlockFrame(editorStart: $0.editorStart, editorEnd: $0.editorEnd, scale: scale))
-            },
-            uniquingKeysWith: { _, latest in latest }
-        )
+        let blocks = distinctBlocks
+        let frames = Dictionary(uniqueKeysWithValues: blocks.map {
+            ($0.id, StudioBlockFrame(editorStart: $0.editorStart, editorEnd: $0.editorEnd, scale: scale))
+        })
         let selectedBlocks = blocks.filter { $0.item.id == selectedID }
 
         ZStack(alignment: .topLeading) {
@@ -916,7 +924,7 @@ where Item.ID == UUID {
 
     private func hitTester(_ frames: [StudioLaneBlockID: StudioBlockFrame]) -> StudioBlockHitTester {
         StudioBlockHitTester(
-            entries: blocks.compactMap { block in
+            entries: distinctBlocks.compactMap { block in
                 frames[block.id].map { .init(id: block.item.id, frame: $0, allowsTrim: block.allowsTrim) }
             },
             selectedID: selectedID
@@ -966,6 +974,7 @@ where Item.ID == UUID {
     private func begin(at x: CGFloat, frames: [StudioLaneBlockID: StudioBlockFrame]) {
         model.pause()
         let target = hitTester(frames).target(atX: x)
+        let blocks = distinctBlocks
         if let id = target.blockID,
            let block = blocks.last(where: { block in
                guard block.item.id == id, let frame = frames[block.id] else { return false }
