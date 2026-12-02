@@ -390,7 +390,7 @@ final class CaptureLibraryModel {
     private func publish(_ visible: [CaptureLibraryItem]) {
         if visible != visibleItems {
             visibleItems = visible
-            visibleIndices = Dictionary(uniqueKeysWithValues: visible.enumerated().map { ($0.element.id, $0.offset) })
+            visibleIndices = Dictionary(visible.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
             contentRevision &+= 1
         }
         selection.formIntersection(Set(visibleIndices.keys))
@@ -468,10 +468,13 @@ nonisolated enum CaptureLibraryScanner {
                 savedAt: metadata?.librarySavedAt ?? rows.compactMap(\.librarySavedAt).max()
             ))
         }
+        var seenIDs: Set<UUID> = []
         for row in history where row.sessionPath == nil {
             guard !Task.isCancelled else { return ([], false) }
             let url = historyDirectory.appendingPathComponent(row.fileName)
-            guard let modified = ScreendropStorage.fileMetadata(at: url, requireTarget: true)?.modified else { continue }
+            guard !seenIDs.contains(row.id),
+                  let modified = ScreendropStorage.fileMetadata(at: url, requireTarget: true)?.modified else { continue }
+            seenIDs.insert(row.id)
             entries.append(CaptureLibraryItem(
                 id: row.id.uuidString, historyIDs: [row.id], name: row.name, customName: row.customName, fileURL: url, session: nil,
                 createdAt: row.createdAt, modifiedAt: max(modified, row.modifiedAt), pixelWidth: row.width,
