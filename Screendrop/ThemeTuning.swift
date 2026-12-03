@@ -53,6 +53,11 @@ nonisolated struct ThemeTuning: Codable, Equatable, Sendable {
     /// check-theme-tuner.sh's probe for the tuner in a binary: 16 bytes or more, so it's a C string there.
     static let key = "ThemeTunerChipValues"
 
+    /// The theme in the Light or Dark slot the Theme Tuner is editing, regardless of forced Mode.
+    static func editedTheme(in theme: SurfaceTheme, dark: Bool) -> AppTheme {
+        AppTheme.named(theme[dark], dark: dark)
+    }
+
     /// Chip with the tuned values over it while the tuner is on; every other theme as it is.
     func applied(to theme: AppTheme) -> AppTheme {
         guard on, theme.id == AppTheme.chipLight.id || theme.id == AppTheme.chipDark.id else { return theme }

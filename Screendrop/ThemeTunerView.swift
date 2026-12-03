@@ -16,8 +16,6 @@ struct ThemeTunerView: View {
 
     @AppStorage(ThemeTuning.key) private var data: Data?
     @AppStorage(GlassTuning.key) private var glassData: Data?
-    @AppStorage(AppTheme.lightKey) private var lightSlot = AppTheme.classicLight.id
-    @AppStorage(AppTheme.darkKey) private var darkSlot = AppTheme.classicDark.id
     @Environment(\.colorScheme) private var scheme
     @State private var editsDark: Bool?
 
@@ -25,7 +23,10 @@ struct ThemeTunerView: View {
     private var glass: GlassTuning { GlassTuning(glassData) }
     /// The side being edited: the window's own appearance until the picker says otherwise.
     private var dark: Bool { editsDark ?? (scheme == .dark) }
-    private var tunesGlass: Bool { (dark ? darkSlot : lightSlot).hasPrefix("glass") }
+    private var editedTheme: AppTheme {
+        ThemeTuning.editedTheme(in: WindowAppearanceStore.shared.preferences.app.theme, dark: dark)
+    }
+    private var tunesGlass: Bool { editedTheme.id.hasPrefix("glass") }
 
     var body: some View {
         Form {
@@ -40,7 +41,7 @@ struct ThemeTunerView: View {
             if tunesGlass {
                 glassSections
             } else {
-                if !(dark ? darkSlot : lightSlot).hasPrefix("chip") {
+                if !editedTheme.id.hasPrefix("chip") {
                     Text("Pick Chip or Glass for \(dark ? "Dark" : "Light") in Settings › Appearance to see these values.")
                         .foregroundStyle(.secondary)
                 }

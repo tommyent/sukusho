@@ -59,4 +59,14 @@ struct ThemeTuningTests {
             #expect(ThemeTuning.hex(ThemeColor.rgb(hex).color) == hex, "\(String(hex, radix: 16))")
         }
     }
+
+    @Test func themeTunerReadsSelectedSlotEvenWhenModeIsForced() {
+        let forcedDark = SurfaceTheme(mode: .dark, lightID: AppTheme.chipLight.id, darkID: AppTheme.glassDark.id)
+        #expect(ThemeTuning.editedTheme(in: forcedDark, dark: false) == .chipLight)
+        #expect(ThemeTuning.editedTheme(in: forcedDark, dark: true) == .glassDark)
+
+        let forcedLight = SurfaceTheme(mode: .light, lightID: AppTheme.chipLight.id, darkID: AppTheme.glassDark.id)
+        #expect(ThemeTuning.editedTheme(in: forcedLight, dark: false) == .chipLight)
+        #expect(ThemeTuning.editedTheme(in: forcedLight, dark: true) == .glassDark)
+    }
 }
