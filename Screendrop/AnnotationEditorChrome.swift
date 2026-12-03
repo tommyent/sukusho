@@ -237,7 +237,7 @@ private struct GlassFrostBacking<S: Shape>: ViewModifier {
 
 extension View {
     /// Glass: apply consistent floating window chrome across every window that has a sidebar or inspector — transparent
-    /// titlebar on macOS 27+, the window buttons measured for the pieces that line up with them and given the title
+    /// titlebar, the window buttons measured for the pieces that line up with them and given the title
     /// pill's glass while no sidebar pane is under them (`GlassWindowButtonFrame`), and floating glass side panes via
     /// `LibraryFloatingSidebar`. On in every theme
     /// (`FloatingGlassChrome`); Reduce Transparency and Increase Contrast restore the native layout.
@@ -583,7 +583,7 @@ private struct GlassWindowChromeModifier: ViewModifier {
                 }
             }
             .task(id: "\(floatingChrome)#\(transparentTitlebar)#\(windowID?.hashValue ?? 0)#\(fullScreenRevision)#\(hasSidebar && sidebarVisible)") {
-                if #available(macOS 27, *), let window = host.window {
+                if let window = host.window {
                     if floatingChrome && transparentTitlebar {
                         if titlebarBeforeGlass == nil {
                             titlebarBeforeGlass = (window.titlebarAppearsTransparent, window.titlebarSeparatorStyle)
@@ -622,7 +622,7 @@ private struct GlassWindowChromeModifier: ViewModifier {
     }
 
     private func restoreTitlebar(on window: NSWindow) {
-        guard #available(macOS 27, *), let previous = titlebarBeforeGlass else { return }
+        guard let previous = titlebarBeforeGlass else { return }
         window.titlebarAppearsTransparent = previous.transparent
         window.titlebarSeparatorStyle = previous.separator
         titlebarBeforeGlass = nil
