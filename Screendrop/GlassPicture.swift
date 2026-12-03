@@ -13,8 +13,15 @@ import Synchronization
 
 enum GlassPicture {
     /// Legacy keys read during the Window Background migration.
-    static let pathKey = "GlassPicturePath"
-    static let solidBackgroundKey = "GlassSolidBackground"
+    nonisolated static let pathKey = "GlassPicturePath"
+    nonisolated static let solidBackgroundKey = "GlassSolidBackground"
+
+    nonisolated enum BuiltIn: String, CaseIterable, Sendable {
+        case light = "builtin:light", dark = "builtin:dark"
+
+        var title: String { self == .light ? "Sukusho Light" : "Sukusho Dark" }
+        var url: URL { GlassPicture.ownPicture(dark: self == .dark) }
+    }
 
     /// What Glass paints: the file and its version (`version(of:)`), so a window repaints when the file at the same
     /// path is replaced, not only when the path changes.
@@ -30,8 +37,9 @@ enum GlassPicture {
     static func resolve(picked path: String, desktop: URL?, dark: Bool, anywhere: Bool = false,
                         roots: [String] = appleWallpaperFolders, asked: [String] = askedFolders()) async -> Resolved {
         let own = ownPicture(dark: dark)
+        let picked = path.isEmpty ? nil : BuiltIn(rawValue: path)?.url ?? URL(fileURLWithPath: path)
         return await Task.detached(priority: .userInitiated) {
-            let candidates = [path.isEmpty ? nil : URL(fileURLWithPath: path),
+            let candidates = [picked,
                               desktop.flatMap { problem(with: $0, anywhere: anywhere, roots: roots, asked: asked) == nil ? $0 : nil }]
             let url = candidates.compactMap(\.self).first(where: decodes) ?? own
             return Resolved(url: url, version: version(of: url) ?? "")
@@ -110,7 +118,7 @@ enum GlassPicture {
         automatic(desktop, in: roots) == nil && read(desktop) != .missing ? folder(of: desktop) : nil
     }
 
-    /// Choosing Wallpaper in Settings or the palette: asks about every screen's desktop picture, off the main thread,
+    /// An explicit Settings action asks about every screen's desktop picture, off the main thread,
     /// keeps the folders, then has windows and Settings look again.
     static func askAboutDesktopPictures() {
         let desktops = NSScreen.screens.compactMap { NSWorkspace.shared.desktopImageURL(for: $0) }
@@ -128,7 +136,7 @@ enum GlassPicture {
         "/System/Library/CoreServices/DefaultDesktop.heic",
     ]
 
-    static func ownPicture(dark: Bool) -> URL {
+    nonisolated static func ownPicture(dark: Bool) -> URL {
         // Bundled by scripts/make-glass-pictures.swift; a bundle without them would be a broken build.
         Bundle.main.url(forResource: dark ? "GlassDark" : "GlassLight", withExtension: "heic")
             ?? URL(fileURLWithPath: "/System/Library/CoreServices/DefaultDesktop.heic")
@@ -180,12 +188,19 @@ final class LatestPick {
     /// A style chosen in Settings or the palette: a copy still running for an earlier pick no longer lands.
     func supersede() { latest += 1 }
 
+    func begin() -> Int {
+        supersede()
+        return latest
+    }
+
+    func isCurrent(_ pick: Int) -> Bool { pick == latest }
+
     /// `apply` gets the imported file's path, or `failed` the error, only while this is still the latest pick.
     /// No URL is a choice too (Glass's Default), applied at once as "".
-    func choose(_ url: URL?, importing: (URL) async throws -> URL,
+    func choose(_ url: URL?, generation: Int? = nil, importing: (URL) async throws -> URL,
                 apply: (String) -> Void, failed: (Error) -> Void) async {
-        latest += 1
-        let pick = latest
+        let pick = generation ?? begin()
+        guard isCurrent(pick) else { return }
         guard let url else { return apply("") }
         do {
             let path = try await importing(url).standardizedFileURL.path

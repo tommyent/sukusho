@@ -88,10 +88,12 @@ struct AnnotationCustomWallpaperPreview: View {
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .clipped()
             } else if didFail {
-                Color.black
+                Color(nsColor: .controlBackgroundColor)
                     .overlay {
-                        Image(systemName: "exclamationmark.triangle")
-                            .foregroundStyle(.secondary)
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .symbolRenderingMode(.multicolor)
+                            .foregroundStyle(.primary)
+                            .accessibilityLabel("Wallpaper missing")
                     }
             } else {
                 Color(nsColor: .controlBackgroundColor)

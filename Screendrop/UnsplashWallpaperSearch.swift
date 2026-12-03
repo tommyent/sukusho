@@ -127,6 +127,7 @@ private struct UnsplashThumbnail: View {
 /// Search field, results and credits under the picker's Recent wallpapers.
 struct UnsplashWallpaperSearchView: View {
     @Bindable var search: UnsplashWallpaperSearch
+    var latestPick: LatestPick? = nil
     let onPick: (URL) -> Void
 
     @State private var query = ""
@@ -158,6 +159,7 @@ struct UnsplashWallpaperSearchView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Link("Get one at unsplash.com", destination: UnsplashAPI.applicationsURL)
+                .buttonStyle(.link)
                 .font(.system(size: 11))
             HStack(spacing: 6) {
                 SecureField("Access Key", text: $draftKey)
@@ -170,14 +172,19 @@ struct UnsplashWallpaperSearchView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 6) {
-            TextField("Search Unsplash", text: $query)
-                .textFieldStyle(.roundedBorder)
+        HStack(spacing: DS.Space.s) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("Search Unsplash…", text: $query)
+                .textFieldStyle(.plain)
                 .onSubmit { search.search(query) }
             if search.isSearching {
                 ProgressView().controlSize(.small)
             }
         }
+        .padding(.horizontal, DS.Space.s)
+        .inspectorField(height: 28)
     }
 
     private var resultsGrid: some View {
@@ -189,8 +196,11 @@ struct UnsplashWallpaperSearchView: View {
             ForEach(search.results) { photo in
                 VStack(alignment: .leading, spacing: 2) {
                     Button {
+                        let pick = latestPick?.begin()
                         Task {
-                            if let url = await search.use(photo) { onPick(url) }
+                            if let url = await search.use(photo), pick.map({ latestPick?.isCurrent($0) == true }) ?? true {
+                                onPick(url)
+                            }
                         }
                     } label: {
                         Color.clear
@@ -209,6 +219,7 @@ struct UnsplashWallpaperSearchView: View {
                     .accessibilityLabel(photo.altText)
 
                     Link(photo.photographer, destination: photo.profileURL)
+                        .buttonStyle(.link)
                         .font(.system(size: 9))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -223,6 +234,7 @@ struct UnsplashWallpaperSearchView: View {
     private var footer: some View {
         HStack {
             Link("Photos from Unsplash", destination: UnsplashAPI.unsplashURL)
+                .buttonStyle(.link)
             Spacer()
             Button("Remove Key") { search.setAccessKey("") }
                 .buttonStyle(.link)

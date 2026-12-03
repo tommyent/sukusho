@@ -528,7 +528,10 @@ struct AnnotationCustomWallpaper: Identifiable, Equatable, Hashable {
     }
 
     func accessibilityTitle(ordinal: Int) -> String {
-        return isUnsplash && unsplashCredit == nil ? "Wallpaper \(ordinal)" : title
+        if isUnsplash && unsplashCredit == nil || title.hasPrefix("Gemini_Generated_Image_") {
+            return "Wallpaper \(ordinal)"
+        }
+        return title
     }
 
     private var isUnsplash: Bool {
