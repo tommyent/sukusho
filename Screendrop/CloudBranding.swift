@@ -304,8 +304,17 @@ struct CloudBrandingSettingsGroup: View {
                 Text("Configure a Worker above to customize the share page.")
                     .foregroundStyle(.secondary)
             } else {
-                TextField("Site name", text: $model.siteName)
-                    .textFieldStyle(.roundedBorder)
+                HStack(spacing: 12) {
+                    Text("Site name")
+                        .frame(width: 80, alignment: .leading)
+                    TextField("Site name", text: $model.siteName)
+                        .labelsHidden()
+                        .textFieldStyle(.plain)
+                        .font(DS.TypeScale.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, InspectorMetrics.fieldInset)
+                        .inspectorField()
+                }
                 imageRow("Logo", isLogo: true)
                 imageRow("Favicon", isLogo: false)
                 HStack {

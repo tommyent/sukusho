@@ -118,8 +118,13 @@ struct CloudStorageSettingsSection: View {
                 HStack(spacing: 4) {
                     TextField("Storage threshold", value: $thresholdGB, format: .number.precision(.fractionLength(0...1)))
                         .labelsHidden()
+                        .textFieldStyle(.plain)
+                        .font(DS.TypeScale.secondary)
+                        .lineLimit(1)
                         .multilineTextAlignment(.trailing)
+                        .padding(.horizontal, InspectorMetrics.fieldInset)
                         .frame(width: 64)
+                        .inspectorField()
                     Text("GB")
                         .foregroundStyle(.secondary)
                 }

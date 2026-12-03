@@ -372,6 +372,7 @@ private struct SettingsPushButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button(configuration)
             .buttonStyle(.automatic)
+            .buttonBorderShape(.capsule)
             .tint(nil)
     }
 }

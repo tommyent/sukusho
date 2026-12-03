@@ -109,8 +109,11 @@ struct CloudSettingsPane: View {
                         .frame(width: 100, alignment: .leading)
                     TextField(showsSetupFirst ? "Worker address" : "Worker URL", text: $workerURL, prompt: Text("https://…workers.dev"))
                         .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.plain)
+                        .font(DS.TypeScale.secondary)
                         .lineLimit(1)
+                        .padding(.horizontal, InspectorMetrics.fieldInset)
+                        .inspectorField()
                         .onChange(of: workerURL) { _, newValue in
                             let cleaned = newValue.components(separatedBy: .whitespacesAndNewlines).joined()
                             if cleaned != newValue {
@@ -261,8 +264,11 @@ struct CloudSettingsPane: View {
                 }
             }
             .labelsHidden()
-            .textFieldStyle(.roundedBorder)
+            .textFieldStyle(.plain)
+            .font(DS.TypeScale.secondary)
             .lineLimit(1)
+            .padding(.horizontal, InspectorMetrics.fieldInset)
+            .inspectorField()
             .onChange(of: uploadToken) {
                 if showsSetupFirst && !isLoading {
                     store.uploadToken = uploadToken.trimmingCharacters(in: .whitespacesAndNewlines)

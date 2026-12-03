@@ -48,8 +48,8 @@ struct CaptureTagField: View {
         let showsList = (focused || hoveringList) && !dismissed && !suggestions.isEmpty
         VStack(alignment: .leading, spacing: 4) {
             TextField(placeholder, text: $text)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
+                .textFieldStyle(.plain)
+                .font(DS.TypeScale.secondary)
                 .focused($focused)
                 .onSubmit {
                     let chosen = highlighted.flatMap { suggestions.indices.contains($0) ? suggestions[$0] : nil }
@@ -69,6 +69,8 @@ struct CaptureTagField: View {
                     dismissed = false
                 }
                 .accessibilityHint("Type to find a tag. Down Arrow chooses one, Return adds it.")
+                .padding(.horizontal, InspectorMetrics.fieldInset)
+                .inspectorField()
             if showsList {
                 ScrollView {
                     VStack(spacing: 0) {

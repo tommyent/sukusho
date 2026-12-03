@@ -68,7 +68,6 @@ struct OptimizeSettingsPane: View {
     @AppStorage(OptimizePreferences.webPLosslessKey) private var webPLossless = true
     @AppStorage(OptimizePreferences.webPQualityKey) private var webPQuality = OptimizePreferences.defaultQuality
     @AppStorage(OptimizePreferences.jpegQualityKey) private var jpegQuality = OptimizePreferences.defaultQuality
-    @Environment(\.overGlassPicture) private var overGlassPicture
 
     // WebP holds 8 bits a channel, so a 16-bit PNG can't stay exact.
     private static let webPDetail = "Lossless keeps a screenshot's pixels, in 8-bit color. Photos always convert at WebP quality."
@@ -117,36 +116,24 @@ struct OptimizeSettingsPane: View {
             }
 
             Section("Converting") {
-                if overGlassPicture {
-                    LabeledContent {
-                        InspectorSegmented(
-                            options: [true, false],
-                            isSelected: { $0 == webPLossless },
-                            onTap: { webPLossless = $0 },
-                            label: { Text($0 ? "Lossless" : "Smaller").font(.system(size: 12, weight: .medium)) },
-                            height: 26,
-                            equalWidths: false
-                        )
-                        .fixedSize()
-                    } label: {
-                        SettingsControlLabel(
-                            "WebP",
-                            detail: Self.webPDetail
-                        )
-                    }
-                } else {
+                LabeledContent {
+                    InspectorSegmented(
+                        options: [true, false],
+                        isSelected: { $0 == webPLossless },
+                        onTap: { webPLossless = $0 },
+                        label: { Text($0 ? "Lossless" : "Smaller").font(DS.TypeScale.secondary.weight(.medium)).lineLimit(1) },
+                        height: 26,
+                        equalWidths: false
+                    )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("WebP")
+                    .accessibilityHint(Self.webPDetail)
+                    .fixedSize()
+                } label: {
                     SettingsControlLabel(
                         "WebP",
                         detail: Self.webPDetail
-                    ).control { label in
-                        Picker(selection: $webPLossless) {
-                            Text("Lossless").tag(true)
-                            Text("Smaller").tag(false)
-                        } label: {
-                            label
-                        }
-                        .pickerStyle(.segmented)
-                    }
+                    )
                 }
 
                 // Shown with Lossless too: photos convert at it.

@@ -162,9 +162,13 @@ struct UnsplashWallpaperSearchView: View {
                 .buttonStyle(.link)
                 .font(.system(size: 11))
             HStack(spacing: 6) {
-                SecureField("Access Key", text: $draftKey)
-                    .textFieldStyle(.roundedBorder)
+                SecureField("Access Key", text: $draftKey, prompt: Text("Access Key"))
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .font(DS.TypeScale.secondary)
                     .onSubmit(saveKey)
+                    .padding(.horizontal, InspectorMetrics.fieldInset)
+                    .inspectorField()
                 Button("Save", action: saveKey)
                     .disabled(draftKey.trimmingCharacters(in: .whitespaces).isEmpty)
             }
