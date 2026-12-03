@@ -273,6 +273,7 @@ private struct SettingsSidebarFooter: View {
 
 private struct SettingsDetailView: View {
     let tab: SettingsTab
+    @CurrentTheme private var theme
     @FloatingGlassChrome private var floatingChrome
     @Environment(\.colorScheme) private var colorScheme
 
@@ -316,7 +317,16 @@ private struct SettingsDetailView: View {
         .buttonStyle(SettingsPushButtonStyle())
         .groupBoxStyle(SettingsPanelStyle())
         .background {
-            AnnotationEditorWorkspaceBackground(destination: .editors).backgroundExtensionEffect().ignoresSafeArea()
+            let choice = WindowBackgroundStore.shared.choice(for: .editors, theme: theme)
+            AnnotationEditorWorkspaceBackground(destination: .editors)
+                .overlay {
+                    if floatingChrome, choice.needsTextBacking, choice.option != .transparent,
+                       choice.option == .plain || !choice.blur {
+                        Rectangle().fill(.regularMaterial)
+                    }
+                }
+                .backgroundExtensionEffect()
+                .ignoresSafeArea()
         }
         .toolbarBackgroundVisibility(floatingChrome ? .hidden : .automatic, for: .windowToolbar)
     }

@@ -38,7 +38,7 @@ struct AppearanceSettingsPane: View {
                                        selection: $destination, title: \.rawValue)
                 } label: {
                     SettingsControlLabel("Applies to", detail: destination == .app
-                                         ? "Library, Settings, and other app windows." : "Image editor and Studio.")
+                                         ? "The Library and the clipboard popup." : "The image editor, Studio and Settings.")
                 }
                 // This destination's, even when a picture copied in for it lands after Applies to has changed.
                 let shownDestination = destination
