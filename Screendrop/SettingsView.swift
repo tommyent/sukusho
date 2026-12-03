@@ -233,7 +233,7 @@ private struct SettingsSidebarView: View {
         }
         // Pinned to the bottom of the sidebar, below however many panes there are.
         .safeAreaInset(edge: .bottom, spacing: 0) { SettingsSidebarFooter() }
-        .scrollEdgeEffectStyle(.soft, for: .all)
+        .modifier(LibrarySidebarSurface())
         .navigationTitle("Settings")
     }
 }
@@ -273,9 +273,7 @@ private struct SettingsSidebarFooter: View {
 
 private struct SettingsDetailView: View {
     let tab: SettingsTab
-    @DrawnGlass private var glass
     @FloatingGlassChrome private var floatingChrome
-    @CurrentTheme private var theme
     @Environment(\.colorScheme) private var colorScheme
 
     private var neutralGlassControls: Bool {
@@ -316,29 +314,34 @@ private struct SettingsDetailView: View {
         .environment(\.overGlassPicture, neutralGlassControls)
         .tint(neutralGlassControls ? AppTheme.glassControlTint(dark: colorScheme == .dark).color : nil)
         .buttonStyle(SettingsPushButtonStyle())
-        // Glass with blurred picture: frost the pane over the picture so form text never meets the bare photo.
-        // Glass with solid background, Classic and Chip extend the solid workspace ground under the floating sidebar.
+        .groupBoxStyle(SettingsPanelStyle())
         .background {
-            if glass != nil, let frost = theme.card.recipe.frost {
-                ZStack {
-                    Rectangle().fill(frost.material.material)
-                    Rectangle().fill(frost.tint.color)
-                }
-                .ignoresSafeArea()
-            } else if floatingChrome && WindowBackgroundStore.shared.choice(for: .app, theme: theme).needsTextBacking {
-                Rectangle().fill(.regularMaterial).ignoresSafeArea()
-            }
-        }
-        .background {
-            if floatingChrome {
-                AnnotationEditorWorkspaceBackground(destination: .app).backgroundExtensionEffect().ignoresSafeArea()
-            }
+            AnnotationEditorWorkspaceBackground(destination: .editors).backgroundExtensionEffect().ignoresSafeArea()
         }
         .toolbarBackgroundVisibility(floatingChrome ? .hidden : .automatic, for: .windowToolbar)
     }
 }
 
 // MARK: - Helpers
+
+private struct SettingsPanelStyle: GroupBoxStyle {
+    @CurrentTheme private var theme
+
+    func makeBody(configuration: Configuration) -> some View {
+        let card = theme.card
+        let shape = RoundedRectangle(cornerRadius: card.radius, style: .continuous)
+        VStack(alignment: .leading) {
+            configuration.label
+            configuration.content
+                .background {
+                    shape.fill(LinearGradient(colors: card.face.map(\.color), startPoint: .top, endPoint: .bottom))
+                    if let frost = card.recipe.frost {
+                        shape.fill(frost.tint.color)
+                    }
+                }
+        }
+    }
+}
 
 private struct SettingsPushButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {

@@ -1486,7 +1486,7 @@ enum LibraryFloatingSidebar {
 /// columns and the toolbar read as one flat surface under Reduce Transparency
 /// or Increase Contrast. Otherwise macOS's own sidebar glass shows over the
 /// window background.
-private struct LibrarySidebarSurface: ViewModifier {
+struct LibrarySidebarSurface: ViewModifier {
     @FloatingGlassChrome private var floatingChrome
 
     @ViewBuilder

@@ -50,6 +50,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         guard let window else { return }
 
         window.title = "Settings"
+        window.isOpaque = false
+        window.backgroundColor = .clear
         window.titleVisibility = .visible
         window.titlebarAppearsTransparent = false
         window.toolbarStyle = .automatic
