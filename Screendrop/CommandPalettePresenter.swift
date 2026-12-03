@@ -91,7 +91,6 @@ final class CommandPalettePresenter {
     static let width = CommandPalettePanel.width
 
     private var panel: CommandPalettePanel?
-    private var hosting: NSHostingView<CommandPaletteView>?
     /// The panel's size and place, set a turn after whatever asked for them: never inside a window's layout pass, where
     /// AppKit throws if a view's constraints change. Resizing it inside its parent's didResize, as Settings animated to
     /// another pane, crashed 1.3.0 (32.261125.0651) on the owner's Air (2026-11-25).
@@ -173,7 +172,8 @@ final class CommandPalettePresenter {
         let panel = CommandPalettePanel()
         let place = Self.frame(height: 1, over: window)
         model.maxHeight = place.maxHeight
-        let hosting = NSHostingView(rootView: CommandPaletteView(model: model) { [weak self] size in self?.fit(size) })
+        let hosting = NSHostingView(rootView: CommandPaletteView(model: model) { [weak self] size in self?.fit(size) }
+            .windowAppearance(host.destination, usesWorkspace: false))
         // Measured with its intrinsic size (with none, `fittingSize` is 0 × 0), then sized by `fit` as the list changes.
         hosting.sizingOptions = [.intrinsicContentSize]
         let size = hosting.fittingSize
@@ -186,7 +186,6 @@ final class CommandPalettePresenter {
             self.close(refocus: false)
         }
         self.panel = panel
-        self.hosting = hosting
 
         panel.setFrame(Self.frame(height: max(1, size.height), over: window).rect, display: false)
         window.addChildWindow(panel, ordered: .above)
@@ -201,7 +200,6 @@ final class CommandPalettePresenter {
     func close(refocus: Bool = true) {
         guard let panel else { return runAfterClose() }
         self.panel = nil
-        hosting = nil
         panel.onResign = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil

@@ -257,7 +257,7 @@ final class ClipboardPopupPresenter {
 
     private func makePanel() -> ClipboardPopupPanel {
         let panel = ClipboardPopupPanel(size: Self.size)
-        let hostingView = NSHostingView(rootView: ClipboardPopupView(state: state, presenter: self))
+        let hostingView = NSHostingView(rootView: ClipboardPopupView(state: state, presenter: self).windowAppearance(.app))
         hostingView.sizingOptions = []
         panel.contentView = hostingView
         panel.onResign = { [weak self] in
@@ -473,6 +473,7 @@ struct ClipboardPopupView: View {
     var body: some View {
         let sections = activeMode == .clipboard ? state.sections : []
         let selected = activeMode == .clipboard ? state.selected : nil
+        let transparent = floatingChrome && WindowAppearanceStore.shared.background(for: .app).style == .transparent
         VStack(spacing: 0) {
             header
             Divider()
@@ -494,14 +495,19 @@ struct ClipboardPopupView: View {
         }
         .frame(width: ClipboardPopupPresenter.size.width, height: ClipboardPopupPresenter.size.height)
         // Glass: the cards' tint over the material, which alone left text at 4:1 over a white picture in Dark.
-        .background { if glass != nil, let frost = theme.card.recipe.frost { RoundedRectangle(cornerRadius: 22).fill(frost.tint.color) } }
+        .background { if !transparent, glass != nil, let frost = theme.card.recipe.frost { RoundedRectangle(cornerRadius: 22).fill(frost.tint.color) } }
         // Glass: the frost's own material, as tuned too; under Reduce Transparency or Increase Contrast, its opaque
         // chrome, not a material over the desktop.
-        .background(glass != nil ? AnyShapeStyle((theme.card.recipe.frost?.material ?? .regular).material)
-                    : floatingChrome ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(WorkspaceChrome.background),
-                    in: RoundedRectangle(cornerRadius: 22))
+        .background {
+            if !transparent {
+                RoundedRectangle(cornerRadius: 22).fill(
+                    glass != nil ? AnyShapeStyle((theme.card.recipe.frost?.material ?? .regular).material)
+                    : floatingChrome ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(WorkspaceChrome.background)
+                )
+            }
+        }
         // Glass frosts its own picture, as the Library window does, not whatever lies behind the popup.
-        .background { AnnotationEditorWorkspaceBackground(destination: .app) }
+        .background { AnnotationEditorWorkspaceBackground() }
         .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
         .clipShape(RoundedRectangle(cornerRadius: 22))
         .onAppear { searchFocused = true }

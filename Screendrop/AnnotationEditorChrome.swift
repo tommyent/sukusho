@@ -123,58 +123,42 @@ enum WorkspaceChrome {
 
     /// Nonisolated: AppKit can resolve colours off the main thread.
     nonisolated private static func color(for appearance: NSAppearance) -> NSColor {
-        AppTheme.current(for: appearance).chrome.background.nsColor
+        AppTheme.nativePalette(for: appearance).chrome.background.nsColor
     }
 }
 
 /// Window decoration only. The capture and movie renderers use their own document backgrounds.
 struct AnnotationEditorWorkspaceBackground: View {
-    var destination: BackgroundDestination = .editors
+    @Environment(\.backgroundDestination) private var destination
     @CurrentTheme private var theme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let choice = WindowBackgroundStore.shared.choice(for: destination, theme: theme)
-        let shown = WorkspaceBackground.shown(choice.option, reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased)
+        let choice = WindowAppearanceStore.shared.background(for: destination)
+        let shown = WorkspaceBackground.shown(choice.style, reduceTransparency: reduceTransparency,
+                                              increaseContrast: contrast == .increased)
         let ground = theme.ground.workspace.color
         ZStack {
-            // Transparent's glass shows only what's behind the window, so it needs no ground under it.
-            if shown != .transparent { Rectangle().fill(ground) }
             switch shown {
-            case .grid: WorkspaceGrid()
-            case .plain:
-                if choice.option == .plain, let rgb = choice.solidRGB, !reduceTransparency && contrast != .increased {
-                    Rectangle().fill(ThemeColor.rgb(rgb).color)
+            case .solid:
+                let custom = reduceTransparency || contrast == .increased ? nil : choice.solidRGB
+                Rectangle().fill(custom.map { ThemeColor.rgb($0).color } ?? ground)
+                if choice.style == .solid && choice.showGrid {
+                    WorkspaceGrid(solidRGB: custom)
                 }
-            case .wallpaper, .picture:
-                WindowPicture(choice: choice, destination: destination)
+            case .wallpaper:
+                WindowPicture(choice: choice)
             case .transparent:
-                BehindWindowGlass()
-                    .overlay(ground.opacity(choice.pictureEffects(for: destination, theme: theme).dim))
+                Rectangle().fill(ground.opacity(WorkspaceBackground.dimOpacity(choice.tint)))
             }
         }
+        .backgroundExtensionEffect(isEnabled: shown != .transparent)
     }
-}
-
-/// Transparent: the desktop and other windows behind, blurred. Of the behind-window materials only `.fullScreenUI`
-/// stayed see-through in both appearances on macOS 26.7 (m1, 2026-11-25); the others drew near-opaque grey.
-private struct BehindWindowGlass: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .fullScreenUI
-        view.blendingMode = .behindWindow
-        // The default follows the window, drawing the inactive look whenever it isn't key.
-        view.state = .active
-        return view
-    }
-
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 private struct WindowPicture: View {
     let choice: BackgroundChoice
-    let destination: BackgroundDestination
     private var picked: String { choice.picture }
     private var anywhere: Bool { choice.readsAnyDesktopPicture == true && picked.isEmpty }
     @Environment(\.colorScheme) private var colorScheme
@@ -192,9 +176,8 @@ private struct WindowPicture: View {
         ZStack {
             Rectangle().fill(ground)
             if let picture {
-                let effects = choice.pictureEffects(for: destination, theme: theme)
-                WorkspaceWallpaper(url: picture.url, version: picture.version, blur: effects.blur,
-                                   dimming: ground.opacity(effects.dim), gridWhenUnreadable: false)
+                WorkspaceWallpaper(url: picture.url, version: picture.version, blur: choice.wallpaperBlurRadius,
+                                   dimming: ground.opacity(WorkspaceBackground.dimOpacity(choice.dim)))
             }
         }
         // A detach reports nil; keep the live window, as a swapped accessor's late nil would leave the backdrop windowless.
@@ -216,18 +199,20 @@ private struct WindowPicture: View {
 }
 
 extension EnvironmentValues {
-    @Entry var backgroundDestination = BackgroundDestination.app
     /// Library text over a picture or custom color needs a backing.
     @Entry var overGlassPicture = false
 }
 
 extension View {
     /// The cards' frost behind Library text over the Glass picture, or regular material over other custom backgrounds.
-    func glassFrostBacking<S: Shape>(in shape: S) -> some View { modifier(GlassFrostBacking(shape: shape)) }
+    func glassFrostBacking<S: Shape>(in shape: S, force: Bool = false) -> some View {
+        modifier(GlassFrostBacking(shape: shape, force: force))
+    }
 }
 
 private struct GlassFrostBacking<S: Shape>: ViewModifier {
     let shape: S
+    var force = false
     @DrawnGlass private var glass
     @CurrentTheme private var theme
     @Environment(\.overGlassPicture) private var needsBacking
@@ -242,7 +227,7 @@ private struct GlassFrostBacking<S: Shape>: ViewModifier {
                 }
                 .allowsHitTesting(false)
             }
-        } else if needsBacking {
+        } else if force || needsBacking {
             content.background(.regularMaterial, in: shape)
         } else {
             content
@@ -261,12 +246,14 @@ extension View {
         hasSidebar: Bool,
         sidebarVisible: Bool,
         inspectorVisible: Bool,
+        transparentTitlebar: Bool = true,
         metrics: Binding<GlassWindowButtonMetrics>
     ) -> some View {
         modifier(GlassWindowChromeModifier(
             hasSidebar: hasSidebar,
             sidebarVisible: sidebarVisible,
             inspectorVisible: inspectorVisible,
+            transparentTitlebar: transparentTitlebar,
             metrics: metrics
         ))
     }
@@ -551,6 +538,7 @@ private struct GlassWindowChromeModifier: ViewModifier {
     let hasSidebar: Bool
     let sidebarVisible: Bool
     let inspectorVisible: Bool
+    let transparentTitlebar: Bool
     @Binding var metrics: GlassWindowButtonMetrics
 
     @FloatingGlassChrome private var floatingChrome
@@ -594,9 +582,9 @@ private struct GlassWindowChromeModifier: ViewModifier {
                     fullScreenRevision += 1
                 }
             }
-            .task(id: "\(floatingChrome)#\(windowID?.hashValue ?? 0)#\(fullScreenRevision)#\(hasSidebar && sidebarVisible)") {
+            .task(id: "\(floatingChrome)#\(transparentTitlebar)#\(windowID?.hashValue ?? 0)#\(fullScreenRevision)#\(hasSidebar && sidebarVisible)") {
                 if #available(macOS 27, *), let window = host.window {
-                    if floatingChrome {
+                    if floatingChrome && transparentTitlebar {
                         if titlebarBeforeGlass == nil {
                             titlebarBeforeGlass = (window.titlebarAppearsTransparent, window.titlebarSeparatorStyle)
                         }
@@ -657,8 +645,7 @@ private struct GlassInspectorToolbarModifier: ViewModifier {
 }
 
 /// The chosen photo at the window's pixel size, decoded and cached by the
-/// wallpaper thumbnails' cache. The grid stands in while it can't be read, such
-/// as after the file was deleted.
+/// wallpaper thumbnails' cache.
 private struct WorkspaceWallpaper: View {
     let url: URL
     /// Glass's `GlassPicture.version(of:)`: a file replaced at the same path is drawn again.
@@ -666,14 +653,10 @@ private struct WorkspaceWallpaper: View {
     /// In points; 0 draws the photo sharp.
     let blur: CGFloat
     let dimming: Color
-    /// The editor's Workspace shows Grid for a file it can't read; Glass, which has already fallen back
-    /// (`GlassPicture.resolve`), shows its plain ground.
-    var gridWhenUnreadable = true
-    private var blurred: Bool { blur > 0 }
+    private var blurred: Bool { blur >= 8 }
 
     @Environment(\.displayScale) private var displayScale
     @State private var image: CGImage?
-    @State private var failed = false
     @State private var cacheLease: BoundedCGImageCache.Lease?
 
     var body: some View {
@@ -681,9 +664,7 @@ private struct WorkspaceWallpaper: View {
             let pixels = WorkspaceBackground.bucketed(CGSize(width: proxy.size.width * displayScale,
                                                              height: proxy.size.height * displayScale))
             Group {
-                if failed {
-                    if gridWhenUnreadable { WorkspaceGrid() }
-                } else if let image {
+                if let image {
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .scaledToFill()
@@ -715,7 +696,6 @@ private struct WorkspaceWallpaper: View {
         guard !Task.isCancelled else { return }
         guard let size else {
             image = nil
-            failed = true
             return
         }
         let decodeSize = WorkspaceBackground.decodeSize(image: size, bounds: bounds, blurred: blurred)
@@ -724,15 +704,14 @@ private struct WorkspaceWallpaper: View {
         // The file reads (its size did), so a nil decode is passing, such as the shared cache emptied mid-decode;
         // keep the last good image rather than latching blank, since nothing retries until the url or size changes.
         image = loaded ?? image
-        failed = image == nil
     }
 }
 
 extension View {
-    /// A chrome-coloured backing under text drawn straight on the workspace,
-    /// shown only while a wallpaper may be behind it, as the Library's cards
-    /// have under their titles. With Grid or Plain nothing changes. `capsule`
-    /// fits a small padded label, such as the editor's zoom readout.
+    /// A frosted backing under text drawn straight on the workspace, shown only
+    /// while a wallpaper, transparency or custom color may be behind it. With
+    /// default Solid nothing changes. `capsule` fits a small padded label, such
+    /// as section headings and the editor's zoom readout.
     func workspaceTextPlate(capsule: Bool = false) -> some View { modifier(WorkspaceTextPlate(capsule: capsule)) }
 }
 
@@ -744,14 +723,13 @@ private struct WorkspaceTextPlate: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.overGlassPicture) private var overGlassPicture
-    @CurrentTheme private var theme
-
     @ViewBuilder
     func body(content: Content) -> some View {
-        if reduceTransparency || contrast == .increased || (!overGlassPicture && !WindowBackgroundStore.shared.choice(for: destination, theme: theme).needsTextBacking) {
+        let needsBacking = overGlassPicture || WindowAppearanceStore.shared.background(for: destination).needsTextBacking
+        if reduceTransparency || contrast == .increased || !needsBacking {
             content
         } else if capsule {
-            content.background(WorkspaceChrome.background, in: Capsule())
+            content.glassFrostBacking(in: Capsule(), force: true)
         } else {
             // Drawn past the text without padding or fixedSize, so the page's
             // layout stays as it is. A padded, fixedSize plate crashed AppKit
@@ -776,6 +754,7 @@ private struct WorkspaceTextPlate: ViewModifier {
 
 /// 18 pt hairline grid with a major line every 5 cells (90 pt), offset by 9 pt.
 private struct WorkspaceGrid: View {
+    var solidRGB: UInt32?
     @Environment(\.displayScale) private var displayScale
     private let spacing: CGFloat = 18
     private let majorEvery = 5
@@ -784,6 +763,10 @@ private struct WorkspaceGrid: View {
         let scale = max(displayScale, 1)
         let pixel = 1 / scale
         let halfPixel = pixel / 2
+        let ink: Color = solidRGB.map { rgb in
+            let brightness = 0.2126 * Double(rgb >> 16 & 255) + 0.7152 * Double(rgb >> 8 & 255) + 0.0722 * Double(rgb & 255)
+            return brightness < 128 ? .white : .black
+        } ?? .secondary
         Canvas { context, size in
             var minor = Path()
             var major = Path()
@@ -823,8 +806,8 @@ private struct WorkspaceGrid: View {
                 y += spacing
             }
 
-            context.stroke(minor, with: .color(Color.secondary.opacity(0.06)), lineWidth: pixel)
-            context.stroke(major, with: .color(Color.secondary.opacity(0.13)), lineWidth: pixel)
+            context.stroke(minor, with: .color(ink.opacity(0.06)), lineWidth: pixel)
+            context.stroke(major, with: .color(ink.opacity(0.13)), lineWidth: pixel)
         }
         .allowsHitTesting(false)
     }

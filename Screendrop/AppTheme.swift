@@ -4,8 +4,8 @@
 //
 //  A theme is one look for Sukusho's own windows in one appearance: the
 //  chrome's colours, the workspace ground, and how Library cards are drawn.
-//  Settings › Appearance picks a theme for Light and one for Dark, and Mode
-//  picks which appearance Sukusho's windows take. A theme sets values; its
+//  Settings › Appearance gives each window group its own mode and theme slots.
+//  The mode selects a slot and its theme supplies the window's colors. A theme sets values; its
 //  card recipe is drawing code that ships with the app. Themes are screen
 //  only: exports, copies, uploads and agent prompts never see them, and
 //  recording red, annotation colours and system chrome stay as they are.
@@ -13,7 +13,6 @@
 
 import AppKit
 import Observation
-import Synchronization
 import SwiftUI
 
 nonisolated struct AppTheme: Sendable, Equatable, Identifiable {
@@ -229,14 +228,14 @@ nonisolated extension AppTheme {
         dark ? .white(opacity: 0.36) : .rgb(0x000000, opacity: 0.44)
     }
 
-    static let builtIns = [classicLight, classicDark, chipLight, chipDark, glassLight, glassDark]
+    static let builtIns = [classicLight, chipLight, glassLight, classicDark, chipDark, glassDark]
 
     static let lightKey = "appTheme.light"
     static let darkKey = "appTheme.dark"
 
-    /// The theme a slot draws: the one chosen if it exists and fits the slot, else Classic.
+    /// Either slot can draw any built-in. An unknown choice falls back to the slot's Classic.
     static func named(_ id: String?, dark: Bool) -> AppTheme {
-        let theme = builtIns.first { $0.id == id && $0.isDark == dark } ?? (dark ? classicDark : classicLight)
+        let theme = builtIns.first { $0.id == id } ?? (dark ? classicDark : classicLight)
         #if THEME_TUNER
         return GlassTuning.saved.applied(to: ThemeTuning.saved.applied(to: theme))
         #else
@@ -244,14 +243,19 @@ nonisolated extension AppTheme {
         #endif
     }
 
-    /// The theme for an appearance as saved, or as Change Theme is trying it on, readable from any thread: AppKit
-    /// resolves dynamic colours off the main one.
-    static func current(dark: Bool) -> AppTheme {
-        named(ThemeTryOn.id(dark: dark) ?? UserDefaults.standard.string(forKey: dark ? darkKey : lightKey), dark: dark)
+    @MainActor static func current(for destination: BackgroundDestination, preferences: AppearancePreferences, systemIsDark: Bool) -> AppTheme {
+        let source = preferences.source(for: destination)
+        if let preview = ThemeTryOn.preview(for: source) {
+            return named(preview.id, dark: preview.slot.dark)
+        }
+        let settings = preferences[source].theme
+        let dark = settings.mode.usesDarkSlot(systemIsDark: systemIsDark)
+        return named(settings[dark], dark: dark)
     }
 
-    static func current(for appearance: NSAppearance) -> AppTheme {
-        current(dark: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+    /// AppKit's dynamic colors use the window's resolved appearance. All six themes share these ink and opaque chrome colors.
+    static func nativePalette(for appearance: NSAppearance) -> AppTheme {
+        appearance.isDarkAppearance ? classicDark : classicLight
     }
 
     /// Glass's blurred picture, while it's drawn: nil when Solid background is on, for non-Glass themes, and under
@@ -320,14 +324,19 @@ nonisolated enum ThemeColor: Sendable, Equatable {
 
 extension EnvironmentValues {
     @Entry var forcesGlassTheme = false
+    @Entry var appearanceThemeID: String? = nil
+    @Entry var backgroundDestination = BackgroundDestination.app
 }
 
-/// The theme drawn in a view's appearance. A view reading it redraws when Settings › Appearance changes a slot.
+/// The window supplies its theme to SwiftUI content, including sheets and inspectors.
+/// Separate AppKit hosting roots (such as `LibraryCollectionItem` cells) fall back to
+/// `WindowAppearanceStore.shared` for their destination (default `.app`) so they follow
+/// Settings changes and Command Palette try-ons.
 @propertyWrapper struct CurrentTheme: DynamicProperty {
-    @AppStorage(AppTheme.lightKey) private var light = AppTheme.classicLight.id
-    @AppStorage(AppTheme.darkKey) private var dark = AppTheme.classicDark.id
     @Environment(\.colorScheme) private var scheme
     @Environment(\.forcesGlassTheme) private var forcesGlassTheme
+    @Environment(\.appearanceThemeID) private var appearanceThemeID
+    @Environment(\.backgroundDestination) private var destination
     #if THEME_TUNER
     @AppStorage(ThemeTuning.key) private var tuning: Data?
     @AppStorage(GlassTuning.key) private var glassTuning: Data?
@@ -341,37 +350,61 @@ extension EnvironmentValues {
         if forcesGlassTheme {
             return AppTheme.named(isDark ? AppTheme.glassDark.id : AppTheme.glassLight.id, dark: isDark)
         }
-        _ = ThemeTryOn.changes.revision   // so every themed view redraws as Change Theme tries one on
-        return AppTheme.named(ThemeTryOn.id(dark: isDark) ?? (isDark ? dark : light), dark: isDark)
+        if let appearanceThemeID {
+            return AppTheme.named(appearanceThemeID, dark: isDark)
+        }
+        let store = WindowAppearanceStore.shared
+        return AppTheme.current(for: destination, preferences: store.preferences, systemIsDark: store.systemIsDark)
     }
 }
 
 /// Change Theme's try-on (the command palette): a theme drawn in a slot's place until it's kept or put back. Only in
-/// memory, so putting it back leaves nothing on disk to undo. Readable from any thread, as `AppTheme.current(dark:)` is.
-nonisolated enum ThemeTryOn {
-    private static let tried = Mutex<[Bool: String]>([:])
-
-    /// The theme tried on for an appearance, if one is.
-    static func id(dark: Bool) -> String? { tried.withLock { $0[dark] } }
-
-    /// Tries a theme on for an appearance; nil puts the saved one back.
-    @MainActor static func show(_ id: String?, dark: Bool) {
-        let changed = tried.withLock { ids in
-            defer { ids[dark] = id }
-            return ids[dark] != id
-        }
-        if changed { changes.revision += 1 }
+/// memory, so putting it back leaves nothing on disk to undo.
+@MainActor enum ThemeTryOn {
+    nonisolated struct Slot: Hashable, Sendable {
+        let destination: BackgroundDestination
+        let dark: Bool
     }
 
-    /// What themed views watch, so a try-on redraws them as a saved change does.
-    @MainActor static let changes = Changes()
-    @MainActor @Observable final class Changes { fileprivate(set) var revision = 0 }
+    nonisolated struct Preview: Equatable, Sendable {
+        let slot: Slot
+        let id: String
+    }
+
+    @Observable fileprivate final class Previews {
+        var byDestination: [BackgroundDestination: Preview] = [:]
+    }
+
+    private static let previews = Previews()
+
+    /// The active try-on for `destination`, keeping the slot it started in until cleared.
+    static func preview(for destination: BackgroundDestination) -> Preview? {
+        previews.byDestination[destination]
+    }
+
+    /// The theme tried on for an appearance, if one is.
+    static func id(in slot: Slot) -> String? {
+        guard let preview = previews.byDestination[slot.destination], preview.slot == slot else { return nil }
+        return preview.id
+    }
+
+    /// Tries a theme on for an appearance; nil puts the saved one back.
+    static func show(_ id: String?, in slot: Slot) {
+        if let id {
+            let next = Preview(slot: slot, id: id)
+            if previews.byDestination[slot.destination] != next {
+                previews.byDestination[slot.destination] = next
+            }
+        } else if previews.byDestination[slot.destination]?.slot == slot {
+            previews.byDestination[slot.destination] = nil
+        }
+    }
 }
 
-/// The current theme's Glass treatment when App Windows use a picture or Transparent and transparency is enabled.
+/// The current theme's Glass treatment over Wallpaper or Transparent when accessibility allows it.
 @propertyWrapper struct DrawnGlass: DynamicProperty {
     @CurrentTheme private var theme
-    private var solidBackground: Bool { [.grid, .plain].contains(WindowBackgroundStore.shared.choice(for: .app, theme: theme).option) }
+    @Environment(\.backgroundDestination) private var destination
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -379,7 +412,7 @@ nonisolated enum ThemeTryOn {
         theme.drawnBackdrop(
             reduceTransparency: reduceTransparency,
             increaseContrast: contrast == .increased,
-            solidBackground: solidBackground
+            solidBackground: WindowAppearanceStore.shared.background(for: destination).style == .solid
         )
     }
 }

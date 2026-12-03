@@ -69,7 +69,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.center()
         window.delegate = self
 
-        let hostingController = NSHostingController(rootView: SettingsView())
+        let hostingController = NSHostingController(rootView: SettingsView().windowAppearance(.editors))
         window.contentViewController = hostingController
         PreviewWindowCaptureExclusion.shared.register(window: window)
     }

@@ -2,6 +2,8 @@ import AppKit
 import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
+import Observation
+import Synchronization
 import Testing
 
 /// The command palette (sd-458l), driven as the keys drive it: typing, ↑↓, ↩, →, Esc, steps, grey rows with their
@@ -632,14 +634,34 @@ struct CommandPaletteTests {
         #expect(!PaletteCommand.catalog.contains { $0.title.contains("Colour") || $0.title.contains("colour") })
     }
 
-    /// Change Theme's try-on is what every themed colour reads, and putting it back leaves the saved theme.
+    /// A preview reaches its scope, keeps its pinned slot across a system appearance switch,
+    /// reaches mirrored editors, and leaves the saved theme intact when cleared.
     @Test func themeTryOnIsReadAndPutBack() {
-        let saved = AppTheme.named(UserDefaults.standard.string(forKey: AppTheme.darkKey), dark: true)
-        ThemeTryOn.show(AppTheme.chipDark.id, dark: true)
-        #expect(AppTheme.current(dark: true).id == "chip-dark")
-        #expect(AppTheme.current(dark: false).id == AppTheme.named(UserDefaults.standard.string(forKey: AppTheme.lightKey), dark: false).id)
-        ThemeTryOn.show(nil, dark: true)
-        #expect(AppTheme.current(dark: true) == saved)
-        #expect(ThemeTryOn.id(dark: true) == nil)
+        var preferences = AppearancePreferences()
+        let slot = ThemeTryOn.Slot(destination: .app, dark: true)
+        let otherSlot = ThemeTryOn.Slot(destination: .app, dark: false)
+        let isInvalidated = Mutex(false)
+        withObservationTracking {
+            _ = AppTheme.current(for: .app, preferences: preferences, systemIsDark: true)
+        } onChange: {
+            isInvalidated.withLock { $0 = true }
+        }
+        ThemeTryOn.show(AppTheme.chipLight.id, in: slot)
+        defer { ThemeTryOn.show(nil, in: slot) }
+        #expect(isInvalidated.withLock { $0 })
+        #expect(AppTheme.current(for: .app, preferences: preferences, systemIsDark: true) == .chipLight)
+        #expect(AppTheme.current(for: .app, preferences: preferences, systemIsDark: false) == .chipLight)
+        #expect(AppTheme.current(for: .editors, preferences: preferences, systemIsDark: true) == .classicDark)
+        #expect(AppTheme.current(for: .editors, preferences: preferences, systemIsDark: false) == .classicLight)
+        preferences.editorsMirrorApp = true
+        #expect(AppTheme.current(for: .editors, preferences: preferences, systemIsDark: true) == .chipLight)
+        #expect(AppTheme.current(for: .editors, preferences: preferences, systemIsDark: false) == .chipLight)
+        // Clearing a different slot does not drop the pinned preview.
+        ThemeTryOn.show(nil, in: otherSlot)
+        #expect(AppTheme.current(for: .app, preferences: preferences, systemIsDark: false) == .chipLight)
+        ThemeTryOn.show(nil, in: slot)
+        #expect(AppTheme.current(for: .app, preferences: preferences, systemIsDark: true) == .classicDark)
+        #expect(AppTheme.current(for: .app, preferences: preferences, systemIsDark: false) == .classicLight)
+        #expect(ThemeTryOn.id(in: slot) == nil)
     }
 }

@@ -145,7 +145,6 @@ private struct RecordingStudioContent: View {
         .background {
             if floatingChrome {
                 AnnotationEditorWorkspaceBackground()
-                    .backgroundExtensionEffect()
                     .ignoresSafeArea()
             }
         }
@@ -223,7 +222,6 @@ private struct RecordingStudioContent: View {
                 .glassInspectorToolbar(enabled: floatingChrome)
         }
         .frame(minWidth: Self.minimumWidth)
-        .environment(\.backgroundDestination, .editors)
         .glassWindowChrome(
             hasSidebar: false,
             sidebarVisible: false,

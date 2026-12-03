@@ -16,20 +16,26 @@ final class AppCommandPaletteHost: CommandPaletteHost {
     private let context: PaletteWindowContext?
     let window: PaletteWindow
     private let windowTitle: String?
-    /// Whether the app draws dark now: Change Theme lists, tries on and keeps the theme of that appearance.
-    private let appearsDark: () -> Bool
-    /// The appearance Change Theme's try-on started in: an automatic switch to Dark mid-step mustn't leave the light
-    /// try-on behind, nor keep a dark theme in the light slot (Sol's finding 7).
-    private var themeSlotIsDark: Bool?
+    private let systemIsDark: () -> Bool
+    private let askAboutDesktopPictures: @MainActor () -> Void
+    /// Keep the starting slot while the palette is open, even if macOS changes appearance.
+    private var triedSlot: ThemeTryOn.Slot?
 
     /// The window it opened over: a Library prompt (Move to Trash) attaches to it, whichever window is key by then.
     private weak var parentWindow: NSWindow?
 
-    init(context: PaletteWindowContext?, windowTitle: String?, window parentWindow: NSWindow? = nil, appearsDark: (() -> Bool)? = nil) {
+    init(
+        context: PaletteWindowContext?,
+        windowTitle: String?,
+        window parentWindow: NSWindow? = nil,
+        appearsDark: (() -> Bool)? = nil,
+        askAboutDesktopPictures: @escaping @MainActor () -> Void = { GlassPicture.askAboutDesktopPictures() }
+    ) {
         self.context = context
         self.windowTitle = windowTitle
         self.parentWindow = parentWindow
-        self.appearsDark = appearsDark ?? { NSApp.effectiveAppearance.isDarkAppearance }
+        self.systemIsDark = appearsDark ?? { WindowAppearanceStore.shared.systemIsDark }
+        self.askAboutDesktopPictures = askAboutDesktopPictures
         switch context {
         case .library: window = .library
         case .editor: window = .editor
@@ -84,7 +90,7 @@ final class AppCommandPaletteHost: CommandPaletteHost {
         case .recentCaptures:
             let count = ScreenshotHistoryStore.shared.items.count
             return count == 1 ? "1 capture" : "\(count) captures"
-        case .changeTheme: return themeIsDark ? "Dark theme" : "Light theme"
+        case .changeTheme: return themeSlot.dark ? "Dark theme" : "Light theme"
         case .clipboardHistory: return "Copies, to paste in any app"
         case .addTag: return selectionTitle
         default: return nil
@@ -146,11 +152,12 @@ final class AppCommandPaletteHost: CommandPaletteHost {
             return ScreenshotHistoryStore.shared.items.isEmpty ? .off("no captures yet") : .ready
 
         case "look.theme":
-            return PaletteCommandState(detail: themeName(AppTheme.current(dark: isDark)))
+            let theme = AppTheme.current(for: destination, preferences: appearanceStore.preferences, systemIsDark: systemIsDark())
+            return PaletteCommandState(detail: theme.name)
         case "look.appearance":
             return PaletteCommandState(detail: appearance.title)
         case "look.background":
-            return PaletteCommandState(detail: backgroundChoice.option.title)
+            return PaletteCommandState(detail: appearanceStore.background(for: destination).style.title)
 
         case let id where id.hasPrefix("switch."):
             return PaletteCommandState(isOn: switchIsOn(id))
@@ -612,29 +619,16 @@ final class AppCommandPaletteHost: CommandPaletteHost {
 
     // MARK: Steps
 
-    private var isDark: Bool { appearsDark() }
+    private var appearanceStore: WindowAppearanceStore { .shared }
+    private var appearance: AppAppearance { appearanceStore.preferences.appearance(for: destination).theme.mode }
+    private var appearanceSource: BackgroundDestination { appearanceStore.preferences.source(for: destination) }
 
-    /// Change Theme's appearance: the one its try-on started in, else the app's now.
-    private var themeIsDark: Bool { themeSlotIsDark ?? isDark }
-
-    private var appearance: AppAppearance {
-        UserDefaults.standard.string(forKey: AppAppearance.key).flatMap(AppAppearance.init) ?? .automatic
+    var destination: BackgroundDestination {
+        window == .editor || window == .studio || parentWindow?.windowController is SettingsWindowController ? .editors : .app
     }
 
-    private var destination: BackgroundDestination { window == .editor || window == .studio ? .editors : .app }
-
-    private var backgroundChoice: BackgroundChoice {
-        WindowBackgroundStore.shared.choice(for: destination, theme: AppTheme.current(dark: isDark))
-    }
-
-    /// What Picture shows when the background has no picture of its own: the newest in Settings' pictures.
-    private var newestPicture: String? {
-        AnnotationWallpaperStore.shared.recentWallpapers.first?.url.standardizedFileURL.path
-    }
-
-    /// "Classic Light" is Classic in a list of the light themes.
-    private func themeName(_ theme: AppTheme) -> String {
-        theme.name.replacingOccurrences(of: theme.isDark ? " Dark" : " Light", with: "")
+    private var themeSlot: ThemeTryOn.Slot {
+        triedSlot ?? .init(destination: appearanceSource, dark: appearance.usesDarkSlot(systemIsDark: systemIsDark()))
     }
 
     /// The Library's sidebar rows, as it shows them now.
@@ -711,20 +705,17 @@ final class AppCommandPaletteHost: CommandPaletteHost {
                 PaletteRow(id: $0.id.uuidString, title: $0.name, symbol: "paintbrush", ticked: editor.appliedBackgroundPresetID == $0.id)
             }
         case .changeTheme:
-            let dark = themeIsDark
-            let saved = AppTheme.named(UserDefaults.standard.string(forKey: dark ? AppTheme.darkKey : AppTheme.lightKey), dark: dark)
-            return AppTheme.builtIns.filter { $0.isDark == dark }.map {
-                PaletteRow(id: $0.id, title: themeName($0), detail: $0.id == saved.id ? "in use" : "", ticked: $0.id == saved.id)
+            let slot = themeSlot
+            let saved = AppTheme.named(appearanceStore.preferences[slot.destination].theme[slot.dark], dark: slot.dark)
+            return AppTheme.builtIns.map {
+                PaletteRow(id: $0.id, title: $0.name, detail: $0.id == saved.id ? "in use" : "", ticked: $0.id == saved.id)
             }
         case .appearance:
             return AppAppearance.allCases.map { PaletteRow(id: $0.rawValue, title: $0.title, ticked: $0 == appearance) }
         case .background:
-            let choice = backgroundChoice
-            var tried = choice
-            let noPicture = tried.select(.picture, recent: newestPicture) ? nil : "add a picture in Settings first"
-            return WorkspaceBackground.Option.allCases.map {
-                PaletteRow(id: $0.rawValue, title: $0.title, detail: destination == .editors ? "Editors" : "App Windows",
-                           reason: $0 == .picture ? noPicture : nil, ticked: $0 == choice.option)
+            let style = appearanceStore.background(for: destination).style
+            return WorkspaceBackground.Style.allCases.map {
+                PaletteRow(id: $0.rawValue, title: $0.title, detail: appearanceSource.rawValue, ticked: $0 == style)
             }
         }
     }
@@ -827,28 +818,26 @@ final class AppCommandPaletteHost: CommandPaletteHost {
             }
             return .close
         case .changeTheme:
-            // Kept: the setting changes and every window follows it, as Settings › Appearance's menu does.
-            let dark = themeIsDark
-            UserDefaults.standard.set(id, forKey: dark ? AppTheme.darkKey : AppTheme.lightKey)
-            ThemeTryOn.show(nil, dark: dark)
-            themeSlotIsDark = nil
+            let slot = themeSlot
+            appearanceStore.preferences[slot.destination].theme[slot.dark] = id
+            tryOn(nil)
             return .close
         case .appearance:
-            UserDefaults.standard.set(id, forKey: AppAppearance.key)
-            AppAppearance.apply()
+            if let mode = AppAppearance(rawValue: id) {
+                appearanceStore.preferences[appearanceSource].theme.mode = mode
+            }
             return .close
         case .background:
-            guard let option = WorkspaceBackground.Option(rawValue: id) else { return .close }
-            let store = WindowBackgroundStore.shared
-            var choices = store.preferences.backgrounds(for: destination, theme: AppTheme.current(dark: isDark))
-            let night = choices.usesNight && store.isNight
-            let picked = night ? choices.night.select(option, recent: newestPicture) : choices.day.select(option, recent: newestPicture)
-            if picked {
-                LatestPick.for(destination.slot(night: night)).supersede()
-                store.preferences[destination] = choices
+            if let style = WorkspaceBackground.Style(rawValue: id) {
+                let source = appearanceSource
+                LatestPick.for(source.rawValue).supersede()
+                var background = appearanceStore.preferences[source].background
+                let asksForDesktopPicture = background.selectStyle(style, askForSystemDesktopPicture: true)
+                appearanceStore.preferences[source].background = background
+                if asksForDesktopPicture {
+                    askAboutDesktopPictures()
+                }
             }
-            // An explicit pick: the one place macOS's folder prompt may come from.
-            if option == .wallpaper { GlassPicture.askAboutDesktopPictures() }
             return .close
         }
     }
@@ -883,9 +872,9 @@ final class AppCommandPaletteHost: CommandPaletteHost {
     }
 
     func tryOn(_ row: PaletteRow?) {
-        let dark = themeIsDark
-        ThemeTryOn.show(row?.choiceID, dark: dark)
-        themeSlotIsDark = row == nil ? nil : dark
+        let slot = themeSlot
+        ThemeTryOn.show(row?.choiceID, in: slot)
+        triedSlot = row == nil ? nil : slot
     }
 
     func searchCaptures(for text: String) {

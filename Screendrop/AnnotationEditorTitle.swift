@@ -58,6 +58,7 @@ struct AnnotationEditorTitle: View {
 
     private var titleText: some View {
         Text(title)
+            .foregroundStyle(.primary)
             .lineLimit(1)
             .truncationMode(.middle)
             .help(title)

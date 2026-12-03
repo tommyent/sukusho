@@ -90,7 +90,6 @@ private struct AnnotationEditorContent: View {
             .background {
                 if floatingChrome {
                     AnnotationEditorWorkspaceBackground()
-                        .backgroundExtensionEffect()
                         .ignoresSafeArea()
                 }
             }
@@ -286,7 +285,6 @@ private struct AnnotationEditorContent: View {
                 }
                 .glassInspectorToolbar(enabled: floatingChrome)
             }
-            .environment(\.backgroundDestination, .editors)
             .glassWindowChrome(
                 hasSidebar: false,
                 sidebarVisible: false,

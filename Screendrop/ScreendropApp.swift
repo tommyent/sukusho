@@ -27,6 +27,7 @@ struct ScreendropApp: App {
 
         Window("Sukusho Library", id: "CAPTURE_LIBRARY") {
             CaptureLibraryWindow()
+                .windowAppearance(.app)
         }
         .defaultSize(width: 1180, height: 760)
         .defaultLaunchBehavior(.suppressed)
@@ -65,6 +66,7 @@ struct ScreendropApp: App {
 
         WindowGroup("Sukusho Annotate", id: "ANNOTATION_EDITOR", for: URL.self) { value in
             AnnotationEditorWindow(url: value)
+                .windowAppearance(.editors)
         }
         .commands {
             // After New, not Save: this app's File menu drops the .saveItem
@@ -86,6 +88,7 @@ struct ScreendropApp: App {
 
         WindowGroup("Sukusho Recording Editor", id: "VIDEO_EDITOR", for: URL.self) { value in
             RecordingStudioWindow(url: value)
+                .windowAppearance(.editors)
         }
         .commands {
             CommandGroup(after: .newItem) {
@@ -302,7 +305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = RecordingExportNotificationDelegate.shared
         // Before the Library opens, so it doesn't appear in the other appearance first.
-        AppAppearance.apply()
+        WindowAppearanceStore.shared.applyAppAppearance()
         // No window here uses tabs, so View has no "Show Tab Bar" or "Show All Tabs" (Fable 15).
         NSWindow.allowsAutomaticWindowTabbing = false
     }

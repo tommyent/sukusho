@@ -81,6 +81,7 @@ struct SettingsView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @FloatingGlassChrome private var floatingChrome
     @State private var glassMetrics = GlassWindowButtonMetrics.fallback
+    @State private var isAppearanceScrolled = false
 
     private var activeTab: SettingsTab {
         navigation.selectedTab ?? .general
@@ -107,7 +108,7 @@ struct SettingsView: View {
                 }
                 .toolbar(removing: .sidebarToggle)
         } detail: {
-            SettingsDetailView(tab: activeTab)
+            SettingsDetailView(tab: activeTab, isAppearanceScrolled: $isAppearanceScrolled)
         }
         .navigationTitle("Settings")
         .navigationSplitViewStyle(.balanced)
@@ -119,6 +120,7 @@ struct SettingsView: View {
             hasSidebar: true,
             sidebarVisible: !isSidebarCollapsed,
             inspectorVisible: false,
+            transparentTitlebar: activeTab != .appearance || !isAppearanceScrolled,
             metrics: $glassMetrics
         )
         .toolbar {
@@ -159,6 +161,7 @@ struct SettingsView: View {
             historyIndex = 0
         }
         .onChange(of: navigation.selectedTab) { _, _ in
+            isAppearanceScrolled = false
             recordNavigation()
         }
     }
@@ -273,12 +276,22 @@ private struct SettingsSidebarFooter: View {
 
 private struct SettingsDetailView: View {
     let tab: SettingsTab
-    @CurrentTheme private var theme
+    @Binding var isAppearanceScrolled: Bool
+    @DrawnGlass private var glass
     @FloatingGlassChrome private var floatingChrome
     @Environment(\.colorScheme) private var colorScheme
 
     private var neutralGlassControls: Bool {
         floatingChrome
+    }
+
+    private var overGlassPicture: Bool {
+        floatingChrome && (glass != nil || WindowAppearanceStore.shared.background(for: .editors).needsTextBacking)
+    }
+
+    private var toolbarBackgroundVisibility: Visibility {
+        guard floatingChrome else { return .automatic }
+        return tab == .appearance && isAppearanceScrolled ? .visible : .hidden
     }
 
     var body: some View {
@@ -287,7 +300,7 @@ private struct SettingsDetailView: View {
             case .general:
                 GeneralSettingsPane()
             case .appearance:
-                AppearanceSettingsPane()
+                AppearanceSettingsPane(isScrolled: $isAppearanceScrolled)
             case .shortcuts:
                 ShortcutsSettingsPane()
             case .library:
@@ -312,23 +325,22 @@ private struct SettingsDetailView: View {
         }
         .navigationTitle(tab.title)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .environment(\.overGlassPicture, neutralGlassControls)
+        .environment(\.overGlassPicture, overGlassPicture)
         .tint(neutralGlassControls ? AppTheme.glassControlTint(dark: colorScheme == .dark).color : nil)
         .buttonStyle(SettingsPushButtonStyle())
         .groupBoxStyle(SettingsPanelStyle())
         .background {
-            let choice = WindowBackgroundStore.shared.choice(for: .editors, theme: theme)
-            AnnotationEditorWorkspaceBackground(destination: .editors)
+            let choice = WindowAppearanceStore.shared.background(for: .editors)
+            AnnotationEditorWorkspaceBackground()
                 .overlay {
-                    if floatingChrome, choice.needsTextBacking, choice.option != .transparent,
-                       choice.option == .plain || !choice.blur {
+                    if tab != .appearance, floatingChrome, choice.needsTextBacking, choice.style != .transparent,
+                       choice.style == .solid || choice.wallpaperBlur == 0 {
                         Rectangle().fill(.regularMaterial)
                     }
                 }
-                .backgroundExtensionEffect()
                 .ignoresSafeArea()
         }
-        .toolbarBackgroundVisibility(floatingChrome ? .hidden : .automatic, for: .windowToolbar)
+        .toolbarBackgroundVisibility(toolbarBackgroundVisibility, for: .windowToolbar)
     }
 }
 

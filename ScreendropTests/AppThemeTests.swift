@@ -3,11 +3,16 @@ import Testing
 
 /// Settings › Appearance's slots and the built-in themes' own values (the theme plan's step 1).
 struct AppThemeTests {
-    @Test func aSlotDrawsItsChoiceOnlyWhenItExistsAndFits() {
+    @Test func everyModeAndSlotAcceptsEveryBuiltIn() {
         for theme in AppTheme.builtIns {
-            #expect(AppTheme.named(theme.id, dark: theme.isDark) == theme)
-            // A dark theme saved in the light slot, or the reverse, draws that slot's Classic.
-            #expect(AppTheme.named(theme.id, dark: !theme.isDark) == (theme.isDark ? .classicLight : .classicDark))
+            for mode in AppAppearance.allCases {
+                for dark in [false, true] {
+                    var selection = SurfaceTheme()
+                    selection.mode = mode
+                    selection[mode.usesDarkSlot(systemIsDark: dark)] = theme.id
+                    #expect(selection.theme(systemIsDark: dark) == theme)
+                }
+            }
         }
         for id in [nil, "", "no-such-theme"] as [String?] {
             #expect(AppTheme.named(id, dark: false) == .classicLight)
@@ -17,6 +22,26 @@ struct AppThemeTests {
         #expect(Set(AppTheme.builtIns.map(\.name)).count == AppTheme.builtIns.count)
         #expect(AppTheme.classicLight.card.paper == 0 && AppTheme.classicDark.card.paper == 0)
         #expect(AppTheme.classicLight.card.pictureEdge == nil && AppTheme.classicDark.card.pictureEdge == nil)
+    }
+
+    @Test func editorsCanUseTheirOwnAppearanceOrMirrorAppWindows() {
+        var preferences = AppearancePreferences()
+        preferences.app.theme.lightID = AppTheme.chipLight.id
+        preferences.app.background.style = .transparent
+        preferences.editors.theme.mode = .dark
+        preferences.editors.theme.darkID = AppTheme.glassDark.id
+        preferences.editors.background.style = .wallpaper
+
+        #expect(AppTheme.current(for: .app, preferences: preferences, systemIsDark: false) == .chipLight)
+        #expect(AppTheme.current(for: .editors, preferences: preferences, systemIsDark: false) == .glassDark)
+        #expect(preferences.appearance(for: .editors).background.style == .wallpaper)
+
+        preferences.editorsMirrorApp = true
+        #expect(preferences.appearance(for: .editors) == preferences.app)
+        #expect(AppTheme.current(for: .editors, preferences: preferences, systemIsDark: false) == .chipLight)
+        preferences.editorsMirrorApp = false
+        #expect(preferences.appearance(for: .editors).theme.mode == .dark)
+        #expect(preferences.appearance(for: .editors).background.style == .wallpaper)
     }
 
     @Test func everyBuiltInHasALightAndADarkLook() {

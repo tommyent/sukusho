@@ -4,6 +4,8 @@
 //
 
 import AppKit
+import CoreFoundation
+import Darwin
 import Observation
 import CoreGraphics
 import Foundation
@@ -12,79 +14,25 @@ import ImageIO
 /// Window backgrounds in Settings › Appearance › Background.
 /// These settings apply to the app's windows on screen.
 nonisolated enum WorkspaceBackground {
-    /// What's stored. Settings and the palette offer `Option`s, which these and `BackgroundChoice`'s flags hold.
     enum Style: String, Codable, CaseIterable, Identifiable, Sendable {
-        case grid, plain, wallpaper
+        case solid, wallpaper, transparent
 
         var id: Self { self }
-
-        /// Maps legacy `"dots"` preferences to `.grid` so saved settings
-        /// migrate on load and rewrite as `"grid"` when next saved.
-        init?(stored rawValue: String) {
-            if rawValue == "dots" {
-                self = .grid
-            } else {
-                self.init(rawValue: rawValue)
-            }
-        }
-
-        init(from decoder: any Decoder) throws {
-            let raw = try decoder.singleValueContainer().decode(String.self)
-            guard let style = Self(stored: raw) else {
-                throw DecodingError.dataCorrupted(
-                    .init(codingPath: decoder.codingPath, debugDescription: "Unknown WorkspaceBackground.Style: \(raw)")
-                )
-            }
-            self = style
-        }
+        var title: String { rawValue.capitalized }
     }
-
-    /// The Style control's choices, and what a window draws. Wallpaper is `.wallpaper` with no picture of its own
-    /// (the Mac's desktop picture), Picture `.wallpaper` with one. Transparent is a flag beside the style, so a build
-    /// without it draws the style it keeps instead of failing to read the settings.
-    enum Option: String, CaseIterable, Identifiable, Sendable {
-        case wallpaper, transparent, picture, plain, grid
-
-        var id: Self { self }
-        var title: String {
-            switch self {
-            case .wallpaper: "Wallpaper"
-            case .transparent: "Transparent"
-            case .picture: "Picture"
-            case .plain: "Solid Color"
-            case .grid: "Grid"
-            }
-        }
-    }
-
-    static let styleKey = "workspaceBackground.style"
-    static let wallpaperPathKey = "workspaceBackground.wallpaperPath"
-    static let dimKey = "workspaceBackground.dim"
-    static let blurKey = "workspaceBackground.blur"
 
     static let defaultDim = 0.3
     static let dimRange = 0.0...0.8
-    /// In points. A blurred photo decodes at a quarter of the window's pixels,
-    /// since the blur hides that detail anyway.
-    static let blurRadius: CGFloat = 24
+    static let blurRange = 0.0...1.0
+    static let wallpaperBlurRadius = 30.0
     private static let blurredDecodeDivisor: CGFloat = 4
-    /// Window sizes are rounded up to this many pixels, so a resize decodes
-    /// again only every few hundred pixels.
     private static let sizeStep: CGFloat = 256
 
-    /// Reduce Transparency and Increase Contrast get the flat grey instead
-    /// of a photo or Transparent's glass; Grid and Plain draw as chosen.
-    static func shown(_ option: Option, reduceTransparency: Bool, increaseContrast: Bool) -> Option {
-        option == .grid || option == .plain || !(reduceTransparency || increaseContrast) ? option : .plain
+    static func shown(_ style: Style, reduceTransparency: Bool, increaseContrast: Bool) -> Style {
+        reduceTransparency || increaseContrast ? .solid : style
     }
 
-    /// How opaque the workspace grey is over the photo. Dark mode fades half
-    /// as much again: a bright photo next to dark chrome glares more than a
-    /// dark photo next to light chrome.
-    static func dimOpacity(_ dim: Double, dark: Bool) -> Double {
-        let dim = min(max(dim, dimRange.lowerBound), dimRange.upperBound)
-        return dark ? min(0.9, dim * 1.5) : dim
-    }
+    static func dimOpacity(_ dim: Double) -> Double { dim.clamped(to: dimRange) }
 
     /// A window's pixel size rounded up to the next step.
     static func bucketed(_ size: CGSize) -> CGSize {
@@ -116,200 +64,545 @@ nonisolated enum WorkspaceBackground {
     }
 }
 
-enum BackgroundDestination: String, CaseIterable, Identifiable {
+nonisolated enum BackgroundDestination: String, CaseIterable, Identifiable, Sendable {
     case app = "App Windows", editors = "Editors"
     var id: Self { self }
-
-    /// A day or night background's key, which Settings' picture picks (`LatestPick`) and the palette share.
-    func slot(night: Bool) -> String { rawValue + (night ? "Night" : "Day") }
 }
 
-struct BackgroundChoice: Codable, Equatable {
-    var style: WorkspaceBackground.Style = .grid
-    var picture = ""
-    var solidRGB: UInt32?
-    var dim = WorkspaceBackground.defaultDim
-    var blur = false
-    var usesGlassDimDefault: Bool?
-    /// Transparent: the window shows what's behind it. Kept beside `style`, which older builds draw instead.
-    var transparent: Bool?
-    /// Wallpaper chosen in Settings or the palette: the desktop picture is read wherever it is, which may raise
-    /// macOS's folder prompt once, then. Without it (Glass's default, older settings) only macOS's own pictures are.
-    var readsAnyDesktopPicture: Bool?
+nonisolated enum AppAppearance: String, Codable, CaseIterable, Identifiable, Sendable {
+    case automatic, light, dark
 
-    var option: WorkspaceBackground.Option {
-        if transparent == true { return .transparent }
-        switch style {
-        case .grid: return .grid
-        case .plain: return .plain
-        case .wallpaper: return picture.isEmpty ? .wallpaper : .picture
+    static let key = "appAppearance"
+
+    var id: Self { self }
+    var title: String { self == .automatic ? "System" : rawValue.capitalized }
+
+    func usesDarkSlot(systemIsDark: Bool) -> Bool {
+        self == .dark || (self == .automatic && systemIsDark)
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .automatic: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
         }
     }
-
-    /// Picks `option` as the Style control and the palette do. Picture takes the choice's own picture, else `recent`
-    /// (the newest in the pictures list); with neither, nothing changes and it returns false.
-    @discardableResult
-    mutating func select(_ option: WorkspaceBackground.Option, recent: String? = nil) -> Bool {
-        switch option {
-        case .transparent:
-            transparent = true
-            return true
-        case .grid: style = .grid
-        case .plain: style = .plain
-        case .wallpaper:
-            style = .wallpaper
-            picture = ""
-            readsAnyDesktopPicture = true
-        case .picture:
-            guard let path = picture.isEmpty ? recent : picture else { return false }
-            style = .wallpaper
-            picture = path
-        }
-        transparent = nil
-        return true
-    }
-
-    func pictureEffects(for destination: BackgroundDestination, theme: AppTheme) -> AppTheme.Backdrop {
-        let glass = destination == .app ? theme.ground.backdrop : nil
-        let radius = glass?.blur ?? WorkspaceBackground.blurRadius
-        let amount = dimSetting(for: destination, theme: theme)
-        return AppTheme.Backdrop(
-            blur: blur ? radius : 0,
-            dim: usesGlassDimDefault == true && glass != nil ? amount : WorkspaceBackground.dimOpacity(amount, dark: theme.isDark)
-        )
-    }
-
-    func dimSetting(for destination: BackgroundDestination, theme: AppTheme) -> Double {
-        if usesGlassDimDefault == true, destination == .app, let glass = theme.ground.backdrop { return glass.dim }
-        return dim
-    }
-
-    var needsTextBacking: Bool { option == .plain ? solidRGB != nil : option != .grid }
 }
 
-struct DestinationBackgrounds: Codable, Equatable {
-    var day: BackgroundChoice
-    var night: BackgroundChoice
-    var usesNight = false
+nonisolated struct SurfaceTheme: Codable, Equatable, Sendable {
+    var mode: AppAppearance = .automatic
+    var lightID = AppTheme.classicLight.id
+    var darkID = AppTheme.classicDark.id
 
-    init(day: BackgroundChoice) {
-        self.day = day
-        night = day
-    }
-}
-
-struct BackgroundPreferences: Codable, Equatable {
-    var app: DestinationBackgrounds
-    var editors: DestinationBackgrounds
-    private var appFollowsTheme: Bool?
-    var dayStart = 7 * 60
-    var nightStart = 19 * 60
-
-    subscript(destination: BackgroundDestination) -> DestinationBackgrounds {
-        get { destination == .app ? app : editors }
+    subscript(dark: Bool) -> String {
+        get { dark ? darkID : lightID }
         set {
-            if destination == .app {
-                app = newValue
-                appFollowsTheme = nil
-            } else {
-                editors = newValue
-            }
+            if dark { darkID = newValue } else { lightID = newValue }
         }
     }
 
-    func backgrounds(for destination: BackgroundDestination, theme: AppTheme) -> DestinationBackgrounds {
-        if destination == .app, appFollowsTheme == true, let backdrop = theme.ground.backdrop {
-            return DestinationBackgrounds(day: Self.glassChoice(backdrop))
-        }
-        return self[destination]
+    func theme(systemIsDark: Bool) -> AppTheme {
+        let dark = mode.usesDarkSlot(systemIsDark: systemIsDark)
+        return AppTheme.named(self[dark], dark: dark)
     }
 
-    func isNight(at minute: Int) -> Bool {
-        if nightStart > dayStart { return minute >= nightStart || minute < dayStart }
-        return minute >= nightStart && minute < dayStart
+    init(mode: AppAppearance = .automatic, lightID: String = AppTheme.classicLight.id, darkID: String = AppTheme.classicDark.id) {
+        self.mode = mode
+        self.lightID = lightID
+        self.darkID = darkID
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = Self()
+        mode = try container.decodeIfPresent(AppAppearance.self, forKey: .mode) ?? defaults.mode
+        lightID = try container.decodeIfPresent(String.self, forKey: .lightID) ?? defaults.lightID
+        darkID = try container.decodeIfPresent(String.self, forKey: .darkID) ?? defaults.darkID
     }
 
     init(migrating defaults: UserDefaults) {
-        var editor = BackgroundChoice(
-            style: defaults.string(forKey: WorkspaceBackground.styleKey).flatMap(WorkspaceBackground.Style.init(stored:)) ?? .grid,
-            picture: defaults.string(forKey: WorkspaceBackground.wallpaperPathKey) ?? "",
-            dim: defaults.object(forKey: WorkspaceBackground.dimKey) as? Double ?? WorkspaceBackground.defaultDim,
-            blur: defaults.bool(forKey: WorkspaceBackground.blurKey)
-        )
-        if editor.style == .wallpaper && editor.picture.isEmpty { editor.style = .grid }
-        editors = DestinationBackgrounds(day: editor)
-        let light = AppTheme.named(defaults.string(forKey: AppTheme.lightKey), dark: false)
-        let dark = AppTheme.named(defaults.string(forKey: AppTheme.darkKey), dark: true)
-        let savedBackdrop = light.ground.backdrop ?? dark.ground.backdrop
-        let hasGlassSettings = defaults.object(forKey: GlassPicture.pathKey) != nil
-            || defaults.object(forKey: GlassPicture.solidBackgroundKey) != nil
-        if let backdrop = savedBackdrop ?? (hasGlassSettings ? AppTheme.glassLight.ground.backdrop : nil) {
-            var choice = Self.glassChoice(backdrop)
-            if defaults.bool(forKey: GlassPicture.solidBackgroundKey) { choice.style = .plain }
-            choice.picture = defaults.string(forKey: GlassPicture.pathKey) ?? ""
-            app = DestinationBackgrounds(day: choice)
-        } else {
-            app = editors
-            appFollowsTheme = true
-        }
-    }
-
-    private static func glassChoice(_ backdrop: AppTheme.Backdrop) -> BackgroundChoice {
-        BackgroundChoice(style: .wallpaper, dim: backdrop.dim, blur: backdrop.blur > 0, usesGlassDimDefault: true)
+        mode = defaults.string(forKey: AppAppearance.key).flatMap(AppAppearance.init) ?? .automatic
+        lightID = AppTheme.named(defaults.string(forKey: AppTheme.lightKey), dark: false).id
+        darkID = AppTheme.named(defaults.string(forKey: AppTheme.darkKey), dark: true).id
     }
 }
 
-@MainActor @Observable final class WindowBackgroundStore {
-    static let shared = WindowBackgroundStore()
-    static let key = "WindowBackgroundPreferencesV1"
-    var preferences: BackgroundPreferences {
-        didSet {
-            if let data = try? JSONEncoder().encode(preferences) { UserDefaults.standard.set(data, forKey: Self.key) }
-            if oldValue.dayStart != preferences.dayStart || oldValue.nightStart != preferences.nightStart ||
-                oldValue.app.usesNight != preferences.app.usesNight || oldValue.editors.usesNight != preferences.editors.usesNight {
-                refreshClock()
-            }
+nonisolated struct BackgroundChoice: Codable, Equatable, Sendable {
+    var style: WorkspaceBackground.Style = .solid
+    var showGrid = true
+    var solidRGB: UInt32?
+    var picture = ""
+    var dim = WorkspaceBackground.defaultDim
+    var systemBlur = 0.3
+    var pictureBlur = 0.0
+    var tint = WorkspaceBackground.defaultDim
+    var transparentBlur = 0.0
+    var readsAnyDesktopPicture = false
+
+    init(
+        style: WorkspaceBackground.Style = .solid,
+        showGrid: Bool = true,
+        solidRGB: UInt32? = nil,
+        picture: String = "",
+        dim: Double = WorkspaceBackground.defaultDim,
+        systemBlur: Double = 0.3,
+        pictureBlur: Double = 0.0,
+        tint: Double = WorkspaceBackground.defaultDim,
+        transparentBlur: Double = 0.0,
+        readsAnyDesktopPicture: Bool = false
+    ) {
+        self.style = style
+        self.showGrid = showGrid
+        self.solidRGB = solidRGB
+        self.picture = picture
+        self.dim = dim
+        self.systemBlur = systemBlur
+        self.pictureBlur = pictureBlur
+        self.tint = tint
+        self.transparentBlur = transparentBlur
+        self.readsAnyDesktopPicture = readsAnyDesktopPicture
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = Self()
+        style = try container.decodeIfPresent(WorkspaceBackground.Style.self, forKey: .style) ?? defaults.style
+        showGrid = try container.decodeIfPresent(Bool.self, forKey: .showGrid) ?? defaults.showGrid
+        solidRGB = try container.decodeIfPresent(UInt32.self, forKey: .solidRGB) ?? defaults.solidRGB
+        picture = try container.decodeIfPresent(String.self, forKey: .picture) ?? defaults.picture
+        dim = try container.decodeIfPresent(Double.self, forKey: .dim) ?? defaults.dim
+        systemBlur = try container.decodeIfPresent(Double.self, forKey: .systemBlur) ?? defaults.systemBlur
+        pictureBlur = try container.decodeIfPresent(Double.self, forKey: .pictureBlur) ?? defaults.pictureBlur
+        tint = try container.decodeIfPresent(Double.self, forKey: .tint) ?? defaults.tint
+        transparentBlur = try container.decodeIfPresent(Double.self, forKey: .transparentBlur) ?? defaults.transparentBlur
+        readsAnyDesktopPicture = try container.decodeIfPresent(Bool.self, forKey: .readsAnyDesktopPicture) ?? defaults.readsAnyDesktopPicture
+    }
+
+    var usesSystemWallpaper: Bool { picture.isEmpty }
+
+    var wallpaperBlur: Double {
+        get { usesSystemWallpaper ? systemBlur : pictureBlur }
+        set {
+            if usesSystemWallpaper { systemBlur = newValue } else { pictureBlur = newValue }
         }
     }
-    private(set) var isNight = false
-    @ObservationIgnored private var timer: Timer?
 
-    private init() {
-        let defaults = UserDefaults.standard
-        if let data = defaults.data(forKey: Self.key), let saved = try? JSONDecoder().decode(BackgroundPreferences.self, from: data) {
-            preferences = saved
+    var wallpaperBlurRadius: Double { wallpaperBlur.clamped(to: WorkspaceBackground.blurRange) * WorkspaceBackground.wallpaperBlurRadius }
+
+    var needsTextBacking: Bool { style != .solid || solidRGB != nil }
+
+    /// Maps an undecodable absolute wallpaper path to a built-in (for legacy
+    /// `GlassLight.heic`/`GlassDark.heic` paths) or clears it to `""` (System).
+    static func sanitizedPicture(_ picture: String, decodes: (URL) -> Bool = GlassPicture.decodes) -> String {
+        guard picture.hasPrefix("/") else { return picture }
+        let url = URL(fileURLWithPath: picture)
+        if decodes(url) { return picture }
+        switch url.lastPathComponent {
+        case "GlassLight.heic": return GlassPicture.BuiltIn.light.rawValue
+        case "GlassDark.heic": return GlassPicture.BuiltIn.dark.rawValue
+        default: return ""
+        }
+    }
+
+    mutating func sanitizePicture(decodes: (URL) -> Bool = GlassPicture.decodes) {
+        picture = Self.sanitizedPicture(picture, decodes: decodes)
+    }
+
+    /// Switches to `newStyle`. Entering `.wallpaper` sanitizes a dead custom path; when
+    /// `askForSystemDesktopPicture` is true and the result uses the System wallpaper, enables
+    /// `readsAnyDesktopPicture` and returns true so the caller can prompt macOS once.
+    @discardableResult
+    mutating func selectStyle(
+        _ newStyle: WorkspaceBackground.Style,
+        askForSystemDesktopPicture: Bool = false,
+        decodes: (URL) -> Bool = GlassPicture.decodes
+    ) -> Bool {
+        style = newStyle
+        guard newStyle == .wallpaper else { return false }
+        sanitizePicture(decodes: decodes)
+        if askForSystemDesktopPicture && usesSystemWallpaper {
+            readsAnyDesktopPicture = true
+            return true
+        }
+        return false
+    }
+
+    /// Prepends the selected custom path to `recent` only if it is a decodable absolute path
+    /// not already present in `recent`.
+    static func recentPathsIncludingSelected(
+        _ picture: String,
+        recent: [String],
+        decodes: (URL) -> Bool = GlassPicture.decodes
+    ) -> [String] {
+        guard picture.hasPrefix("/"),
+              !recent.contains(picture),
+              decodes(URL(fileURLWithPath: picture)) else { return recent }
+        return [picture] + recent
+    }
+}
+
+nonisolated struct SurfaceAppearance: Codable, Equatable, Sendable {
+    var theme = SurfaceTheme()
+    var background = BackgroundChoice()
+
+    init(theme: SurfaceTheme = SurfaceTheme(), background: BackgroundChoice = BackgroundChoice()) {
+        self.theme = theme
+        self.background = background
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        theme = try container.decodeIfPresent(SurfaceTheme.self, forKey: .theme) ?? SurfaceTheme()
+        background = try container.decodeIfPresent(BackgroundChoice.self, forKey: .background) ?? BackgroundChoice()
+    }
+}
+
+nonisolated struct AppearancePreferences: Codable, Equatable, Sendable {
+    static let key = "WindowAppearancePreferencesV2"
+    static let backupKey = "WindowAppearancePreferencesV2.unreadableBackup"
+    static let legacyKey = "WindowBackgroundPreferencesV1"
+
+    var app = SurfaceAppearance()
+    var editors = SurfaceAppearance()
+    var editorsMirrorApp = false
+
+    init(app: SurfaceAppearance = SurfaceAppearance(), editors: SurfaceAppearance = SurfaceAppearance(), editorsMirrorApp: Bool = false) {
+        self.app = app
+        self.editors = editors
+        self.editorsMirrorApp = editorsMirrorApp
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        app = try container.decodeIfPresent(SurfaceAppearance.self, forKey: .app) ?? SurfaceAppearance()
+        editors = try container.decodeIfPresent(SurfaceAppearance.self, forKey: .editors) ?? SurfaceAppearance()
+        editorsMirrorApp = try container.decodeIfPresent(Bool.self, forKey: .editorsMirrorApp) ?? false
+    }
+
+    subscript(destination: BackgroundDestination) -> SurfaceAppearance {
+        get { destination == .app ? app : editors }
+        set {
+            if destination == .app { app = newValue } else { editors = newValue }
+        }
+    }
+
+    func source(for destination: BackgroundDestination) -> BackgroundDestination {
+        destination == .editors && editorsMirrorApp ? .app : destination
+    }
+
+    func appearance(for destination: BackgroundDestination) -> SurfaceAppearance {
+        self[source(for: destination)]
+    }
+
+    func sanitizingPictures(decodes: (URL) -> Bool = GlassPicture.decodes) -> AppearancePreferences {
+        var copy = self
+        copy.app.background.sanitizePicture(decodes: decodes)
+        copy.editors.background.sanitizePicture(decodes: decodes)
+        return copy
+    }
+
+    init(migrating defaults: UserDefaults) {
+        app.theme = SurfaceTheme(migrating: defaults)
+        editors.theme = app.theme
+        let primaryBackdrop = app.theme.theme(systemIsDark: false).ground.backdrop
+
+        if let data = defaults.data(forKey: Self.legacyKey),
+           let legacy = try? JSONDecoder().decode(LegacyBackgrounds.self, from: data) {
+            // Day was the primary choice. Keep it regardless of when the upgrade first launches.
+            app.background = legacy.app.day.migrated(glass: primaryBackdrop)
+            editors.background = legacy.editors.day.migrated()
+            if legacy.appFollowsTheme == true, let backdrop = primaryBackdrop {
+                app.background = Self.legacyGlass(backdrop)
+            }
         } else {
-            preferences = BackgroundPreferences(migrating: defaults)
-            if let data = try? JSONEncoder().encode(preferences) { defaults.set(data, forKey: Self.key) }
-        }
-        for name in [NSApplication.didBecomeActiveNotification, .NSSystemTimeZoneDidChange, .NSSystemClockDidChange] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refreshClock() }
+            let picture = defaults.string(forKey: "workspaceBackground.wallpaperPath") ?? ""
+            let oldStyle = defaults.string(forKey: "workspaceBackground.style")
+            let style = oldStyle == "wallpaper" && picture.isEmpty ? "grid" : oldStyle
+            editors.background = LegacyBackground(
+                style: style, picture: picture,
+                dim: defaults.object(forKey: "workspaceBackground.dim") as? Double,
+                blur: defaults.object(forKey: "workspaceBackground.blur") as? Bool
+            ).migrated()
+            app.background = editors.background
+
+            let glassPath = defaults.string(forKey: GlassPicture.pathKey)
+            let glassSolid = defaults.object(forKey: GlassPicture.solidBackgroundKey) as? Bool
+            let backdrop = primaryBackdrop
+                ?? (glassPath != nil || glassSolid != nil ? AppTheme.glassLight.ground.backdrop : nil)
+            if let backdrop {
+                app.background = Self.legacyGlass(backdrop)
+                app.background.picture = glassPath ?? ""
+                if glassSolid == true { app.background.style = .solid }
             }
         }
-        refreshClock()
     }
 
-    func choice(for destination: BackgroundDestination, theme: AppTheme) -> BackgroundChoice {
-        let choices = preferences.backgrounds(for: destination, theme: theme)
-        return choices.usesNight && isNight ? choices.night : choices.day
+    private static func legacyGlass(_ backdrop: AppTheme.Backdrop) -> BackgroundChoice {
+        BackgroundChoice(style: .wallpaper, showGrid: false, dim: WorkspaceBackground.dimOpacity(backdrop.dim),
+                         systemBlur: min(1, backdrop.blur / WorkspaceBackground.wallpaperBlurRadius))
+    }
+}
+
+private nonisolated struct LegacyBackgrounds: Decodable {
+    struct Destination: Decodable {
+        var day: LegacyBackground
     }
 
-    private func refreshClock() {
-        timer?.invalidate()
-        let now = Date(), calendar = Calendar.current
-        let minute = calendar.component(.hour, from: now) * 60 + calendar.component(.minute, from: now)
-        isNight = preferences.isNight(at: minute)
-        guard preferences.app.usesNight || preferences.editors.usesNight else { return }
-        let next = [preferences.dayStart, preferences.nightStart].compactMap { minute in
-            calendar.nextDate(after: now, matching: DateComponents(hour: minute / 60, minute: minute % 60),
-                              matchingPolicy: .nextTime)
-        }.min()
-        guard let next else { return }
-        let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshClock() }
+    var app: Destination
+    var editors: Destination
+    var appFollowsTheme: Bool?
+}
+
+private nonisolated struct LegacyBackground: Decodable {
+    var style: String?
+    var picture: String?
+    var dim: Double?
+    var blur: Bool?
+    var solidRGB: UInt32?
+    var usesGlassDimDefault: Bool?
+    var transparent: Bool?
+    var readsAnyDesktopPicture: Bool?
+
+    func migrated(glass: AppTheme.Backdrop? = nil) -> BackgroundChoice {
+        let strength = WorkspaceBackground.dimOpacity(
+            (usesGlassDimDefault == true ? glass?.dim : nil) ?? dim ?? WorkspaceBackground.defaultDim
+        )
+        let isLegacyGrid = style == nil || style == "grid" || style == "dots"
+        var result = BackgroundChoice(
+            style: transparent == true ? .transparent : style == "wallpaper" ? .wallpaper : .solid,
+            showGrid: isLegacyGrid,
+            solidRGB: isLegacyGrid ? nil : solidRGB,
+            picture: picture ?? "",
+            dim: strength, tint: strength,
+            transparentBlur: transparent == true ? 0.5 : 0,
+            readsAnyDesktopPicture: readsAnyDesktopPicture == true
+        )
+        if let blur {
+            let radius = blur ? glass?.blur ?? 24 : 0
+            result.wallpaperBlur = (radius / WorkspaceBackground.wallpaperBlurRadius).clamped(to: WorkspaceBackground.blurRange)
         }
-        self.timer = timer
-        RunLoop.main.add(timer, forMode: .common)
+        return result
+    }
+}
+
+@MainActor @Observable final class WindowAppearanceStore {
+    static let shared = WindowAppearanceStore(appliesAppAppearance: true)
+    nonisolated static let systemThemeChangedNotification = Notification.Name("AppleInterfaceThemeChangedNotification")
+
+    /// Reads macOS's Light/Dark setting from `AppleInterfaceStyle` while App Windows' Mode is forced
+    /// (when `NSApp.effectiveAppearance` reflects Sukusho's own `NSApp.appearance` override), or before `NSApp` exists.
+    nonisolated static func systemAppearsDark() -> Bool {
+        let style = CFPreferencesCopyAppValue("AppleInterfaceStyle" as CFString, kCFPreferencesAnyApplication) as? String
+        return style?.caseInsensitiveCompare("Dark") == .orderedSame
+    }
+
+    /// Reads `NSApp.effectiveAppearance` while App Windows' Mode is System (`NSApp.appearance == nil`),
+    /// which stays accurate under macOS Auto appearance without relying on `AppleInterfaceStyle`.
+    static func defaultEffectiveAppearanceIsDark() -> Bool? {
+        guard let app = NSApp, app.appearance == nil else { return nil }
+        return app.effectiveAppearance.isDarkAppearance
+    }
+
+    /// Observes `NSApp.effectiveAppearance` via KVO because `AppleInterfaceThemeChangedNotification`
+    /// can arrive before `effectiveAppearance` has updated.
+    static func defaultObserveEffectiveAppearance(_ onChange: @escaping @Sendable () -> Void) -> AnyObject? {
+        NSApp?.observe(\.effectiveAppearance, options: [.new]) { _, _ in onChange() }
+    }
+
+    private let defaults: UserDefaults
+    private let appliesAppAppearance: Bool
+    private let observesSystemAppearance: Bool
+    private let systemAppearance: @Sendable () -> Bool
+    private let effectiveAppearanceIsDark: @MainActor () -> Bool?
+    private let observeEffectiveAppearance: @MainActor (@escaping @Sendable () -> Void) -> AnyObject?
+    private let applyNSAppAppearance: @MainActor (NSAppearance?) -> Void
+    var preferences: AppearancePreferences {
+        didSet {
+            if !isReloading && preferences != oldValue { save() }
+            if !isReloading && preferences.app.theme.mode != oldValue.app.theme.mode {
+                if appliesAppAppearance {
+                    applyAppAppearance()
+                } else {
+                    refreshSystemAppearanceIfAutomatic()
+                }
+            }
+        }
+    }
+    private(set) var systemIsDark: Bool
+    @ObservationIgnored private var isReloading = false
+    @ObservationIgnored nonisolated(unsafe) private var systemAppearanceObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var effectiveAppearanceObservation: AnyObject?
+    @ObservationIgnored private nonisolated let systemNotificationCenter: NotificationCenter
+
+    init(
+        defaults: UserDefaults = .standard,
+        systemIsDark: Bool? = nil,
+        appliesAppAppearance: Bool = false,
+        decodes: (URL) -> Bool = GlassPicture.decodes,
+        systemAppearance: @escaping @Sendable () -> Bool = WindowAppearanceStore.systemAppearsDark,
+        effectiveAppearanceIsDark: @escaping @MainActor () -> Bool? = WindowAppearanceStore.defaultEffectiveAppearanceIsDark,
+        observeEffectiveAppearance: @escaping @MainActor (@escaping @Sendable () -> Void) -> AnyObject? = WindowAppearanceStore.defaultObserveEffectiveAppearance,
+        systemNotificationCenter: NotificationCenter = DistributedNotificationCenter.default(),
+        applyNSAppAppearance: @escaping @MainActor (NSAppearance?) -> Void = { NSApp?.appearance = $0 }
+    ) {
+        self.defaults = defaults
+        self.appliesAppAppearance = appliesAppAppearance
+        self.observesSystemAppearance = systemIsDark == nil
+        self.systemAppearance = systemAppearance
+        self.effectiveAppearanceIsDark = effectiveAppearanceIsDark
+        self.observeEffectiveAppearance = observeEffectiveAppearance
+        self.systemNotificationCenter = systemNotificationCenter
+        self.applyNSAppAppearance = applyNSAppAppearance
+
+        let loadedPreferences: AppearancePreferences
+        let shouldSave: Bool
+        if let data = defaults.data(forKey: AppearancePreferences.key) {
+            if let saved = try? JSONDecoder().decode(AppearancePreferences.self, from: data) {
+                let cleaned = saved.sanitizingPictures(decodes: decodes)
+                loadedPreferences = cleaned
+                shouldSave = cleaned != saved
+            } else {
+                // Never overwrite a V2 blob that fails to decode; back it up and run with an in-memory fallback.
+                defaults.set(data, forKey: AppearancePreferences.backupKey)
+                loadedPreferences = AppearancePreferences(migrating: defaults).sanitizingPictures(decodes: decodes)
+                shouldSave = false
+            }
+        } else {
+            loadedPreferences = AppearancePreferences(migrating: defaults).sanitizingPictures(decodes: decodes)
+            shouldSave = true
+        }
+        self.preferences = loadedPreferences
+
+        // Apply NSApp.appearance before reading effectiveAppearance so initial state matches Mode.
+        if appliesAppAppearance {
+            applyNSAppAppearance(loadedPreferences.app.theme.mode.nsAppearance)
+        }
+
+        if let systemIsDark {
+            self.systemIsDark = systemIsDark
+        } else if loadedPreferences.app.theme.mode == .automatic, let effective = effectiveAppearanceIsDark() {
+            self.systemIsDark = effective
+        } else {
+            self.systemIsDark = systemAppearance()
+        }
+
+        if shouldSave { save() }
+
+        if observesSystemAppearance {
+            startEffectiveAppearanceObserverIfNeeded()
+            systemAppearanceObserver = systemNotificationCenter.addObserver(
+                forName: Self.systemThemeChangedNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handleSystemThemeChangedNotification() }
+            }
+        }
+    }
+
+    deinit {
+        if let observer = systemAppearanceObserver {
+            systemNotificationCenter.removeObserver(observer)
+        }
+    }
+
+    /// Applies App Windows' Mode to `NSApp.appearance` so menus, HUDs, panels and alerts follow it;
+    /// per-window `WindowAppearance` still overrides Editors.
+    func applyAppAppearance() {
+        applyNSAppAppearance(preferences.app.theme.mode.nsAppearance)
+        startEffectiveAppearanceObserverIfNeeded()
+        refreshSystemAppearanceIfAutomatic()
+    }
+
+    private func startEffectiveAppearanceObserverIfNeeded() {
+        guard observesSystemAppearance, effectiveAppearanceObservation == nil else { return }
+        effectiveAppearanceObservation = observeEffectiveAppearance { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.refreshSystemAppearanceIfAutomatic()
+            }
+        }
+    }
+
+    private func handleSystemThemeChangedNotification() {
+        guard observesSystemAppearance else { return }
+        if preferences.app.theme.mode == .automatic {
+            setSystemIsDark(effectiveAppearanceIsDark() ?? systemAppearance())
+        } else {
+            setSystemIsDark(systemAppearance())
+        }
+    }
+
+    private func refreshSystemAppearanceIfAutomatic() {
+        guard observesSystemAppearance,
+              preferences.app.theme.mode == .automatic,
+              let dark = effectiveAppearanceIsDark() else { return }
+        setSystemIsDark(dark)
+    }
+
+    private func setSystemIsDark(_ dark: Bool) {
+        if systemIsDark != dark { systemIsDark = dark }
+    }
+
+    /// Re-reads preferences from `defaults` without writing back (used by tests isolating volatile domains).
+    func reload(decodes: (URL) -> Bool = GlassPicture.decodes) {
+        isReloading = true
+        defer { isReloading = false }
+        if let data = defaults.data(forKey: AppearancePreferences.key),
+           let saved = try? JSONDecoder().decode(AppearancePreferences.self, from: data) {
+            preferences = saved.sanitizingPictures(decodes: decodes)
+        } else {
+            preferences = AppearancePreferences(migrating: defaults).sanitizingPictures(decodes: decodes)
+        }
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(preferences) { defaults.set(data, forKey: AppearancePreferences.key) }
+    }
+
+    func background(for destination: BackgroundDestination) -> BackgroundChoice {
+        preferences.appearance(for: destination).background
+    }
+}
+
+nonisolated enum WindowBackgroundBlur {
+    typealias Connection = @convention(c) () -> Int32
+    typealias Setter = @convention(c) (Int32, Int32, Int32) -> Int32
+
+    static func radius(for amount: Double) -> Int32 {
+        Int32((amount.clamped(to: WorkspaceBackground.blurRange) * 32).rounded())
+    }
+
+    private static let loaded = resolve(dlsym) ?? {
+        guard let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY | RTLD_LOCAL) else {
+            return nil
+        }
+        let functions = resolve { _, symbol in dlsym(skyLight, symbol) }
+        if functions == nil { dlclose(skyLight) }
+        return functions
+    }()
+    static var isAvailable: Bool { loaded != nil }
+
+    // Private SPI (`CGSSetWindowBackgroundBlurRadius`); verified live on macOS 26.7.
+    static func resolve(_ lookup: (UnsafeMutableRawPointer?, UnsafePointer<CChar>) -> UnsafeMutableRawPointer?) -> (Connection, Setter)? {
+        // RTLD_DEFAULT includes SkyLight through AppKit/CoreGraphics.
+        let scope = UnsafeMutableRawPointer(bitPattern: -2)
+        guard let connection = ("CGSMainConnectionID".withCString { lookup(scope, $0) }
+                ?? "SLSMainConnectionID".withCString { lookup(scope, $0) }),
+              let setter = "CGSSetWindowBackgroundBlurRadius".withCString({ lookup(scope, $0) }) else { return nil }
+        return (unsafeBitCast(connection, to: Connection.self), unsafeBitCast(setter, to: Setter.self))
+    }
+
+    @discardableResult
+    static func apply(_ radius: Int32, to windowNumber: Int, functions: (Connection, Setter)? = loaded) -> Bool {
+        guard let (connection, setter) = functions, let window = Int32(exactly: windowNumber), window > 0 else { return false }
+        let id = connection()
+        return id > 0 && setter(id, window, radius) == 0
+    }
+}
+
+private nonisolated extension Double {
+    func clamped(to range: ClosedRange<Double>) -> Double {
+        isFinite ? min(max(self, range.lowerBound), range.upperBound) : range.lowerBound
     }
 }

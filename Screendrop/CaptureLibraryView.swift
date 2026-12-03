@@ -1513,7 +1513,7 @@ private struct LibraryBrowserSurface: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if showsWorkspace && !floatingChrome {
-            content.background { AnnotationEditorWorkspaceBackground(destination: .app).allowsHitTesting(false) }
+            content.background { AnnotationEditorWorkspaceBackground().allowsHitTesting(false) }
         } else {
             content
         }
@@ -1573,7 +1573,6 @@ private struct LibraryToolbarSeparator: ViewModifier {
 /// Extends the App Windows background under the floating sidebars.
 /// Reduce Transparency and Increase Contrast use opaque chrome.
 private struct LibraryWindowSurface: ViewModifier {
-    @CurrentTheme private var theme
     @DrawnGlass private var glass
     @FloatingGlassChrome private var floatingChrome
 
@@ -1581,8 +1580,8 @@ private struct LibraryWindowSurface: ViewModifier {
     func body(content: Content) -> some View {
         if floatingChrome {
             content
-                .environment(\.overGlassPicture, glass != nil || WindowBackgroundStore.shared.choice(for: .app, theme: theme).needsTextBacking)
-                .background { AnnotationEditorWorkspaceBackground(destination: .app).backgroundExtensionEffect().ignoresSafeArea() }
+                .environment(\.overGlassPicture, glass != nil || WindowAppearanceStore.shared.background(for: .app).needsTextBacking)
+                .background { AnnotationEditorWorkspaceBackground().ignoresSafeArea() }
         } else {
             content
                 .background { WorkspaceChrome.background.ignoresSafeArea() }
