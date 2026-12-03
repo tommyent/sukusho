@@ -326,17 +326,20 @@ private struct SettingsDetailView: View {
 
 private struct SettingsPanelStyle: GroupBoxStyle {
     @CurrentTheme private var theme
+    @FloatingGlassChrome private var floatingChrome
 
     func makeBody(configuration: Configuration) -> some View {
-        let card = theme.card
-        let shape = RoundedRectangle(cornerRadius: card.radius, style: .continuous)
+        let radius = theme.card.radius
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         VStack(alignment: .leading) {
             configuration.label
             configuration.content
+                .inspectorField(height: nil, cornerRadius: radius)
                 .background {
-                    shape.fill(LinearGradient(colors: card.face.map(\.color), startPoint: .top, endPoint: .bottom))
-                    if let frost = card.recipe.frost {
-                        shape.fill(frost.tint.color)
+                    if floatingChrome {
+                        Color.clear.glassEffect(.regular, in: shape)
+                    } else {
+                        shape.fill(WorkspaceChrome.background)
                     }
                 }
         }
