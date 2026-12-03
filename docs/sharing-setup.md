@@ -10,8 +10,14 @@ Sukusho shares files through a Worker in your own Cloudflare account. GitHub or 
 ## Set up your Worker
 
 1. In Sukusho, open **Settings → Cloud** and click **Copy Upload Token**. Keep Settings open.
-2. Click **Open Cloudflare Setup** and sign in to Cloudflare. Choose your GitHub or GitLab account and select **Create private Git repository**. Give the project a recognizable name. Choose **Create new** for both the D1 database and R2 bucket. D1 keeps information about your shares and R2 holds the files. [Open the deployment form](https://deploy.workers.cloudflare.com/?url=https://github.com/tommyent/sukusho-worker)
+2. Click **Open Cloudflare Setup** and sign in to Cloudflare. Choose your GitHub or GitLab account.
+   Tick **Create private Git repository**. The box starts unticked.
+   Give the project a recognizable name. Choose **Create new** for both the D1 database and R2 bucket. D1 keeps information about your shares and R2 holds the files. [Open the deployment form](https://deploy.workers.cloudflare.com/?url=https://github.com/tommyent/sukusho-worker)
 3. Paste the token into **UPLOAD_TOKEN**. It is the only secret required for basic sharing. Keep the default build and deploy commands, click **Deploy** and wait for the build to finish.
+
+   - If clicking **Deploy** does nothing, check the browser console for “Your GitHub authorization has expired”. If you see that message, reinstall the Cloudflare GitHub app and click **Deploy** again. [Cloudflare’s reinstall instructions](https://developers.cloudflare.com/pages/configuration/git-integration/github-integration/#reinstall-the-cloudflare-github-app)
+   - If the first build fails on a commit named `Uploading template`, you can ignore that failure. It’s Cloudflare’s placeholder. The next build deploys your Worker.
+
 4. Copy the live Worker address ending in `workers.dev`. Back in Sukusho, paste it into **Worker address** and click **Verify Connection**. Once it says **Connected**, share a test screenshot and open its link.
 
 ## Lost the page?
