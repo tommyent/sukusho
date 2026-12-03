@@ -378,14 +378,17 @@ struct CloudSettingsPane: View {
                 switch http.statusCode {
                 case 200, 404:
                     break
-                case 401, 403:
+                case 401:
                     workerStatus = .failed("The Worker rejected the upload token. Check its UPLOAD_TOKEN secret in Cloudflare.")
+                    return
+                case 403:
+                    workerStatus = .wrongWorkerAddress
                     return
                 case 500:
                     workerStatus = .failed("The Worker couldn’t set up its database. Check its D1 binding in Cloudflare (HTTP 500).")
                     return
                 default:
-                    workerStatus = .failed("Check the Worker address. Setup failed (HTTP \(http.statusCode))")
+                    workerStatus = .failed("Check the Worker address. Setup failed (HTTP \(http.statusCode)).")
                     return
                 }
             }
@@ -427,8 +430,10 @@ struct CloudSettingsPane: View {
                 showsSetupFirst = false
                 deployedWorkerVersion = ping?.version
                 await fetchLatestWorkerInfo()
-            case 401, 403:
+            case 401:
                 workerStatus = .failed("The Worker rejected the upload token. Check its UPLOAD_TOKEN secret in Cloudflare.")
+            case 403:
+                workerStatus = .wrongWorkerAddress
             default:
                 workerStatus = .failed("Check the Worker address. The connection check returned HTTP \(http.statusCode).")
             }
@@ -538,6 +543,8 @@ private enum ConnectionStatus: Equatable {
     case checking
     case connected
     case failed(String)
+
+    static let wrongWorkerAddress = Self.failed("This address didn’t answer as a Sukusho Worker. Paste the workers.dev address from Cloudflare.")
 }
 
 private struct WorkerVersionManifest: Decodable {
