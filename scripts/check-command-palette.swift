@@ -90,22 +90,32 @@ struct CheckCommandPalette {
 
         // Finding 7: a try-on stays in the appearance it started in, put back or kept.
         var dark = false
+        let store = WindowAppearanceStore.shared
+        let lightSlot = ThemeTryOn.Slot(destination: .app, dark: false)
+        let darkSlot = ThemeTryOn.Slot(destination: .app, dark: true)
+        let editorSlot = ThemeTryOn.Slot(destination: .editors, dark: false)
         let themes = CommandPaletteModel(host: AppCommandPaletteHost(context: nil, windowTitle: nil, appearsDark: { dark }),
                                          start: .changeTheme)
+        check(themes.rows.count == 6, "Change Theme offers all six variations")
         themes.press(.down)
-        check(ThemeTryOn.id(dark: false) == "chip-light" && ThemeTryOn.id(dark: true) == nil, "Chip is tried on in Light")
+        check(ThemeTryOn.id(in: lightSlot) == "chip-light" && ThemeTryOn.id(in: darkSlot) == nil
+              && ThemeTryOn.id(in: editorSlot) == nil, "Chip is tried on in App Windows' Light slot")
         dark = true
+        check(AppTheme.current(for: .app, preferences: store.preferences, systemIsDark: dark) == .chipLight,
+              "turning Dark mid-step, the window keeps the pinned Light try-on until cleared")
         themes.close()
-        check(ThemeTryOn.id(dark: false) == nil && ThemeTryOn.id(dark: true) == nil, "turning Dark mid-step, Esc puts Light back")
+        check(ThemeTryOn.id(in: lightSlot) == nil && ThemeTryOn.id(in: darkSlot) == nil, "turning Dark mid-step, Esc puts Light back")
+        check(AppTheme.current(for: .app, preferences: store.preferences, systemIsDark: dark) == .classicDark,
+              "once cleared, the window follows live Dark appearance again")
         dark = false
         let keep = CommandPaletteModel(host: AppCommandPaletteHost(context: nil, windowTitle: nil, appearsDark: { dark }),
                                        start: .changeTheme)
         keep.press(.down)
         dark = true
         keep.press(.enter)
-        check(defaults.string(forKey: AppTheme.lightKey) == "chip-light" && defaults.string(forKey: AppTheme.darkKey) == nil
-              && ThemeTryOn.id(dark: false) == nil, "kept after turning Dark, Chip goes into the Light slot it was tried in")
-        defaults.removeObject(forKey: AppTheme.lightKey)
+        check(store.preferences.app.theme.lightID == "chip-light" && store.preferences.app.theme.darkID == "classic-dark"
+              && ThemeTryOn.id(in: lightSlot) == nil, "kept after turning Dark, Chip goes into the Light slot it was tried in")
+        store.preferences.app.theme.lightID = "classic-light"
         // Sol's second review: a search that found nothing let the step go, so turning Dark meanwhile kept a dark theme.
         dark = false
         let slot = CommandPaletteModel(host: AppCommandPaletteHost(context: nil, windowTitle: nil, appearsDark: { dark }),
@@ -113,14 +123,30 @@ struct CheckCommandPalette {
         slot.query = "glass"
         dark = true
         slot.query = "nothing matches this"
-        check(ThemeTryOn.id(dark: false) == "classic-light" && ThemeTryOn.id(dark: true) == nil,
+        check(ThemeTryOn.id(in: lightSlot) == "classic-light" && ThemeTryOn.id(in: darkSlot) == nil,
               "nothing matching shows the saved Light theme, still in the Light slot")
         slot.query = "chip"
-        check(slot.selectedRow?.id == "chip-light", "the step still lists Light's themes")
+        check(slot.selectedRow?.id == "chip-light", "the step still selects the first matching theme")
         slot.press(.enter)
-        check(defaults.string(forKey: AppTheme.lightKey) == "chip-light" && defaults.string(forKey: AppTheme.darkKey) == nil
-              && ThemeTryOn.id(dark: false) == nil, "↩ keeps Chip in the Light slot it started in")
-        defaults.removeObject(forKey: AppTheme.lightKey)
+        check(store.preferences.app.theme.lightID == "chip-light" && store.preferences.app.theme.darkID == "classic-dark"
+              && ThemeTryOn.id(in: lightSlot) == nil, "↩ keeps Chip in the Light slot it started in")
+        store.preferences.app.theme.lightID = "classic-light"
+
+        // Command Palette -> Wallpaper asks for desktop picture permission and sets readsAnyDesktopPicture when using System tile.
+        var desktopPermissionAsks = 0
+        let wallpaperHost = AppCommandPaletteHost(context: nil, windowTitle: nil, askAboutDesktopPictures: { desktopPermissionAsks += 1 })
+        store.preferences.app.background = BackgroundChoice(style: .solid, picture: "", readsAnyDesktopPicture: false)
+        _ = wallpaperHost.choose(PaletteRow(id: WorkspaceBackground.Style.wallpaper.rawValue, title: "Wallpaper"), in: .background)
+        check(store.preferences.app.background.style == .wallpaper && store.preferences.app.background.readsAnyDesktopPicture
+              && desktopPermissionAsks == 1,
+              "Command Palette -> Wallpaper (System) sets readsAnyDesktopPicture and asks for desktop picture access")
+        store.preferences.app.background = BackgroundChoice(style: .solid, picture: GlassPicture.BuiltIn.light.rawValue,
+                                                            readsAnyDesktopPicture: false)
+        _ = wallpaperHost.choose(PaletteRow(id: WorkspaceBackground.Style.wallpaper.rawValue, title: "Wallpaper"), in: .background)
+        check(store.preferences.app.background.style == .wallpaper && !store.preferences.app.background.readsAnyDesktopPicture
+              && desktopPermissionAsks == 1,
+              "Command Palette -> Wallpaper (built-in) does not prompt for desktop picture access")
+        store.preferences.app.background = BackgroundChoice()
 
         // Sol's second review: a view leaving its window takes its registration along, though the window stays.
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: .titled, backing: .buffered,

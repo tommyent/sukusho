@@ -27,9 +27,9 @@ import SwiftUI
     @MainActor static func render(to folder: URL) throws {
         for theme in themes {
             let dark = theme.hasSuffix("dark")
-            UserDefaults.standard.set(theme, forKey: dark ? "appTheme.dark" : "appTheme.light")
-            // @AppStorage hears of the change on a later turn of the run loop; without this, a card can draw the last theme.
-            RunLoop.main.run(until: .now + 0.3)
+            WindowAppearanceStore.shared.preferences.app.theme.mode = dark ? .dark : .light
+            WindowAppearanceStore.shared.preferences.app.theme[dark] = theme
+            RunLoop.main.run(until: .now + 0.05)
             for width in widths {
                 let card = LibraryGridCard(marks: LibraryCardMarks(cloud: nil, upload: nil, tall: false), cloudAction: {}) {
                     Color(red: 0.35, green: 0.55, blue: 0.75)

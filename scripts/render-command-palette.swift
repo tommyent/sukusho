@@ -203,8 +203,9 @@ struct RenderCommandPalette {
         var written = 0
         for theme in ["classic", "chip", "glass"] {
             for dark in [false, true] {
-                UserDefaults.standard.set("\(theme)-light", forKey: AppTheme.lightKey)
-                UserDefaults.standard.set("\(theme)-dark", forKey: AppTheme.darkKey)
+                WindowAppearanceStore.shared.preferences.app.theme.mode = dark ? .dark : .light
+                WindowAppearanceStore.shared.preferences.app.theme.lightID = "\(theme)-light"
+                WindowAppearanceStore.shared.preferences.app.theme.darkID = "\(theme)-dark"
                 for state in states {
                     let host = SampleHost(window: state.window, place: state.place, savedTheme: theme)
                     host.dark = dark

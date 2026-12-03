@@ -17,6 +17,8 @@ import SwiftUI
         geometry()
         toggles(out: out)
         hosts()
+        libraryCardTheme(out: out)
+        bareCardFallback(out: out)
         print(failures == 0 ? "Glass chrome check passed" : "Glass chrome check FAILED: \(failures)")
         exit(failures == 0 ? 0 : 1)
     }
@@ -202,5 +204,187 @@ import SwiftUI
                "Show Inspector, in the editor's and Studio's toolbar: the shared toggle, with glass")
         expect(host(InspectorToolbarToggle(isPresented: false, floatingChrome: false, diameter: 34) {}).glass == 0,
                "Show Inspector under Reduce Transparency or Increase Contrast: the native button, no glass")
+    }
+
+    private struct CardEntry: Identifiable { let id = "card-1" }
+
+    private struct CollectionCardProbe: View {
+        let onTheme: (AppTheme) -> Void
+        @CurrentTheme private var theme
+
+        var body: some View {
+            let _ = onTheme(theme)
+            LibraryGridCard(marks: LibraryCardMarks(cloud: nil, upload: nil, tall: false), cloudAction: {}) {
+                Color(red: 0.35, green: 0.55, blue: 0.75)
+            } caption: {
+                LibraryGridCaption(date: Date(timeIntervalSinceReferenceDate: 816_000_000), saveAction: {}) { Text("Card") }
+            }
+            .modifier(LibraryCardSurface(layout: .grid, selected: false, hovering: false))
+        }
+    }
+
+    /// B1: Library cards live in separate NSCollectionViewItem hosting views that do not inherit custom SwiftUI
+    /// environment values from the window root. Host a real CaptureLibraryCollection under `.windowAppearance(.app)`
+    /// with Chip selected in WindowAppearanceStore (while the legacy appTheme keys still say Classic) and assert the
+    /// cell reads and draws Chip's square card, follows live switches to Glass, and reflects Command Palette try-ons.
+    static func libraryCardTheme(out: URL) {
+        let store = WindowAppearanceStore.shared
+        let saved = store.preferences
+        defer { store.preferences = saved }
+
+        // Deliberately leave legacy keys on Classic so falling back to them fails this check.
+        UserDefaults.standard.set(AppTheme.classicLight.id, forKey: AppTheme.lightKey)
+        UserDefaults.standard.set(AppTheme.classicDark.id, forKey: AppTheme.darkKey)
+
+        var prefs = AppearancePreferences()
+        prefs.app.theme.mode = .light
+        prefs.app.theme.lightID = AppTheme.chipLight.id
+        store.preferences = prefs
+
+        var observedTheme: AppTheme?
+        let collectionView = CaptureLibraryCollection(
+            items: [CardEntry()],
+            revision: 1,
+            layout: .grid,
+            cardWidth: 220,
+            selection: .constant([]),
+            isBusy: false,
+            cell: { _, _, _ in
+                AnyView(CollectionCardProbe { observedTheme = $0 })
+            },
+            menu: { _ in [] },
+            onAction: { _ in }
+        )
+        .windowAppearance(.app)
+        .frame(width: 400, height: 320)
+
+        let hosting = NSHostingView(rootView: AnyView(collectionView))
+        hosting.frame = NSRect(x: 0, y: 0, width: 400, height: 320)
+        let window = makeWindow(width: 400, content: hosting)
+        defer { window.close() }
+        hosting.layoutSubtreeIfNeeded()
+        spin()
+
+        func firstCollection(in view: NSView) -> NSCollectionView? {
+            if let cv = view as? NSCollectionView { return cv }
+            for sub in view.subviews { if let found = firstCollection(in: sub) { return found } }
+            return nil
+        }
+
+        expect(observedTheme == .chipLight && observedTheme?.card.recipe.flatEdge != nil && observedTheme?.card.radius == 0,
+               "Library collection cell reads Chip Light from WindowAppearanceStore (saw \(observedTheme?.id ?? "nil"))")
+
+        func topLeftCornerAlpha(of cellView: NSView, file: String) -> CGFloat? {
+            cellView.layoutSubtreeIfNeeded()
+            guard cellView.bounds.width > 20, cellView.bounds.height > 20,
+                  let rep = cellView.bitmapImageRepForCachingDisplay(in: cellView.bounds) else { return nil }
+            cellView.cacheDisplay(in: cellView.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: out.appending(path: file))
+            return rep.colorAt(x: 1, y: 1)?.alphaComponent
+        }
+
+        if let cv = firstCollection(in: hosting), let cell = cv.item(at: IndexPath(item: 0, section: 0))?.view {
+            let chipCorner = topLeftCornerAlpha(of: cell, file: "library-card-chip.png")
+            expect((chipCorner ?? 0) > 0.9,
+                   "Chip card draws opaque square corner at (1, 1) (alpha \(chipCorner ?? -1))")
+
+            // Control: switch App Windows to Classic Light without recreating the collection; corner becomes rounded.
+            store.preferences.app.theme.lightID = AppTheme.classicLight.id
+            hosting.layoutSubtreeIfNeeded()
+            spin()
+            let classicCorner = topLeftCornerAlpha(of: cell, file: "library-card-classic.png")
+            expect(observedTheme == .classicLight,
+                   "Library collection cell updates live to Classic Light (saw \(observedTheme?.id ?? "nil"))")
+            expect((classicCorner ?? 1) < 0.5,
+                   "control: Classic card rounds corner at (1, 1) (alpha \(classicCorner ?? -1))")
+
+            // Switch to Glass Light without recreating the collection.
+            store.preferences.app.theme.lightID = AppTheme.glassLight.id
+            hosting.layoutSubtreeIfNeeded()
+            spin()
+            expect(observedTheme == .glassLight && observedTheme?.card.recipe.frost != nil,
+                   "Library collection cell updates live to Glass Light (saw \(observedTheme?.id ?? "nil"))")
+
+            // Command Palette try-on reaches the collection cell and clears cleanly.
+            let slot = ThemeTryOn.Slot(destination: .app, dark: false)
+            ThemeTryOn.show(AppTheme.chipLight.id, in: slot)
+            hosting.layoutSubtreeIfNeeded()
+            spin()
+            expect(observedTheme == .chipLight,
+                   "Library collection cell reflects Command Palette try-on (saw \(observedTheme?.id ?? "nil"))")
+            ThemeTryOn.show(nil, in: slot)
+            hosting.layoutSubtreeIfNeeded()
+            spin()
+            expect(observedTheme == .glassLight,
+                   "Library collection cell restores saved theme after try-on clears (saw \(observedTheme?.id ?? "nil"))")
+        } else {
+            expect(false, "Library collection created its cell item")
+        }
+    }
+
+    /// B1 fallback: host `CollectionCardProbe` in a bare `NSHostingView` with no `.windowAppearance` and no
+    /// `NSViewRepresentable` above it so `appearanceThemeID` is nil and `CurrentTheme`'s fallback runs on every macOS.
+    static func bareCardFallback(out: URL) {
+        let store = WindowAppearanceStore.shared
+        let saved = store.preferences
+        defer { store.preferences = saved }
+
+        // Legacy keys stay Classic so the pre-fix @AppStorage fallback fails this check on any macOS.
+        UserDefaults.standard.set(AppTheme.classicLight.id, forKey: AppTheme.lightKey)
+        UserDefaults.standard.set(AppTheme.classicDark.id, forKey: AppTheme.darkKey)
+
+        var prefs = AppearancePreferences()
+        prefs.app.theme.mode = .light
+        prefs.app.theme.lightID = AppTheme.chipLight.id
+        store.preferences = prefs
+
+        var observedTheme: AppTheme?
+        let card = CollectionCardProbe { observedTheme = $0 }
+            .frame(width: 220, height: 180)
+        let hosting = NSHostingView(rootView: AnyView(card))
+        hosting.frame = NSRect(x: 0, y: 0, width: 220, height: 180)
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+        container.addSubview(hosting)
+        let window = makeWindow(width: 300, content: container)
+        defer { window.close() }
+        hosting.layoutSubtreeIfNeeded()
+        spin()
+
+        func topLeftCornerAlpha(file: String) -> CGFloat? {
+            hosting.layoutSubtreeIfNeeded()
+            guard hosting.bounds.width > 20, hosting.bounds.height > 20,
+                  let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { return nil }
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: out.appending(path: file))
+            return rep.colorAt(x: 1, y: 1)?.alphaComponent
+        }
+
+        expect(observedTheme == .chipLight && observedTheme?.card.recipe.flatEdge != nil && observedTheme?.card.radius == 0,
+               "bare NSHostingView fallback reads Chip Light from WindowAppearanceStore (saw \(observedTheme?.id ?? "nil"))")
+        let chipCorner = topLeftCornerAlpha(file: "bare-card-chip.png")
+        expect((chipCorner ?? 0) > 0.9,
+               "bare NSHostingView fallback draws Chip's opaque square corner at (1, 1) (alpha \(chipCorner ?? -1))")
+
+        // Live switch to Classic Light rounds the corner; try-on reaches the bare root too.
+        store.preferences.app.theme.lightID = AppTheme.classicLight.id
+        hosting.layoutSubtreeIfNeeded()
+        spin()
+        let classicCorner = topLeftCornerAlpha(file: "bare-card-classic.png")
+        expect(observedTheme == .classicLight,
+               "bare NSHostingView fallback updates live to Classic Light (saw \(observedTheme?.id ?? "nil"))")
+        expect((classicCorner ?? 1) < 0.5,
+               "bare NSHostingView control: Classic card rounds corner at (1, 1) (alpha \(classicCorner ?? -1))")
+
+        let slot = ThemeTryOn.Slot(destination: .app, dark: false)
+        ThemeTryOn.show(AppTheme.glassLight.id, in: slot)
+        hosting.layoutSubtreeIfNeeded()
+        spin()
+        expect(observedTheme == .glassLight && observedTheme?.card.recipe.frost != nil,
+               "bare NSHostingView fallback reflects Command Palette try-on (saw \(observedTheme?.id ?? "nil"))")
+        ThemeTryOn.show(nil, in: slot)
+        hosting.layoutSubtreeIfNeeded()
+        spin()
+        expect(observedTheme == .classicLight,
+               "bare NSHostingView fallback restores saved theme after try-on clears (saw \(observedTheme?.id ?? "nil"))")
     }
 }
