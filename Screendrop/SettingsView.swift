@@ -315,6 +315,7 @@ private struct SettingsDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .environment(\.overGlassPicture, neutralGlassControls)
         .tint(neutralGlassControls ? AppTheme.glassControlTint(dark: colorScheme == .dark).color : nil)
+        .buttonStyle(SettingsPushButtonStyle())
         // Glass with blurred picture: frost the pane over the picture so form text never meets the bare photo.
         // Glass with solid background, Classic and Chip extend the solid workspace ground under the floating sidebar.
         .background {
@@ -338,6 +339,14 @@ private struct SettingsDetailView: View {
 }
 
 // MARK: - Helpers
+
+private struct SettingsPushButtonStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration)
+            .buttonStyle(.automatic)
+            .tint(nil)
+    }
+}
 
 /// The same label rhythm across settings panes, with descriptions allowed to
 /// wrap at the window's minimum width instead of being vertically truncated.
