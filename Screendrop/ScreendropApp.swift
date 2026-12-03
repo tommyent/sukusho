@@ -318,6 +318,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HotkeyManager.shared.registerHotkeys()
         // The Library's Grid/List choice, saved before List view went (sd-vkd).
         UserDefaults.standard.removeObject(forKey: "captureLibrary.layout")
+        // Bug report used to turn Settings' "Include Sukusho windows" on itself; now it changes one recording, so a
+        // Settings value it wrote goes back (sd-c98g).
+        if UserDefaults.standard.bool(forKey: ScreendropPreferences.recordingBugReportAddedAppWindowsKey) {
+            UserDefaults.standard.set(false, forKey: ScreendropPreferences.includeAppWindowsInCapturesKey)
+        }
+        UserDefaults.standard.removeObject(forKey: ScreendropPreferences.recordingBugReportAddedAppWindowsKey)
         CaptureLibraryIndex.shared.start()
         FileRequestsModel.shared.start()
         ShakeToUpload.shared.update()

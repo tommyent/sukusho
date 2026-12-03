@@ -43,9 +43,9 @@ struct RecordingBarStateTests {
         #expect(BarHoverText.timer(seconds: 1).title == "Timer: 1 second")
         #expect(BarHoverText.cleanDesktop(.unavailable(.ruledOut)).detail == "A bug report shows the whole desktop")
         #expect(BarHoverText.includeAppWindows(isOn: true)
-            == BarHover("Sukusho windows will be captured", "Click to hide Sukusho windows from captures"))
+            == BarHover("Sukusho windows will be captured", "Click to hide them from this recording"))
         #expect(BarHoverText.includeAppWindows(isOn: false)
-            == BarHover("Sukusho windows are hidden", "Click to include Sukusho windows in captures"))
+            == BarHover("Sukusho windows are hidden", "Click to include them in this recording"))
     }
 
     @Test func clampingKeepsVisibleBarAndPillInsideScreenVisibleFrame() {
@@ -76,31 +76,80 @@ struct RecordingBarStateTests {
         #expect(barAfterHigh.maxY == screen.maxY)
     }
 
-    @Test func manualVisibilityChoiceClearsBugReportOwnership() {
-        let suiteName = "RecordingBarStateTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    @Test func theBarsChoiceLastsOneRecording() {
+        for settings in [true, false] {
+            var choice = RecordingAppWindowsChoice()
+            #expect(choice.includes(settings: settings) == settings)
+            choice.set(!settings)
+            #expect(choice.includes(settings: settings) == !settings)
 
-        // Bug report enables app windows and takes ownership, then turning Bug report off reverts it.
-        AppWindowCaptureVisibility.applyBugReportChange(true, defaults: defaults)
-        #expect(defaults.bool(forKey: "includeAppWindowsInCaptures"))
-        #expect(defaults.bool(forKey: "recordingBugReportAddedAppWindows"))
-        AppWindowCaptureVisibility.applyBugReportChange(false, defaults: defaults)
-        #expect(!defaults.bool(forKey: "includeAppWindowsInCaptures"))
-        #expect(!defaults.bool(forKey: "recordingBugReportAddedAppWindows"))
+            choice = RecordingAppWindowsChoice()
+            choice.applyBugReport(true, settings: settings)
+            #expect(choice.includes(settings: settings))
+            choice.applyBugReport(false, settings: settings)
+            #expect(choice.includes(settings: settings) == settings)
 
-        // Bug report enables app windows, then user explicitly turns Capture Visibility off and back on
-        // (e.g. from Settings before opening the bar): turning Bug report off must keep it on.
-        AppWindowCaptureVisibility.applyBugReportChange(true, defaults: defaults)
-        AppWindowCaptureVisibility.setManually(false, defaults: defaults)
-        #expect(!defaults.bool(forKey: "includeAppWindowsInCaptures"))
-        #expect(!defaults.bool(forKey: "recordingBugReportAddedAppWindows"))
-        AppWindowCaptureVisibility.setManually(true, defaults: defaults)
-        #expect(defaults.bool(forKey: "includeAppWindowsInCaptures"))
-        #expect(!defaults.bool(forKey: "recordingBugReportAddedAppWindows"))
+            choice.applyBugReport(true, settings: settings)
+            choice.set(!settings)
+            choice.applyBugReport(false, settings: settings)
+            #expect(choice.includes(settings: settings) == !settings)
+        }
+    }
 
-        AppWindowCaptureVisibility.applyBugReportChange(false, defaults: defaults)
-        #expect(defaults.bool(forKey: "includeAppWindowsInCaptures"))
+    @MainActor
+    @Test(arguments: [false, true])
+    func enabledBugReportIncludesAppWindowsWhenPickerOpens(afterClearingChoice: Bool) {
+        let defaults = UserDefaults.standard
+        let includeKey = ScreendropPreferences.includeAppWindowsInCapturesKey
+        let bugReportKey = ScreendropPreferences.recordingBugReportKey
+        let previousInclude = defaults.object(forKey: includeKey)
+        let previousBugReport = defaults.object(forKey: bugReportKey)
+        let exclusion = PreviewWindowCaptureExclusion.shared
+        defer {
+            defaults.set(previousInclude, forKey: includeKey)
+            defaults.set(previousBugReport, forKey: bugReportKey)
+            exclusion.endRecordingChoice()
+        }
+        defaults.set(false, forKey: includeKey)
+        defaults.set(true, forKey: bugReportKey)
+        exclusion.endRecordingChoice()
+
+        if afterClearingChoice {
+            exclusion.beginRecordingChoice()
+            exclusion.recordingChoice.set(false)
+            exclusion.endRecordingChoice()
+            #expect(!PreviewWindowCaptureExclusion.includesAppWindowsInCaptures)
+        }
+
+        exclusion.beginRecordingChoice()
+        #expect(PreviewWindowCaptureExclusion.includesAppWindowsInCaptures)
+        #expect(!ScreendropPreferences.includeAppWindowsInCaptures)
+    }
+
+    /// A picker with Bug Report off starts from Settings and keeps its manual choice for one take.
+    @MainActor
+    @Test func capturesFollowTheBarsChoiceAndSettingsIsLeftAlone() {
+        let key = ScreendropPreferences.includeAppWindowsInCapturesKey
+        let bugReportKey = ScreendropPreferences.recordingBugReportKey
+        let previous = UserDefaults.standard.object(forKey: key)
+        let previousBugReport = UserDefaults.standard.object(forKey: bugReportKey)
+        let exclusion = PreviewWindowCaptureExclusion.shared
+        defer {
+            UserDefaults.standard.set(previous, forKey: key)
+            UserDefaults.standard.set(previousBugReport, forKey: bugReportKey)
+            exclusion.endRecordingChoice()
+        }
+        UserDefaults.standard.set(false, forKey: bugReportKey)
+        for settings in [true, false] {
+            UserDefaults.standard.set(settings, forKey: key)
+            exclusion.beginRecordingChoice()
+            #expect(PreviewWindowCaptureExclusion.includesAppWindowsInCaptures == settings)
+            exclusion.recordingChoice.set(!settings)
+            #expect(PreviewWindowCaptureExclusion.includesAppWindowsInCaptures == !settings)
+            #expect(UserDefaults.standard.bool(forKey: key) == settings, "Settings is left as it was")
+            exclusion.endRecordingChoice()
+            #expect(PreviewWindowCaptureExclusion.includesAppWindowsInCaptures == settings)
+        }
     }
 
     @Test func visibleBarMidpointResolvesDisplayEvenWhenTransparentPanelOverlapsSeam() {

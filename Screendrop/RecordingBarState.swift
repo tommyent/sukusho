@@ -117,8 +117,8 @@ nonisolated enum BarHoverText {
     }
 
     static func includeAppWindows(isOn: Bool) -> BarHover {
-        isOn ? BarHover("Sukusho windows will be captured", "Click to hide Sukusho windows from captures")
-            : BarHover("Sukusho windows are hidden", "Click to include Sukusho windows in captures")
+        isOn ? BarHover("Sukusho windows will be captured", "Click to hide them from this recording")
+            : BarHover("Sukusho windows are hidden", "Click to include them in this recording")
     }
 
     static func bugReport(isOn: Bool) -> BarHover {
@@ -279,34 +279,24 @@ nonisolated struct DeferredBarClamp {
     }
 }
 
-/// Ownership rules for "Include Sukusho windows in captures": Bug report enables it automatically
-/// and records that it owns the flag, so turning Bug report off disables it again. Any manual
-/// write (Settings, the amber pill, or the bar eye button) takes ownership by clearing that flag.
-nonisolated enum AppWindowCaptureVisibility {
-    static func setManually(
-        _ include: Bool,
-        defaults: UserDefaults = .standard,
-        includeKey: String = "includeAppWindowsInCaptures",
-        addedByBugReportKey: String = "recordingBugReportAddedAppWindows"
-    ) {
-        defaults.set(include, forKey: includeKey)
-        defaults.set(false, forKey: addedByBugReportKey)
+/// A take follows Settings until the recorder's controls choose otherwise.
+nonisolated struct RecordingAppWindowsChoice: Equatable {
+    private var manualChoice: Bool?
+    private var includesForBugReport = false
+
+    func includes(settings: Bool) -> Bool {
+        includesForBugReport || (manualChoice ?? settings)
     }
 
-    static func applyBugReportChange(
-        _ bugReportOn: Bool,
-        defaults: UserDefaults = .standard,
-        includeKey: String = "includeAppWindowsInCaptures",
-        addedByBugReportKey: String = "recordingBugReportAddedAppWindows"
-    ) {
-        let include = defaults.bool(forKey: includeKey)
-        let added = defaults.bool(forKey: addedByBugReportKey)
-        if bugReportOn, !include {
-            defaults.set(true, forKey: includeKey)
-            defaults.set(true, forKey: addedByBugReportKey)
-        } else if !bugReportOn, added {
-            defaults.set(false, forKey: includeKey)
-            defaults.set(false, forKey: addedByBugReportKey)
-        }
+    /// The amber pill's switch or the eye button.
+    mutating func set(_ include: Bool) {
+        manualChoice = include
+        includesForBugReport = false
+    }
+
+    /// A bug in Sukusho needs its windows: Bug report puts them in, and takes them out with itself unless they were
+    /// in before it or were chosen since.
+    mutating func applyBugReport(_ on: Bool, settings: Bool) {
+        includesForBugReport = on && (includesForBugReport || !includes(settings: settings))
     }
 }

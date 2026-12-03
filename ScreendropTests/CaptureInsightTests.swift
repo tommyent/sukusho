@@ -28,6 +28,15 @@ struct CaptureInsightTests {
         #expect(CaptureInsightRules.sourceTitle(appName: "Notes", windowTitle: "Notes") == "Notes")
     }
 
+    /// A multi-selection lists its names, not "N captures selected": all up to five, else four and "and N more" (sd-b8gx).
+    @Test func aSelectionListsItsNamesThenHowManyMore() {
+        let names = (1...8).map { "Capture \($0)" }
+        #expect(CaptureInsightRules.selectionNames(Array(names.prefix(2))) == ["Capture 1", "Capture 2"])
+        #expect(CaptureInsightRules.selectionNames(Array(names.prefix(5))) == Array(names.prefix(5)), "five fit; no 'and 1 more'")
+        #expect(CaptureInsightRules.selectionNames(Array(names.prefix(6))) == ["Capture 1", "Capture 2", "Capture 3", "Capture 4", "and 2 more"])
+        #expect(CaptureInsightRules.selectionNames(names) == ["Capture 1", "Capture 2", "Capture 3", "Capture 4", "and 4 more"])
+    }
+
     @Test func modelTitlesAreTwoToSixPlainWords() {
         #expect(CaptureInsightRules.cleanTitle("  \"Swift build error in Xcode.\" ") == "Swift build error in Xcode")
         #expect(CaptureInsightRules.cleanTitle("Invoice  1042 (Stripe)") == "Invoice 1042 (Stripe)")

@@ -176,14 +176,23 @@ final class ScreenRecordingManager {
 
     private init() {}
 
-    func startRecording(source: ScreenRecordingSource) {
-        guard state == .idle else { return }
+    @discardableResult
+    func startRecording(source: ScreenRecordingSource) -> Bool {
+        guard state == .idle else { return false }
         // A scrolling capture is using the region highlight.
         guard !ScrollingCapturePresenter.shared.isRunning else {
             NSSound.beep()
-            return
+            return false
         }
-        guard Self.ensureScreenCapturePermission() else { return }
+        guard Self.ensureScreenCapturePermission() else { return false }
+
+        let includesAppWindows = PreviewWindowCaptureExclusion.includesAppWindowsInCaptures
+        if case .window(let window) = source.kind,
+           !includesAppWindows,
+           window.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier {
+            NSSound.beep()
+            return false
+        }
 
         let targetDisplayID = source.displayID ?? ActiveDisplayResolver.activeDisplayID(preferPointer: true) ?? CGMainDisplayID()
         // Named before the recording bar and camera bubble appear.
@@ -264,7 +273,7 @@ final class ScreenRecordingManager {
                 )
                 guard try isStarting(session: session) else { return }
                 let target = try Self.captureTarget(for: source, content: content, options: options,
-                                                    includesAppWindows: PreviewWindowCaptureExclusion.includesAppWindowsInCaptures)
+                                                    includesAppWindows: includesAppWindows)
 
                 try writer.setupWriter(
                     outputURL: session.screenURL,
@@ -339,7 +348,7 @@ final class ScreenRecordingManager {
                 manifest.pressEffectsEnabled = true
                 manifest.includesSystemAudio = options.capturesSystemAudio
                 manifest.includesMicrophone = options.microphoneDeviceID != nil
-                manifest.includesAppWindows = ScreendropPreferences.includeAppWindowsInCaptures
+                manifest.includesAppWindows = includesAppWindows
                 manifest.isBugReport = options.bugReport ? true : nil
                 manifest.systemVersion = ProcessInfo.processInfo.operatingSystemVersionString
                 appLogApp = options.appLogs ? recordedApp : nil
@@ -366,6 +375,7 @@ final class ScreenRecordingManager {
                 await finishFailedStart(error: error)
             }
         }
+        return true
     }
 
     func stopRecording() {
@@ -576,9 +586,11 @@ final class ScreenRecordingManager {
                 onFinishRecording?(session, restartDisplayID)
                 return
             }
-            if let restartSource {
-                startRecording(source: restartSource)
+            if let restartSource, startRecording(source: restartSource) {
+                return
             }
+            RecordingBarPresenter.shared.hide()
+            RecordingAreaHighlightPresenter.shared.hide()
         case .terminate:
             RecordingBarPresenter.shared.hide()
             RecordingAreaHighlightPresenter.shared.hide()

@@ -4,6 +4,7 @@
 //
 
 import AppKit
+import AVFoundation
 import ServiceManagement
 import SwiftUI
 
@@ -34,15 +35,10 @@ struct GeneralSettingsPane: View {
         )
     }
 
-    private var includeAppWindowsBinding: Binding<Bool> {
-        Binding(
-            get: { includeAppWindowsInCaptures },
-            set: { ScreendropPreferences.setIncludeAppWindowsInCapturesManually($0) }
-        )
-    }
-
     var body: some View {
         Form {
+            PermissionsSection()
+
             Section("Save Location") {
                 folderRow("Save folder", directory: ScreendropPreferences.exportDirectory, path: $exportDirectoryPath)
                 folderRow("Videos", directory: ScreendropPreferences.videoExportDirectory, path: $videoDirectoryPath)
@@ -106,7 +102,7 @@ struct GeneralSettingsPane: View {
                     "Include Sukusho windows in captures",
                     detail: "Show preview cards, recording controls, Settings, and other Sukusho windows in Sukusho’s own screenshots and recordings. This includes the clipboard popup. Outside Sukusho’s own screenshots, the popup asks macOS to limit sharing."
                 ).control { label in
-                    Toggle(isOn: includeAppWindowsBinding) { label }
+                    Toggle(isOn: $includeAppWindowsInCaptures) { label }
                 }
                 .toggleStyle(.switch)
             }
@@ -170,6 +166,112 @@ struct GeneralSettingsPane: View {
         }
 
         refreshLaunchAtLoginStatus()
+    }
+}
+
+/// What Sukusho asks macOS for, each with why and either Allowed or Allow (owner, 2026-12-03, sd-yudi; the list
+/// from upstream's Settings, 16f4979a).
+private struct PermissionsSection: View {
+    @State private var granted: Set<SystemPermission> = []
+
+    var body: some View {
+        Section("Permissions") {
+            ForEach(SystemPermission.allCases) { permission in
+                HStack(spacing: DS.Space.l) {
+                    Image(systemName: permission.symbol)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22)
+                        .accessibilityHidden(true)
+                    SettingsControlLabel(permission.title, detail: permission.detail)
+                    Spacer(minLength: DS.Space.m)
+                    if granted.contains(permission) {
+                        Label("Allowed", systemImage: "checkmark")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("\(permission.title) allowed")
+                    } else {
+                        Button("Allow") {
+                            Task {
+                                await permission.request()
+                                refresh()
+                            }
+                        }
+                        .accessibilityLabel("Allow \(permission.title)")
+                        .accessibilityHint(permission.detail)
+                    }
+                }
+            }
+        }
+        .onAppear(perform: refresh)
+        // macOS never tells Sukusho when a switch changes in System Settings; coming back to Sukusho does.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+    }
+
+    private func refresh() {
+        granted = Set(SystemPermission.allCases.filter(\.isGranted))
+    }
+}
+
+private enum SystemPermission: CaseIterable, Identifiable {
+    case screenRecording, microphone, camera
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .screenRecording: "Screen Recording"
+        case .microphone: "Microphone"
+        case .camera: "Camera"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .screenRecording: "Required for screenshots and recordings."
+        case .microphone: "Record narration with your microphone."
+        case .camera: "Add a camera bubble to recordings."
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .screenRecording: "rectangle.dashed.badge.record"
+        case .microphone: "mic.fill"
+        case .camera: "video.fill"
+        }
+    }
+
+    private var input: RecordingInputAuthorization.Input? {
+        switch self {
+        case .screenRecording: nil
+        case .microphone: .microphone
+        case .camera: .camera
+        }
+    }
+
+    var isGranted: Bool {
+        guard let input else { return CGPreflightScreenCaptureAccess() }
+        return RecordingInputAuthorization.status(for: input) == .authorized
+    }
+
+    /// Asks macOS while it still will; once it has asked (or been told no), only System Settings can allow it.
+    func request() async {
+        guard !isGranted else { return }
+        guard let input else {
+            let askedKey = ScreenRecordingManager.screenCapturePermissionAskedKey
+            if UserDefaults.standard.bool(forKey: askedKey),
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                NSWorkspace.shared.open(url)
+            } else {
+                UserDefaults.standard.set(true, forKey: askedKey)
+                _ = CGRequestScreenCaptureAccess()
+            }
+            return
+        }
+        if RecordingInputAuthorization.status(for: input) == .notDetermined {
+            _ = await RecordingInputAuthorization.requestAccess(for: input)
+        } else {
+            RecordingInputAuthorization.openSettings(for: input)
+        }
     }
 }
 

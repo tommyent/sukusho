@@ -122,6 +122,12 @@ nonisolated enum CaptureInsightRules {
         customName ?? modelTitle ?? sourceTitle ?? dateTitle
     }
 
+    /// A multi-selection's names, one a line, as the cards show them: up to five, else four and "and N more" (owner,
+    /// 2026-12-03: "N captures selected" said too little, sd-b8gx).
+    static func selectionNames(_ names: [String]) -> [String] {
+        names.count <= 5 ? names : names.prefix(4) + ["and \(names.count - 4) more"]
+    }
+
     static func gridTitle(name: String?, model: String?, app: String?, window: String?, fallback: String) -> String {
         [name, model, sourceTitle(appName: app, windowTitle: window), app]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }

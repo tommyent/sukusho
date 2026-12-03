@@ -219,22 +219,22 @@ struct CaptureLibraryInspector: View {
     }
 
     private var multipleSelection: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let names = CaptureInsightRules.selectionNames(items.map(\.gridTitle))
+        return VStack(alignment: .leading, spacing: 0) {
             InspectorSection(accessibilityLabel: "Selection Preview") {
-                HStack(spacing: 6) {
-                    ForEach(Array(items.prefix(3))) { item in
-                        CaptureLibraryThumbnail(item: item)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 68)
-                            .clipShape(.rect(cornerRadius: 8))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                            }
+                SelectionStack(items: Array(items.prefix(SelectionStack.cap)))
+                VStack(alignment: .leading, spacing: DS.Space.xs) {
+                    ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+                        let isMore = index == names.count - 1 && names.count < items.count
+                        Text(name)
+                            .font(DS.TypeScale.body)
+                            .foregroundStyle(isMore ? Palette.secondaryLabel : Palette.label)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(name)
                     }
                 }
-                Text("\(items.count) captures selected")
-                    .font(DS.TypeScale.inspectorTitle)
+                .accessibilityElement(children: .combine)
             }
             InspectorSection("Selection") {
                 VStack(spacing: InspectorMetrics.rowSpacing) {
@@ -382,6 +382,42 @@ private struct LibraryInspectorTitle: View {
             .help("Click to rename")
             .accessibilityHint("Rename")
         }
+    }
+}
+
+/// A multi-selection as Rex shows a tab's agents: straight cards, the first in front and whole, each one behind it
+/// a little smaller and showing a strip past the one before (owner, 2026-12-03, sd-ore8; upstream's pile of tilted
+/// prints read as messy).
+private struct SelectionStack: View {
+    /// Four cards fit the narrowest inspector (240 pt less its insets); the names below say how many more.
+    static let cap = 4
+    let items: [CaptureLibraryItem]
+    private let card = CGSize(width: 140, height: 96)
+    /// How much of each card shows past the one in front of it.
+    private let step: CGFloat = 22
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            // Back to front, so the first capture is drawn last, on top.
+            ForEach(Array(items.enumerated()).reversed(), id: \.element.id) { index, item in
+                CaptureLibraryThumbnail(item: item, showsTopOfTall: true)
+                    .frame(width: card.width, height: card.height)
+                    // Opaque, so a card's letterbox doesn't show the one behind it.
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .clipShape(.rect(cornerRadius: 8))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5)
+                    }
+                    .shadow(color: .black.opacity(0.2), radius: 2, x: 1)
+                    // Trailing edges step by `step` whatever the scale, so every strip is the same width.
+                    .scaleEffect(1 - CGFloat(index) * 0.06, anchor: .trailing)
+                    .offset(x: CGFloat(index) * step)
+            }
+        }
+        .frame(width: card.width + CGFloat(max(items.count - 1, 0)) * step, height: card.height, alignment: .leading)
+        .frame(maxWidth: .infinity)
+        .accessibilityHidden(true)
     }
 }
 

@@ -6,24 +6,43 @@
 //
 
 import AppKit
+import Observation
 
 @MainActor
+@Observable
 final class PreviewWindowCaptureExclusion {
     static let shared = PreviewWindowCaptureExclusion()
 
-    /// Whether Sukusho's own screenshots and recordings show its windows. Opt in via Settings;
-    /// the pre-record reminder can turn it off. Other apps and screen sharing see them (Fable #9);
+    /// Whether Sukusho's own screenshots and recordings show its windows. Opt in via Settings; the recording bar can
+    /// change it for its one recording (`recordingChoice`). Other apps and screen sharing see them (Fable #9);
     /// a private window (`registerPrivate`) only asks them not to. Sukusho's ScreenCaptureKit
     /// captures leave its windows out by filter (`RecordingDesktopFilter`), and its `screencapture`
     /// runs hide them for as long as the run lasts.
     static var includesAppWindowsInCaptures: Bool {
-        ScreendropPreferences.includeAppWindowsInCaptures
+        shared.recordingChoice.includes(settings: ScreendropPreferences.includeAppWindowsInCaptures)
     }
+
+    /// The recording bar's choice, from the bar opening to its recording ending; at rest it follows Settings.
+    var recordingChoice = RecordingAppWindowsChoice() {
+        didSet { if recordingChoice != oldValue { refreshRegisteredWindows() } }
+    }
+
+    func beginRecordingChoice() {
+        var choice = RecordingAppWindowsChoice()
+        choice.applyBugReport(
+            ScreendropPreferences.recordingBugReport,
+            settings: ScreendropPreferences.includeAppWindowsInCaptures
+        )
+        recordingChoice = choice
+    }
+
+    /// The bar closed or its recording ended: Settings decides again.
+    func endRecordingChoice() { recordingChoice = RecordingAppWindowsChoice() }
 
     private let registeredWindows = NSHashTable<NSWindow>.weakObjects()
     private let privateWindows = NSHashTable<NSWindow>.weakObjects()
     /// `screencapture` runs in progress; while any is, the windows are hidden unless included.
-    private var ownCaptureCount = 0
+    @ObservationIgnored private var ownCaptureCount = 0
 
     private init() {}
 

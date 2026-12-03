@@ -284,6 +284,7 @@ final class CaptureCoordinator {
         // The drawn area waits for Record, so it can be adjusted first; the countdown, if any, follows Record.
         RecordingAreaSelectionPresenter.shared.selectArea(on: display, confirmTitle: "Record") { rect in
             guard let rect else {
+                PreviewWindowCaptureExclusion.shared.endRecordingChoice()
                 Task { await CameraRecordingManager.shared.stopPreview() }
                 return
             }
@@ -293,12 +294,17 @@ final class CaptureCoordinator {
                     displayID: display.displayID,
                     beforeRecording: true
                 ) else {
+                    PreviewWindowCaptureExclusion.shared.endRecordingChoice()
                     await CameraRecordingManager.shared.stopPreview()
                     return
                 }
-                ScreenRecordingManager.shared.startRecording(
+                let started = ScreenRecordingManager.shared.startRecording(
                     source: ScreenRecordingSource(kind: .area(display: display, rect: rect))
                 )
+                if !started, !ScreenRecordingManager.shared.isActive {
+                    PreviewWindowCaptureExclusion.shared.endRecordingChoice()
+                    await CameraRecordingManager.shared.stopPreview()
+                }
             }
         }
     }

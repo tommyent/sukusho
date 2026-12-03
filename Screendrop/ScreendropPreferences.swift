@@ -50,7 +50,7 @@ enum ScreendropPreferences {
     static let recordingSystemAudioKey = "recordingSystemAudio"
     static let recordingCleanDesktopKey = "recordingCleanDesktop"
     static let recordingBugReportKey = "recordingBugReport"
-    /// Bug report turned on Include Sukusho windows, so turning Bug report off turns it back off.
+    /// Before sd-c98g, Bug report turned Settings' Include Sukusho windows on and noted it here; read once at launch.
     static let recordingBugReportAddedAppWindowsKey = "recordingBugReportAddedAppWindows"
     static let recordingAppLogsKey = "recordingAppLogs"
     static let recordingStartDelaySecondsKey = "recordingStartDelaySeconds"
@@ -265,25 +265,6 @@ enum ScreendropPreferences {
     /// screenshots and screen recordings. Defaults to off for capture privacy.
     static var includeAppWindowsInCaptures: Bool {
         UserDefaults.standard.bool(forKey: includeAppWindowsInCapturesKey)
-    }
-
-    /// Manual user writes from Settings, the amber pill, or the recording bar eye button clear
-    /// Bug report's ownership flag so turning Bug report off later preserves the explicit choice.
-    static func setIncludeAppWindowsInCapturesManually(_ include: Bool) {
-        AppWindowCaptureVisibility.setManually(
-            include,
-            includeKey: includeAppWindowsInCapturesKey,
-            addedByBugReportKey: recordingBugReportAddedAppWindowsKey
-        )
-    }
-
-    /// Automatic Bug report writes preserve whether Bug report turned visibility on.
-    static func applyBugReportAppWindowVisibility(_ bugReportOn: Bool) {
-        AppWindowCaptureVisibility.applyBugReportChange(
-            bugReportOn,
-            includeKey: includeAppWindowsInCapturesKey,
-            addedByBugReportKey: recordingBugReportAddedAppWindowsKey
-        )
     }
 
     /// Whether captured windows include their drop shadow. Defaults to off

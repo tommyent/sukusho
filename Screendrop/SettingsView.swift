@@ -294,33 +294,51 @@ private struct SettingsDetailView: View {
         return tab == .appearance && isAppearanceScrolled ? .visible : .hidden
     }
 
+    private var clipsContentAtTitlebar: Bool {
+        switch tab {
+        case .general, .appearance, .shortcuts, .screenshots, .video, .overlay, .optimize, .clipboard, .about:
+            true
+        case .library, .cloud, .agents:
+            false
+        }
+    }
+
+    @ViewBuilder private var pane: some View {
+        switch tab {
+        case .general:
+            GeneralSettingsPane()
+        case .appearance:
+            AppearanceSettingsPane(isScrolled: $isAppearanceScrolled)
+        case .shortcuts:
+            ShortcutsSettingsPane()
+        case .library:
+            LibrarySettingsPane()
+        case .clipboard:
+            ClipboardSettingsPane()
+        case .screenshots:
+            ScreenshotsSettingsPane()
+        case .video:
+            VideoSettingsPane()
+        case .overlay:
+            OverlaySettingsPane()
+        case .optimize:
+            OptimizeSettingsPane()
+        case .cloud:
+            CloudSettingsPane()
+        case .agents:
+            AgentsSettingsPane()
+        case .about:
+            SettingsAboutPane()
+        }
+    }
+
     var body: some View {
         Group {
-            switch tab {
-            case .general:
-                GeneralSettingsPane()
-            case .appearance:
-                AppearanceSettingsPane(isScrolled: $isAppearanceScrolled)
-            case .shortcuts:
-                ShortcutsSettingsPane()
-            case .library:
-                LibrarySettingsPane()
-            case .clipboard:
-                ClipboardSettingsPane()
-            case .screenshots:
-                ScreenshotsSettingsPane()
-            case .video:
-                VideoSettingsPane()
-            case .overlay:
-                OverlaySettingsPane()
-            case .optimize:
-                OptimizeSettingsPane()
-            case .cloud:
-                CloudSettingsPane()
-            case .agents:
-                AgentsSettingsPane()
-            case .about:
-                SettingsAboutPane()
+            if #available(macOS 27, *), clipsContentAtTitlebar {
+                // Forms can draw past their viewport into the transparent titlebar.
+                pane.clipped()
+            } else {
+                pane
             }
         }
         .navigationTitle(tab.title)

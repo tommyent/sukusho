@@ -125,6 +125,9 @@ struct RecordingPickerControls: View {
             Button {
                 tooltipDismiss()
                 bugReport.toggle()
+                if !bugReport { appLogs = false }
+                PreviewWindowCaptureExclusion.shared.recordingChoice.applyBugReport(
+                    bugReport, settings: ScreendropPreferences.includeAppWindowsInCaptures)
             } label: {
                 BarToggleLabel(
                     id: .bugReport,
@@ -138,14 +141,8 @@ struct RecordingPickerControls: View {
             .buttonStyle(BarButtonStyle())
             .accessibilityLabel("Bug report")
             .accessibilityValue(bugReport ? "On" : "Off")
-            .accessibilityHint("Stop writes a bug report, with a prompt for your coding agent, instead of opening Studio, and the recording keeps the menu bar, notification banners and Sukusho's own windows.")
+            .accessibilityHint("Stop writes a bug report and a prompt for your coding agent. The recording keeps the menu bar and notification banners.")
             .disabled(CaptureCountdownPresenter.shared.isRunning)
-            // A bug in Sukusho needs its windows: Bug report turns them on, with the usual banner and its
-            // switch, and turns them back off with itself unless they were on before.
-            .onChange(of: bugReport) { _, on in
-                if !on { appLogs = false }
-                ScreendropPreferences.applyBugReportAppWindowVisibility(on)
-            }
 
             if bugReport {
                 Button {
@@ -630,15 +627,19 @@ struct RecordingCountdownControls: View {
 }
 
 /// Shared by picker and countdown controls so turning the amber visibility pill off during a
-/// countdown still leaves an on-bar control to turn Sukusho windows back on.
+/// countdown still leaves an on-bar control to turn Sukusho windows back on. Like the pill, it changes
+/// this recording only.
 private struct BarIncludeAppWindowsButton: View {
-    @AppStorage(ScreendropPreferences.includeAppWindowsInCapturesKey) private var includeAppWindows = false
+    @AppStorage(ScreendropPreferences.includeAppWindowsInCapturesKey) private var settings = false
     @Environment(BarTooltipModel.self) private var tooltip: BarTooltipModel?
+    private var includeAppWindows: Bool {
+        PreviewWindowCaptureExclusion.shared.recordingChoice.includes(settings: settings)
+    }
 
     var body: some View {
         Button {
             tooltip?.dismiss()
-            ScreendropPreferences.setIncludeAppWindowsInCapturesManually(!includeAppWindows)
+            PreviewWindowCaptureExclusion.shared.recordingChoice.set(!includeAppWindows)
         } label: {
             BarToggleLabel(
                 id: .includeAppWindows,
@@ -650,10 +651,10 @@ private struct BarIncludeAppWindowsButton: View {
             )
         }
         .buttonStyle(BarButtonStyle())
-        .accessibilityLabel("Include Sukusho windows in captures")
+        .accessibilityLabel("Include Sukusho windows in this recording")
         .accessibilityValue(includeAppWindows ? "On" : "Off")
         .accessibilityHint(includeAppWindows
-            ? "Sukusho windows are visible in screenshots and recordings. Click to hide them."
-            : "Sukusho windows stay hidden from screenshots and recordings. Click to include them.")
+            ? "Click to hide Sukusho windows from this recording."
+            : "Click to include Sukusho windows in this recording.")
     }
 }

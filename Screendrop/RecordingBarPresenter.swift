@@ -41,7 +41,7 @@ final class RecordingBarPresenter {
     }
 
     private var showsVisibilityBanner: Bool {
-        mode == .picker && ScreendropPreferences.includeAppWindowsInCaptures
+        mode == .picker && PreviewWindowCaptureExclusion.includesAppWindowsInCaptures
     }
 
     func containsPanelPoint(_ point: CGPoint) -> Bool {
@@ -86,6 +86,9 @@ final class RecordingBarPresenter {
         // on-screen way to stop it, and the picker couldn't start anything
         // anyway. Leave them in place.
         guard !ScreenRecordingManager.shared.isActive else { return }
+        if panel?.isVisible != true {
+            PreviewWindowCaptureExclusion.shared.beginRecordingChoice()
+        }
         pendingAreaOrigin = nil
         pickerGeneration += 1
         let panel = panel ?? makePanel()
@@ -141,11 +144,17 @@ final class RecordingBarPresenter {
         } else {
             nil
         }
-        hide()
+        // The area's recording still follows this bar's choice of Sukusho windows.
+        hidePanel()
         pendingAreaOrigin = saved
     }
 
     func hide() {
+        hidePanel()
+        PreviewWindowCaptureExclusion.shared.endRecordingChoice()
+    }
+
+    private func hidePanel() {
         cancelPendingClamp()
         pendingAreaOrigin = nil
         pickerGeneration += 1
@@ -461,6 +470,10 @@ private struct RecordingBarView: View {
     @State private var tooltip = BarTooltipModel()
     @AppStorage(ScreendropPreferences.includeAppWindowsInCapturesKey)
     private var includeAppWindowsInCaptures = false
+    /// This recording's choice over Settings', which it starts from.
+    private var includesAppWindows: Bool {
+        PreviewWindowCaptureExclusion.shared.recordingChoice.includes(settings: includeAppWindowsInCaptures)
+    }
 
     var body: some View {
         bar
@@ -473,7 +486,7 @@ private struct RecordingBarView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .coordinateSpace(.named(BarCoordinateSpace.panel))
             .environment(tooltip)
-            .onChange(of: includeAppWindowsInCaptures) { _, _ in
+            .onChange(of: includesAppWindows) { _, _ in
                 PreviewWindowCaptureExclusion.shared.refreshRegisteredWindows()
                 Task { await RecordingSourceCatalog.shared.refresh() }
                 presenter.clampPanelToScreen()
@@ -514,7 +527,7 @@ private struct RecordingBarView: View {
         // window drag directly; child buttons and menus still take priority.
         .gesture(WindowDragGesture())
         .background(alignment: .bottom) {
-            if presenter.mode == .picker && includeAppWindowsInCaptures {
+            if presenter.mode == .picker && includesAppWindows {
                 visibilityBanner
                     .offset(y: BarMetrics.visibilityBannerHeight + BarMetrics.visibilityBannerGap)
             }
@@ -552,7 +565,7 @@ private struct RecordingBarView: View {
     }
 
     /// Amber is caution: Sukusho's own windows will be in this recording. The switch turns that
-    /// off without opening Settings.
+    /// off for this recording only; Settings stays as it is.
     private var visibilityBanner: some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -560,15 +573,15 @@ private struct RecordingBarView: View {
                 .accessibilityHidden(true)
             Text("Sukusho windows will be captured")
                 .foregroundStyle(BarMetrics.activeTint)
-            Toggle("Include Sukusho windows in captures", isOn: Binding(
-                get: { includeAppWindowsInCaptures },
-                set: { ScreendropPreferences.setIncludeAppWindowsInCapturesManually($0) }
+            Toggle("Include Sukusho windows in this recording", isOn: Binding(
+                get: { includesAppWindows },
+                set: { PreviewWindowCaptureExclusion.shared.recordingChoice.set($0) }
             ))
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .tint(BarMetrics.caution)
-                .accessibilityHint("Turn off to hide Sukusho windows from Sukusho's screenshots and recordings")
+                .accessibilityHint("Turn off to hide Sukusho windows from this recording.")
         }
         .font(.system(size: 12, weight: .semibold))
         .padding(.leading, 12)
