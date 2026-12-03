@@ -18,6 +18,7 @@ Sukusho shares files through a Worker in your own Cloudflare account. GitHub or 
 
 - Find your Worker and its live address in [Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages).
 - On GitHub, look for the [Cloudflare Workers and Pages app](https://github.com/apps/cloudflare-workers-and-pages). You can review which repositories it can access under [installed GitHub Apps](https://github.com/settings/installations).
+- On GitLab, look for **Cloudflare Workers** or **Cloudflare Pages** in your [authorized applications](https://gitlab.com/-/profile/applications).
 
 ## Set up from Terminal
 
