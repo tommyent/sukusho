@@ -22,9 +22,7 @@ struct CloudSettingsPane: View {
     @State private var isLoading = true
     @State private var tokenRevealed = false
     @State private var tokenCopied = ActionFeedback()
-    @State private var setupGuideExpanded = false
-    @State private var hasR2 = false
-    @State private var hasGitAccount = false
+    @State private var showsExistingToken = false
     /// The guide leads until a Worker is set up: decided when the pane
     /// opens and on a successful Verify, never while typing, so the
     /// sections don't jump about mid-edit.
@@ -57,12 +55,11 @@ struct CloudSettingsPane: View {
         Section("Share from Your Own Account") {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Cloudflare hosts your links. GitHub or GitLab keeps your copy of the sharing software.")
-                Text("Before you start").font(.headline)
-                Toggle("I have a Cloudflare account with R2 storage turned on.", isOn: $hasR2)
-                Toggle("I can create a private repository on GitHub or GitLab.", isOn: $hasGitAccount)
+                Text("Before You Start").font(.headline)
+                Text("• I have a Cloudflare account with R2 storage turned on.")
+                Text("• I can create a private repository on GitHub or GitLab.")
                 guideButton
             }
-            .toggleStyle(.checkbox)
         }
 
         Section {
@@ -70,10 +67,20 @@ struct CloudSettingsPane: View {
                 Text("1. Copy Your Upload Token").font(.headline)
                 Text("Paste it into UPLOAD_TOKEN when Cloudflare asks.")
                 copyTokenButton
-                DisclosureGroup("Use an Existing Worker’s Token") { tokenField }
+                Button {
+                    showsExistingToken.toggle()
+                } label: {
+                    Label("Use an Existing Worker’s Token", systemImage: showsExistingToken ? "chevron.down" : "chevron.right")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(showsExistingToken ? "Expanded" : "Collapsed")
+                if showsExistingToken { tokenField }
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("2. Create Your Sharing Service").font(.headline)
+                Text("Keep this window open while Cloudflare builds it.")
                 Button {
                     NSWorkspace.shared.open(Self.deployURL)
                 } label: {
@@ -111,34 +118,18 @@ struct CloudSettingsPane: View {
                             }
                             fieldDidChange()
                         }
+                    if showsSetupFirst { verifyButton }
                 }
 
-                if !showsSetupFirst { tokenField }
-
-                HStack(spacing: 8) {
-                    if !showsSetupFirst {
+                if !showsSetupFirst {
+                    tokenField
+                    HStack(spacing: 8) {
                         copyTokenButton
                         Button("Regenerate") { regenerateToken() }
                             .controlSize(.small)
+                        Spacer()
+                        verifyButton
                     }
-                    Spacer()
-
-                    if case .checking = workerStatus {
-                        connectionStatusIndicator(workerStatus)
-                    }
-                    Button {
-                        Task { await testWorkerConnection() }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if workerStatus == .connected {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(.green)
-                            }
-                            Text("Verify Connection")
-                        }
-                    }
-                    .controlSize(.small)
-                    .disabled(!isWorkerConfigured)
                 }
             } header: {
                 Text(showsSetupFirst ? "3. Connect This Mac" : "Connection")
@@ -154,7 +145,7 @@ struct CloudSettingsPane: View {
                     }
                 }
             }
-            .disabled(workerStatus == .checking)
+            .disabled(showsSetupFirst && workerStatus == .checking)
 
             // MARK: - Update notice
 
@@ -197,7 +188,7 @@ struct CloudSettingsPane: View {
 
                 Section {
                     Button("Deploy to Cloudflare") { NSWorkspace.shared.open(Self.deployURL) }
-                    DisclosureGroup("Setup Steps", isExpanded: $setupGuideExpanded) { guideButton }
+                    guideButton
                 } header: {
                     HStack {
                         Text("Setup Guide")
@@ -236,6 +227,26 @@ struct CloudSettingsPane: View {
                 await testWorkerConnection()
             }
         }
+    }
+
+    @ViewBuilder private var verifyButton: some View {
+        if workerStatus == .checking {
+            connectionStatusIndicator(workerStatus)
+        }
+        Button {
+            Task { await testWorkerConnection() }
+        } label: {
+            HStack(spacing: 5) {
+                if workerStatus == .connected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                }
+                Text("Verify Connection")
+            }
+            .fixedSize()
+        }
+        .controlSize(.small)
+        .disabled(!isWorkerConfigured || workerStatus == .checking)
     }
 
     private var tokenField: some View {
@@ -357,6 +368,12 @@ struct CloudSettingsPane: View {
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let base = raw.lowercased().hasPrefix("http") ? raw : "https://\(raw)"
         let token = uploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let addressBeingChecked = workerURL
+        let tokenBeingChecked = uploadToken
+        // A connected user can edit either field while an earlier check is in flight.
+        func fieldsStillMatch() -> Bool {
+            workerURL == addressBeingChecked && uploadToken == tokenBeingChecked && !Task.isCancelled
+        }
 
         guard URL(string: base)?.host?.isEmpty == false,
               let setupURL = URL(string: "\(base)/api/setup"),
@@ -374,6 +391,7 @@ struct CloudSettingsPane: View {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
             let (_, response) = try await CloudTransport.data(for: request)
+            guard fieldsStillMatch() else { return }
             if let http = response as? HTTPURLResponse {
                 switch http.statusCode {
                 case 200, 404:
@@ -393,6 +411,7 @@ struct CloudSettingsPane: View {
                 }
             }
         } catch {
+            guard fieldsStillMatch() else { return }
             workerStatus = .failed("Couldn’t reach the Worker at this address. \(error.localizedDescription)")
             return
         }
@@ -405,6 +424,7 @@ struct CloudSettingsPane: View {
 
         do {
             let (data, response) = try await CloudTransport.data(for: request)
+            guard fieldsStillMatch() else { return }
             guard let http = response as? HTTPURLResponse else {
                 workerStatus = .failed("No response")
                 return
@@ -438,6 +458,7 @@ struct CloudSettingsPane: View {
                 workerStatus = .failed("Check the Worker address. The connection check returned HTTP \(http.statusCode).")
             }
         } catch {
+            guard fieldsStillMatch() else { return }
             workerStatus = .failed("Couldn’t reach the Worker at this address. \(error.localizedDescription)")
         }
     }
