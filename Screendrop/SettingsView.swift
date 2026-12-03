@@ -333,7 +333,7 @@ private struct SettingsDetailView: View {
             let choice = WindowAppearanceStore.shared.background(for: .editors)
             AnnotationEditorWorkspaceBackground()
                 .overlay {
-                    if tab != .appearance, floatingChrome, choice.needsTextBacking, choice.style != .transparent,
+                    if floatingChrome, choice.needsTextBacking, choice.style != .transparent,
                        choice.style == .solid || choice.wallpaperBlur == 0 {
                         Rectangle().fill(.regularMaterial)
                     }

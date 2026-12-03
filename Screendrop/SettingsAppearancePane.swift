@@ -10,7 +10,6 @@ struct AppearanceSettingsPane: View {
     @Binding var isScrolled: Bool
     @Bindable private var appearance = WindowAppearanceStore.shared
     @State private var destination = BackgroundDestination.app
-    @Environment(\.overGlassPicture) private var overGlassPicture
 
     static func isScrolledPastTop(contentOffsetY: CGFloat, topInset: CGFloat) -> Bool {
         contentOffsetY + topInset > 2
@@ -49,7 +48,7 @@ struct AppearanceSettingsPane: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .scrollEdgeEffectStyle(.hard, for: .top)
-        .contentMargins(.top, DS.Space.s, for: .scrollContent)
+        .contentMargins(.top, 8, for: .scrollContent)
         .onScrollGeometryChange(for: Bool.self) { geometry in
             Self.isScrolledPastTop(contentOffsetY: geometry.contentOffset.y, topInset: geometry.contentInsets.top)
         } action: { _, scrolled in
@@ -60,7 +59,7 @@ struct AppearanceSettingsPane: View {
     }
 
     private func themeSection(_ settings: Binding<SurfaceTheme>) -> some View {
-        Section {
+        Section("Theme") {
             LabeledContent {
                 appearanceSegments("Mode", options: AppAppearance.allCases, selection: settings.mode, title: \.title)
             } label: {
@@ -75,8 +74,6 @@ struct AppearanceSettingsPane: View {
             case .dark:
                 themePicker("Theme", dark: true, settings: settings)
             }
-        } header: {
-            sectionTitle("Theme")
         }
     }
 
@@ -93,7 +90,7 @@ struct AppearanceSettingsPane: View {
 
     private func backgroundSection(_ choice: Binding<BackgroundChoice>, theme: AppTheme,
                                    destination: BackgroundDestination) -> some View {
-        Section {
+        Section("Background") {
             LabeledContent("Style") {
                 appearanceSegments("Style", options: WorkspaceBackground.Style.allCases, selection: Binding(
                     get: { choice.wrappedValue.style },
@@ -124,8 +121,6 @@ struct AppearanceSettingsPane: View {
             if choice.wrappedValue.style != .solid {
                 AppearanceAccessibilityNote()
             }
-        } header: {
-            sectionTitle("Background")
         }
     }
 
@@ -150,13 +145,6 @@ struct AppearanceSettingsPane: View {
             }
             Toggle("Show grid", isOn: choice.showGrid)
         }
-    }
-
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title)
-            .padding(.horizontal, overGlassPicture ? DS.Space.s : 0)
-            .padding(.vertical, overGlassPicture ? DS.Space.xxs : 0)
-            .workspaceTextPlate(capsule: true)
     }
 
     private func appearanceSegments<Option: Hashable>(
