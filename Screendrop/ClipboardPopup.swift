@@ -441,6 +441,7 @@ final class ClipboardPopupPanel: NSPanel {
         backgroundColor = .clear
         isOpaque = false
         hasShadow = true
+        isMovableByWindowBackground = true
         animationBehavior = .utilityWindow
     }
 
@@ -494,6 +495,14 @@ struct ClipboardPopupView: View {
             }
         }
         .frame(width: ClipboardPopupPresenter.size.width, height: ClipboardPopupPresenter.size.height)
+        // `NSHostingView` over frosted/glass backgrounds claims mouse drags from
+        // WindowServer's `isMovableByWindowBackground`, so place a background drag layer behind
+        // the content; foreground controls, scroll views, and selectable text keep priority.
+        .background {
+            Color.clear
+                .contentShape(RoundedRectangle(cornerRadius: 22))
+                .gesture(WindowDragGesture())
+        }
         // Glass: the cards' tint over the material, which alone left text at 4:1 over a white picture in Dark.
         .background { if !transparent, glass != nil, let frost = theme.card.recipe.frost { RoundedRectangle(cornerRadius: 22).fill(frost.tint.color) } }
         // Glass: the frost's own material, as tuned too; under Reduce Transparency or Increase Contrast, its opaque
@@ -564,6 +573,8 @@ struct ClipboardPopupView: View {
         }
         .padding(.horizontal, DS.Space.xl)
         .frame(height: 52)
+        .contentShape(Rectangle())
+        .gesture(WindowDragGesture())
     }
 
     private var modeToggleButton: some View {
@@ -647,9 +658,14 @@ struct ClipboardPopupView: View {
                 ClipboardPreview(entry: entry).frame(maxWidth: .infinity, maxHeight: .infinity)
                 ClipboardInfo(entry: entry, model: model)
                     .padding(.horizontal, DS.Space.xl).padding(.bottom, DS.Space.m)
+                    .contentShape(Rectangle())
+                    .gesture(WindowDragGesture())
             }
         } else {
-            Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(WindowDragGesture())
         }
     }
 
@@ -678,6 +694,8 @@ struct ClipboardPopupView: View {
         .font(.system(size: 12.5))
         .padding(.horizontal, DS.Space.l)
         .frame(height: 46)
+        .contentShape(Rectangle())
+        .gesture(WindowDragGesture())
     }
 
     // MARK: - Apps & z views
@@ -840,6 +858,8 @@ struct ClipboardPopupView: View {
         .font(.system(size: 12.5))
         .padding(.horizontal, DS.Space.l)
         .frame(height: 46)
+        .contentShape(Rectangle())
+        .gesture(WindowDragGesture())
     }
 }
 
