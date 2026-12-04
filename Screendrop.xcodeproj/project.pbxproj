@@ -476,9 +476,22 @@
 		CB1A00000000000000000006 /* Screendrop/CommandPalettePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/CommandPalettePanel.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		316389302F9DC05A002A7AF3 /* Exceptions for "Screendrop" folder in "Screendrop" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 3163891C2F9DC05A002A7AF3 /* Screendrop */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		3163891F2F9DC05A002A7AF3 /* Screendrop */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				316389302F9DC05A002A7AF3 /* Exceptions for "Screendrop" folder in "Screendrop" target */,
+			);
 			path = Screendrop;
 			sourceTree = "<group>";
 		};
