@@ -771,4 +771,159 @@ struct WindowManagementTests {
         #expect(AccessibilityPermissionFlow.decide(isTrusted: false, hasPromptedBefore: false) == .promptSystem)
         #expect(AccessibilityPermissionFlow.decide(isTrusted: false, hasPromptedBefore: true) == .openSettings)
     }
+
+    @Test func maximizeTogglesRestoreAndReMaximizesForNormalAndRowSnappedWindows() throws {
+        var history = WindowMaximizeHistory<String>()
+        let initial = ScreenBounds(x: 240, y: 120, width: 1100, height: 760)
+        let screens = [primary]
+
+        // 1. Not maximized -> maximizes to visibleFrame and records initial frame.
+        let first = try #require(WindowMaximizeToggle.decide(current: initial, screens: screens, saved: history.lookup(for: "editor")))
+        guard case .maximize(let maxTarget, let savedPre) = first else {
+            Issue.record("expected maximize decision"); return
+        }
+        #expect(maxTarget.frame == primary.visibleFrame)
+        #expect(savedPre == initial)
+        history.store(WindowMaximizeRecord(preMaximizeFrame: savedPre, maximizedFrame: primary.visibleFrame), for: "editor")
+
+        // 2. Already maximized (even within 4 pt tolerance) -> restores initial frame and clears entry.
+        let slightlyShifted = ScreenBounds(x: 1, y: 26, width: 1918, height: 993)
+        let second = try #require(WindowMaximizeToggle.decide(current: slightlyShifted, screens: screens, saved: history.lookup(for: "editor")))
+        guard case .restore(let restoreTarget, let clearSaved) = second else {
+            Issue.record("expected restore decision"); return
+        }
+        #expect(restoreTarget.frame == initial)
+        #expect(clearSaved)
+        _ = history.remove(for: "editor")
+        #expect(history.count == 0)
+
+        // 3. Subsequent maximize after restore maximizes again.
+        let third = try #require(WindowMaximizeToggle.decide(current: initial, screens: screens, saved: history.lookup(for: "editor")))
+        guard case .maximize(let thirdTarget, let thirdPre) = third else {
+            Issue.record("expected second maximize decision"); return
+        }
+        #expect(thirdTarget.frame == primary.visibleFrame)
+        #expect(thirdPre == initial)
+
+        // 4. Terminal / row-snapped window whose landed frame is smaller than visibleFrame by >4 pt still toggles back.
+        let termInitial = ScreenBounds(x: 100, y: 80, width: 720, height: 500)
+        let rowSnapped = ScreenBounds(x: 0, y: 25, width: 1912, height: 979) // 8 pt narrower, 16 pt shorter than visibleFrame
+        history.store(WindowMaximizeRecord(preMaximizeFrame: termInitial, maximizedFrame: rowSnapped), for: "terminal")
+        let termRestore = try #require(WindowMaximizeToggle.decide(current: rowSnapped, screens: screens, saved: history.lookup(for: "terminal")))
+        guard case .restore(let termTarget, let termClear) = termRestore else {
+            Issue.record("expected row-snapped restore decision"); return
+        }
+        #expect(termTarget.frame == termInitial)
+        #expect(termClear)
+    }
+
+    @Test func manualMoveResizeOrOtherActionInvalidatesMaximizeRestoreState() throws {
+        var history = WindowMaximizeHistory<String>()
+        let original = ScreenBounds(x: 200, y: 140, width: 900, height: 620)
+        let screens = [primary]
+        history.store(WindowMaximizeRecord(preMaximizeFrame: original, maximizedFrame: primary.visibleFrame), for: "win")
+
+        // Manual move/resize after maximizing -> frame no longer matches maximizedFrame or visibleFrame -> maximizes again with new pre-maximize frame.
+        let movedByUser = ScreenBounds(x: 50, y: 40, width: 1600, height: 900)
+        let afterManual = try #require(WindowMaximizeToggle.decide(current: movedByUser, screens: screens, saved: history.lookup(for: "win")))
+        guard case .maximize(let target, let newPre) = afterManual else {
+            Issue.record("expected maximize after manual resize"); return
+        }
+        #expect(target.frame == primary.visibleFrame)
+        #expect(newPre == movedByUser)
+
+        // Any other WindowAction (e.g. leftHalf, center, nextDisplay) clears the saved entry so a later maximize on a full-size frame falls back instead of restoring stale bounds.
+        history.store(WindowMaximizeRecord(preMaximizeFrame: original, maximizedFrame: primary.visibleFrame), for: "win")
+        _ = history.remove(for: "win")
+        #expect(history.lookup(for: "win") == nil)
+        let afterOther = try #require(WindowMaximizeToggle.decide(current: primary.visibleFrame, screens: screens, saved: history.lookup(for: "win")))
+        guard case .restore(let fallbackTarget, let clearSaved) = afterOther else {
+            Issue.record("expected fallback restore when entry cleared"); return
+        }
+        #expect(!clearSaved)
+        #expect(fallbackTarget.frame == ScreenBounds(x: 192, y: 124, width: 1536, height: 796))
+    }
+
+    @Test func maximizeRestoreFallbackAndSmallerScreenClampingRespectLimits() throws {
+        // Already maximized with no prior saved entry -> centered 80% x 80% fallback.
+        let fallback = try #require(WindowMaximizeToggle.decide(current: primary.visibleFrame, screens: [primary], saved: nil))
+        guard case .restore(let fallbackTarget, let clearSaved) = fallback else {
+            Issue.record("expected fallback restore"); return
+        }
+        #expect(!clearSaved)
+        #expect(fallbackTarget.frame == ScreenBounds(x: 192, y: 124, width: 1536, height: 796))
+
+        // Saved pre-maximize frame from a larger display is clamped to a smaller display's visibleFrame.
+        let laptop = DisplayScreen.fromAppKit(frame: (0, 0, 1280, 800), visibleFrame: (0, 0, 1280, 775), primaryHeight: 800)
+        let hugeSaved = WindowMaximizeRecord(
+            preMaximizeFrame: ScreenBounds(x: 1800, y: 500, width: 1600, height: 900),
+            maximizedFrame: laptop.visibleFrame
+        )
+        let clampedOnLaptop = try #require(WindowMaximizeToggle.decide(current: laptop.visibleFrame, screens: [laptop], saved: hugeSaved))
+        guard case .restore(let laptopTarget, _) = clampedOnLaptop else {
+            Issue.record("expected clamped restore on laptop"); return
+        }
+        #expect(laptopTarget.frame == laptop.visibleFrame)
+
+        // Own window size limits are respected on both saved restore and 80% fallback (minimum wins over small display so title bar stays on screen).
+        let tiny = DisplayScreen.fromAppKit(frame: (0, 0, 720, 450), visibleFrame: (0, 0, 720, 425), primaryHeight: 450)
+        let minLimit = CGSize(width: 860, height: 592)
+        let maxLimit = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        let tinyFallback = try #require(WindowMaximizeToggle.decide(
+            current: tiny.visibleFrame, screens: [tiny], saved: nil, minimum: minLimit, maximum: maxLimit
+        ))
+        guard case .restore(let tinyTarget, _) = tinyFallback else {
+            Issue.record("expected clamped fallback on tiny screen"); return
+        }
+        #expect(tinyTarget.frame == ScreenBounds(x: 0, y: 25, width: 860, height: 592))
+
+        // Saved frame within visibleFrame but below minimum is grown to minimum and kept on screen.
+        let smallSaved = WindowMaximizeRecord(
+            preMaximizeFrame: ScreenBounds(x: 1000, y: 600, width: 500, height: 400),
+            maximizedFrame: laptop.visibleFrame
+        )
+        let grown = try #require(WindowMaximizeToggle.decide(
+            current: laptop.visibleFrame, screens: [laptop], saved: smallSaved, minimum: minLimit, maximum: maxLimit
+        ))
+        guard case .restore(let grownTarget, _) = grown else {
+            Issue.record("expected grown restore"); return
+        }
+        #expect(grownTarget.frame.width == 860 && grownTarget.frame.height == 592)
+        #expect(grownTarget.frame.minX >= laptop.visibleFrame.minX && grownTarget.frame.maxX <= laptop.visibleFrame.maxX)
+        #expect(grownTarget.frame.minY >= laptop.visibleFrame.minY && grownTarget.frame.maxY <= laptop.visibleFrame.maxY)
+
+        // Empty screens returns nil.
+        #expect(WindowMaximizeToggle.decide(current: primary.visibleFrame, screens: [], saved: nil) == nil)
+    }
+
+    @Test func maximizeHistoryPrunesDeadEntriesAndEnforcesBoundedLRUCapacity() {
+        var history = WindowMaximizeHistory<Int>(capacity: 3)
+        let rec = { (x: Double) in
+            WindowMaximizeRecord(
+                preMaximizeFrame: ScreenBounds(x: x, y: 50, width: 800, height: 600),
+                maximizedFrame: primary.visibleFrame
+            )
+        }
+        var alive: Set<Int> = [1, 2, 3, 4]
+
+        history.store(rec(10), for: 1, whereAlive: { alive.contains($0) })
+        history.store(rec(20), for: 2, whereAlive: { alive.contains($0) })
+        history.store(rec(30), for: 3, whereAlive: { alive.contains($0) })
+        #expect(history.count == 3)
+
+        // Accessing 1 bumps its recency so 2 is now the oldest.
+        #expect(history.lookup(for: 1, whereAlive: { alive.contains($0) })?.preMaximizeFrame.x == 10)
+        history.store(rec(40), for: 4, whereAlive: { alive.contains($0) })
+        #expect(history.count == 3)
+        #expect(history.lookup(for: 2, whereAlive: { alive.contains($0) }) == nil)
+        #expect(history.lookup(for: 1, whereAlive: { alive.contains($0) }) != nil)
+        #expect(history.lookup(for: 3, whereAlive: { alive.contains($0) }) != nil)
+        #expect(history.lookup(for: 4, whereAlive: { alive.contains($0) }) != nil)
+
+        // Terminated app / closed window entries are pruned automatically on next access.
+        alive.remove(1)
+        alive.remove(3)
+        #expect(history.lookup(for: 4, whereAlive: { alive.contains($0) })?.preMaximizeFrame.x == 40)
+        #expect(history.count == 1)
+    }
 }

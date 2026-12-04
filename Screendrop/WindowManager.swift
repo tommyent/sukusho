@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Darwin
 import os
 import OSLog
 
@@ -80,8 +81,25 @@ extension NSWindow {
 final class WindowManager {
     static let shared = WindowManager()
 
+    private struct OwnWindowKey: Equatable {
+        let id: ObjectIdentifier
+        weak var window: NSWindow?
+
+        init(_ window: NSWindow) {
+            self.id = ObjectIdentifier(window)
+            self.window = window
+        }
+
+        var isAlive: Bool { window != nil }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.id == rhs.id && lhs.window != nil && rhs.window != nil
+        }
+    }
+
     private let gate = WindowOperationGate()
     private lazy var axWorker = WindowAXWorker(gate: gate)
+    private var ownMaximizeHistory = WindowMaximizeHistory<OwnWindowKey>()
     private var fullScreenExitObserver: NSObjectProtocol?
     private var fullScreenExitTimeout: DispatchWorkItem?
 
@@ -223,6 +241,7 @@ final class WindowManager {
             let gate = self.gate
             axWorker.performCaptured(
                 action,
+                pid: app.processIdentifier,
                 axApp: axApp,
                 window: window,
                 screens: screens,
@@ -293,31 +312,73 @@ final class WindowManager {
             return
         }
         let screens = currentScreens()
-        let f = window.frame
-        let current = ScreenBounds.fromAppKit(
-            x: Double(f.origin.x), y: Double(f.origin.y),
-            width: Double(f.width), height: Double(f.height),
-            primaryHeight: Double(primaryHeight)
-        )
-        guard let target = WindowLayout.target(for: action, window: current, screens: screens) else {
-            NSSound.beep()
-            return
-        }
-        guard gate.isCurrent(token) else { return }
+        let primary = Double(primaryHeight)
+        let current = screenBounds(of: window, primaryHeight: primary)
+        let key = OwnWindowKey(window)
         let limits = window.frameSizeLimits
+
+        let target: WindowLayout.Target
+        var preMaximizeToSave: ScreenBounds?
+        var clearSavedAfterMove = false
+
+        if action == .maximize {
+            let saved = ownMaximizeHistory.lookup(for: key, whereAlive: \.isAlive)
+            guard let decision = WindowMaximizeToggle.decide(
+                current: current,
+                screens: screens,
+                saved: saved,
+                minimum: limits.minimum,
+                maximum: limits.maximum
+            ) else {
+                NSSound.beep()
+                return
+            }
+            switch decision {
+            case .maximize(let maxTarget, let preMaximizeFrame):
+                target = maxTarget
+                preMaximizeToSave = preMaximizeFrame
+            case .restore(let restoreTarget, let clearSaved):
+                target = restoreTarget
+                clearSavedAfterMove = clearSaved
+            }
+        } else {
+            guard let computed = WindowLayout.target(for: action, window: current, screens: screens) else {
+                NSSound.beep()
+                return
+            }
+            target = computed
+            clearSavedAfterMove = true
+        }
+
+        guard gate.isCurrent(token) else { return }
         let frame = WindowLayout.clamped(target.frame, minimum: limits.minimum, maximum: limits.maximum)
-        window.setFrame(frame.toAppKit(primaryHeight: Double(primaryHeight)), display: true, animate: false)
-        let after = window.frame
-        let actual = ScreenBounds.fromAppKit(
-            x: Double(after.origin.x), y: Double(after.origin.y),
-            width: Double(after.width), height: Double(after.height),
-            primaryHeight: Double(primaryHeight)
-        )
+        window.setFrame(frame.toAppKit(primaryHeight: primary), display: true, animate: false)
+        let actual = screenBounds(of: window, primaryHeight: primary)
         guard gate.isCurrent(token) else { return }
         if let pos = WindowLayout.finalOriginCorrection(actual: actual, target: target) {
             let clamped = ScreenBounds(x: pos.x, y: pos.y, width: actual.width, height: actual.height)
-            window.setFrameOrigin(clamped.toAppKit(primaryHeight: Double(primaryHeight)).origin)
+            window.setFrameOrigin(clamped.toAppKit(primaryHeight: primary).origin)
         }
+        guard gate.isCurrent(token) else { return }
+        if let preMaximizeFrame = preMaximizeToSave {
+            let landed = screenBounds(of: window, primaryHeight: primary)
+            ownMaximizeHistory.store(
+                WindowMaximizeRecord(preMaximizeFrame: preMaximizeFrame, maximizedFrame: landed),
+                for: key,
+                whereAlive: \.isAlive
+            )
+        } else if clearSavedAfterMove {
+            _ = ownMaximizeHistory.remove(for: key, whereAlive: \.isAlive)
+        }
+    }
+
+    private func screenBounds(of window: NSWindow, primaryHeight: Double) -> ScreenBounds {
+        let f = window.frame
+        return ScreenBounds.fromAppKit(
+            x: Double(f.origin.x), y: Double(f.origin.y),
+            width: Double(f.width), height: Double(f.height),
+            primaryHeight: primaryHeight
+        )
     }
 
     private func ownActiveWindow() -> NSWindow? {
@@ -348,9 +409,23 @@ private nonisolated final class WindowAXWorker: @unchecked Sendable {
     private static let enhancedUIAttr = "AXEnhancedUserInterface" as CFString
     private static let fullScreenAttr = "AXFullScreen" as CFString
 
+    private struct ExternalWindowKey: Equatable, @unchecked Sendable {
+        let pid: pid_t
+        let element: AXUIElement
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.pid == rhs.pid && CFEqual(lhs.element, rhs.element)
+        }
+    }
+
     private let gate: WindowOperationGate
     private let queue = DispatchQueue(label: "com.tommyent.Sukusho.window-ax", qos: .userInteractive)
     private let logger = Logger(subsystem: "com.tommyent.Sukusho", category: "WindowManager")
+    private var maximizeHistory = WindowMaximizeHistory<ExternalWindowKey>()
+
+    private static func isPIDAlive(_ pid: pid_t) -> Bool {
+        Darwin.kill(pid, 0) == 0 || Darwin.errno == EPERM
+    }
 
     init(gate: WindowOperationGate) {
         self.gate = gate
@@ -407,7 +482,7 @@ private nonisolated final class WindowAXWorker: @unchecked Sendable {
                 return
             }
             AXUIElementSetMessagingTimeout(window, Self.axTimeout)
-            let ok = self.performSerialized(action, window: window, in: axApp, screens: screens, token: token)
+            let ok = self.performSerialized(action, pid: pid, window: window, in: axApp, screens: screens, token: token)
             if self.gate.isCurrent(token) {
                 completion(ok)
             }
@@ -416,6 +491,7 @@ private nonisolated final class WindowAXWorker: @unchecked Sendable {
 
     func performCaptured(
         _ action: WindowAction,
+        pid: pid_t,
         axApp: AXElementBox,
         window: AXElementBox,
         screens: [DisplayScreen],
@@ -429,7 +505,7 @@ private nonisolated final class WindowAXWorker: @unchecked Sendable {
                 validateWindow: { self.readFrame(of: window.element) != nil },
                 confirmCloseOriginatingPopup: confirmCloseOnMain,
                 place: {
-                    self.performSerialized(action, window: window.element, in: axApp.element, screens: screens, token: token)
+                    self.performSerialized(action, pid: pid, window: window.element, in: axApp.element, screens: screens, token: token)
                 }
             )
             completion(outcome)
@@ -441,6 +517,7 @@ private nonisolated final class WindowAXWorker: @unchecked Sendable {
     /// while still restoring `AXEnhancedUserInterface` if this command disabled it.
     private func performSerialized(
         _ action: WindowAction,
+        pid: pid_t,
         window: AXUIElement,
         in axApp: AXUIElement,
         screens: [DisplayScreen],
@@ -464,19 +541,47 @@ private nonisolated final class WindowAXWorker: @unchecked Sendable {
             guard exitOutcome == .exited else { return false }
         }
         guard gate.isCurrent(token) else { return false }
-        return apply(action, to: window, in: axApp, screens: screens, token: token)
+        return apply(action, pid: pid, to: window, in: axApp, screens: screens, token: token)
     }
 
     private func apply(
         _ action: WindowAction,
+        pid: pid_t,
         to window: AXUIElement,
         in axApp: AXUIElement,
         screens: [DisplayScreen],
         token: UInt64
     ) -> Bool {
         guard gate.isCurrent(token), let current = readFrame(of: window) else { return false }
-        guard gate.isCurrent(token), let target = WindowLayout.target(for: action, window: current, screens: screens) else {
-            return false
+        let key = ExternalWindowKey(pid: pid, element: window)
+
+        let target: WindowLayout.Target
+        var preMaximizeToSave: ScreenBounds?
+        var clearSavedAfterMove = false
+
+        if action == .maximize {
+            let saved = maximizeHistory.lookup(for: key, whereAlive: { Self.isPIDAlive($0.pid) })
+            guard let decision = WindowMaximizeToggle.decide(
+                current: current,
+                screens: screens,
+                saved: saved
+            ) else {
+                return false
+            }
+            switch decision {
+            case .maximize(let maxTarget, let preMaximizeFrame):
+                target = maxTarget
+                preMaximizeToSave = preMaximizeFrame
+            case .restore(let restoreTarget, let clearSaved):
+                target = restoreTarget
+                clearSavedAfterMove = clearSaved
+            }
+        } else {
+            guard let computed = WindowLayout.target(for: action, window: current, screens: screens) else {
+                return false
+            }
+            target = computed
+            clearSavedAfterMove = true
         }
 
         // Chromium/Electron apps fight or animate AX frame writes when AXEnhancedUserInterface
@@ -515,7 +620,20 @@ private nonisolated final class WindowAXWorker: @unchecked Sendable {
                 settle(window: window, target: target, token: token)
             }
         }
-        return restoreIfNeeded()
+        let enhancedUIRestored = restoreIfNeeded()
+        if gate.isCurrent(token) {
+            if let preMaximizeFrame = preMaximizeToSave {
+                let landed = readFrame(of: window) ?? target.frame
+                maximizeHistory.store(
+                    WindowMaximizeRecord(preMaximizeFrame: preMaximizeFrame, maximizedFrame: landed),
+                    for: key,
+                    whereAlive: { Self.isPIDAlive($0.pid) }
+                )
+            } else if clearSavedAfterMove {
+                _ = maximizeHistory.remove(for: key, whereAlive: { Self.isPIDAlive($0.pid) })
+            }
+        }
+        return enhancedUIRestored
     }
 
     private func settle(window: AXUIElement, target: WindowLayout.Target, token: UInt64) {
