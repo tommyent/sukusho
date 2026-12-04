@@ -372,7 +372,7 @@ struct DropZoneLibraryInspector: View {
                 }
             }
         } else {
-            LibraryInspectorPlaceholder(symbol: "tray.and.arrow.down", title: "Pipeline Details",
+            LibraryInspectorPlaceholder(symbol: "flowchart", title: "Pipeline Details",
                                         message: "Select a pipeline to edit.")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
