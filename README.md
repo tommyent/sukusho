@@ -43,13 +43,16 @@ Click a picture to see it full size.
     <td valign="top"><a href="docs/screenshots/agent-prompt.jpg"><img src="docs/screenshots/thumbs/agent-prompt.jpg" alt="Four bug report frames with a red pen loop and ringed pointer" width="100%"></a><br><b>Bug reports</b> for people and coding agents, and <b>how-to guides</b></td>
   </tr>
   <tr>
-    <td valign="top"><b>Clipboard history.</b> Search what you copy, and paste it with ⌃⌘V. Turn it on in Settings → Clipboard.</td>
-    <td valign="top"><b>Chip.</b> A square, flat Library card. Choose it in Settings → Appearance. Classic stays the default.</td>
-    <td valign="top"><b>Optimize.</b> Make screenshots smaller without changing a pixel, or convert them to WebP or JPEG.</td>
+    <td valign="top"><b>Pipelines &amp; Drop Zone.</b> Chain resize, optimize, WebP/JPEG, OCR and share steps in Library → Pipelines, then drop files on the menu bar icon or shake Drop Grid.</td>
+    <td valign="top"><b>Themes &amp; Glass.</b> Pick Classic, Chip or Glass separately for App Windows and Editors in Settings → Appearance, over Solid, Wallpaper or Transparent blur.</td>
+    <td valign="top"><b>Command Palette (⇧⌘P).</b> Run any window’s commands, jump to pages or Settings, search captures and clips, and try on themes live.</td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Multi-track Studio.</b> Layer text, image and video overlays, edit audio lanes with Detach Audio, shuttle with J/K/L, and place numbered bug-report markers (⌃⇧M).</td>
+    <td valign="top"><b>Clipboard, Apps &amp; windows.</b> Draggable ⌃⌘V clipboard popup with opt-in Apps &amp; <code>z</code> folder launcher and window management (⌃⌥⌘M toggles Maximize and Restore).</td>
+    <td valign="top"><b>Optimize, Measure &amp; drag.</b> Shrink PNGs and JPEGs, measure pixel distances with a loupe, drag captures out of the Library, and connect coding agents via Apps &amp; Agents.</td>
   </tr>
 </table>
-
-Sukusho also lets you drag captures out of the Library, and place numbered markers while you record a bug report.
 
 [All features →](docs/features.md)
 
