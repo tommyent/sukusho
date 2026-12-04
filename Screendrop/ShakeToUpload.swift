@@ -803,9 +803,9 @@ struct ShakeShelfView: View {
             }
 
             HStack {
-                sectionEyebrow("Saved Chains")
+                sectionEyebrow("Pipelines")
                 Spacer(minLength: 8)
-                Text("Edit in Library › Drop Zone")
+                Text("Edit in Library › Pipelines")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(Palette.secondaryLabel)
             }

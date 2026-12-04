@@ -122,7 +122,7 @@ struct MenuBarView: View {
                 CaptureLibrarySidebarSelection.show(.dropZone)
                 CaptureLibraryModel.shared.show()
             } label: {
-                Label("Drop Zone…", systemImage: "tray.and.arrow.down")
+                Label("Pipelines…", systemImage: "flowchart")
             }
 
             // The ⌃⌘V popup, for the frontmost app, as its global shortcut opens it (Fable #10).

@@ -83,7 +83,7 @@ struct CaptureLibraryView: View {
     private var activeFilter: CaptureLibraryFilter { model.filter ?? .all }
     private var captureWordingFilter: CaptureLibraryFilter { model.tagFilter == nil ? activeFilter : .all }
     private var title: String {
-        dropZone.isShown ? "Drop Zone" : saved.isShown ? "Saved" : clipboard.isShown ? (clipboard.showsSnippets ? "Snippets" : "Clipboard") : comments.isShown ? "Comments" : likes.isShown ? "Likes" : cloud.isShown ? (!CloudUploader.shared.isConfigured ? "Cloud" : cloud.showsReceived ? "Received" : cloud.showsFiles ? "Files" : "Uploads") : model.tagFilter ?? activeFilter.title
+        dropZone.isShown ? "Pipelines" : saved.isShown ? "Saved" : clipboard.isShown ? (clipboard.showsSnippets ? "Snippets" : "Clipboard") : comments.isShown ? "Comments" : likes.isShown ? "Likes" : cloud.isShown ? (!CloudUploader.shared.isConfigured ? "Cloud" : cloud.showsReceived ? "Received" : cloud.showsFiles ? "Files" : "Uploads") : model.tagFilter ?? activeFilter.title
     }
     @FloatingGlassChrome private var floatingChrome
     @Environment(\.colorScheme) private var colorScheme
@@ -398,6 +398,9 @@ struct CaptureLibraryView: View {
                     Text("Off").foregroundStyle(.secondary).font(.caption)
                 }
             }
+            sidebarRow("Pipelines", systemImage: "flowchart", selection: .dropZone) {
+                SidebarCount(dropPipelines.pipelines.count)
+            }
         }
         Section("Library") {
             sidebarRow("Saved", systemImage: "star", selection: .saved) {
@@ -407,9 +410,6 @@ struct CaptureLibraryView: View {
                 sidebarRow("Snippets", systemImage: "text.badge.star", selection: .snippets) {
                     SidebarCount(clipboard.snippetCount)
                 }
-            }
-            sidebarRow("Drop Zone", systemImage: "tray.and.arrow.down", selection: .dropZone) {
-                SidebarCount(dropPipelines.pipelines.count)
             }
         }
         // Uploads and their comments live on the Worker, apart from

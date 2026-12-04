@@ -636,9 +636,9 @@ final class AppCommandPaletteHost: CommandPaletteHost {
         let clipboardOn = ScreendropPreferences.clipboardHistoryEnabled
         var pages = CaptureLibraryFilter.allCases.map { ("kind.\($0.rawValue)", CaptureLibrarySidebarSelection.kind($0), $0.title, $0.symbol) }
         pages.append(("clipboard", .clipboard, "Clipboard", "doc.on.clipboard"))
+        pages.append(("dropZone", .dropZone, "Pipelines", "flowchart"))
         pages.append(("saved", .saved, "Saved", "star"))
         if clipboardOn { pages.append(("snippets", .snippets, "Snippets", "text.badge.star")) }
-        pages.append(("dropZone", .dropZone, "Drop Zone", "tray.and.arrow.down"))
         if CloudUploader.shared.isConfigured {
             pages += [("cloud", .cloud, "Uploads", "cloud"), ("files", .files, "Files", "doc"),
                       ("received", .received, "Received", "tray.and.arrow.down"),
