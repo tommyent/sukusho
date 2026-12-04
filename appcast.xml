@@ -3,83 +3,72 @@
     <channel>
         <title>Sukusho</title>
         <item>
-            <title>1.3.0</title>
-            <pubDate>Fri, 20 Nov 2026 00:06:27 -0500</pubDate>
+            <title>1.4.0</title>
+            <pubDate>Fri, 04 Dec 2026 02:06:33 -0500</pubDate>
             <link>https://tommyent.github.io/sukusho/</link>
             <sparkle:fullReleaseNotesLink>https://github.com/tommyent/sukusho/releases</sparkle:fullReleaseNotesLink>
-            <sparkle:version>32.261120.0501</sparkle:version>
-            <sparkle:shortVersionString>1.3.0</sparkle:shortVersionString>
+            <sparkle:version>32.261204.0701</sparkle:version>
+            <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[# Sukusho 1.3.0
+            <description sparkle:format="markdown"><![CDATA[# Sukusho 1.4.0
 
-Clipboard history, themes with a new card look called Chip, image optimizing, a new recording bar with markers for bug reports, captures you can drag out of the Library, and Sukusho on macOS 26. Open the DMG and drag Sukusho to Applications.
+Pipelines and the Drop Zone, the Glass theme with per-window Appearance and real transparent blur, the Command Palette, multi-track Studio editing with overlays and audio lanes, an optional Apps & folder launcher and window management, a rebuilt Measure and Crop workflow, and a round of Library, Settings and reliability improvements. Open the DMG and drag Sukusho to Applications.
 
-Tested on macOS 26.5.1 and 27.3.
+macOS 26.0 or later.
 
-**Getting it:** Sukusho 1.2.0 offers this update by itself, or choose **Sukusho › Check for Updates…**. If you ran a 1.3.0 beta, you're offered it too. **Settings › About › Get beta updates** decides whether you're also offered later betas.
+**Getting it:** Sukusho 1.3.0 offers this update by itself, or choose **Sukusho › Check for Updates…**. **Settings › About › Get beta updates** decides whether you're also offered later betas.
 
-## Scrolling Capture is a beta
+## New since 1.3.0
 
-Scrolling Capture is marked **Beta** in the Capture menu, the menu bar menu and **Settings › Shortcuts**. It works for many pages, with known limits: auto-scroll may not stop at the end of a page, sticky sidebars and scrolling areas inside a page can stitch poorly, and scrolling with **Page Down** captures nothing, so scroll with the trackpad or mouse.
+### Pipelines and the Drop Zone
+- **Library › Pipelines** sits under **Captures**, right below **Clipboard** (and opens from **Pipelines…** in the menu bar menu or **Go to › Pipelines** in the Command Palette). Build, edit, duplicate and reorder multi-step pipelines: optional resize (`1920`, `1600`, or `1200 px`), format and optimize (**Same**, **WebP** with Settings / Lossless / Smaller, or **JPEG** with **Skip images with transparency**), optional **Keep optimized original**, optional **Extract text (OCR)** to the clipboard, and a destination (**Save Beside**, **Save Folder**, **Replace**, **Copy Files**, **Upload Now**, **Share…**, or **Gallery…**).
+- Four built-in presets are ready out of the box: **Optimize + WebP**, **WebP & Upload**, **Web Ready**, and **Convert to JPEG**.
+- **Drop Zone:** drop files onto Sukusho's menu bar icon (on any display — the icon turns into a circular progress ring while a pipeline runs), shake while dragging files to open the two-row Drop Grid (Quick Actions above, saved **Pipelines** and **Stage Tray** below), or drop straight onto a card on **Library › Pipelines**.
+- **Smarter image optimizing:** Optimize now shrinks JPEG photos as well as PNGs (keeping the original for Revert), WebP and JPEG default to 75% quality, animated images aren't flattened to stills, and shelf **Replace** swaps only strictly smaller files while moving originals to the Trash.
 
-## New since 1.2.0
+### Glass theme and Appearance
+- **Glass** (Light and Dark) draws frosted cards, floating Liquid Glass sidebars, inspectors, title pills, footer pills, and window-button capsules over a picture or blurred desktop. Under Reduce Transparency or Increase Contrast, surfaces fall back to opaque Classic.
+- **Settings › Appearance** configures **App Windows** (Library and the clipboard popup) and **Editors** (image editor, Studio, and Settings) separately, or mirrors them with **Use same appearance as App Windows**. All six themes (Classic, Chip, Glass — Light and Dark) work in either slot.
+- Three background styles: **Solid** (with a custom color picker and optional **Show grid**), **Wallpaper** (your desktop wallpaper, built-in pictures, your own images, or Unsplash search, with Dim and Blur), and **Transparent** (live window translucency with Tint and Blur).
+- Floating Liquid Glass chrome, pill buttons, segments and text fields across Library, Settings and inspectors, with transparent floating titlebars on macOS 26.
 
-### Themes and Chip
-- **Settings › Appearance** is a new pane. **Mode** chooses System, Light or Dark. **Light theme** and **Dark theme** each choose a look for that appearance. The **Workspace** background (Dots, Plain or a wallpaper, with Dim and Blur) moved here from General.
-- **Chip** is a new look for Library cards, in Light and Dark: a square, flat card with the picture set in from the top and sides, like a paint chip, a fine line under the picture, and a label strip with a subtle paper grain. It keeps Classic's colors and drop shadow. Pick it in **Settings › Appearance**.
-- **Classic**, the look of the betas, stays the default. Library cards look like heavy card stock, with a lit top edge and a thin lip, and lift a little under the pointer.
+### Command Palette (`⇧⌘P`)
+- Press **⇧⌘P** inside any Sukusho window (or choose **View › Command Palette…**) to run commands for the active window, jump to Library pages (**Go to › Pipelines**, **Uploads**, etc.) or Settings panes, search recent captures (**⌘Y** for Quick Look, **⌘C** to copy), search clipboard history, and preview themes live with **Change Theme** (**Esc** puts the previous theme back). Customize its shortcut in **Settings › Shortcuts**.
 
-### Clipboard history and the Library
-- **Clipboard history** keeps what you copy: text, links, colors, images and files. It's off until you turn it on in **Settings › Clipboard**, which walks you through setup and lets you choose apps whose copies are ignored. Copies that apps mark as private or temporary are never kept.
-- **⌃⌘V** opens a popup to search your history and paste. **⌘1** to **⌘0** paste the first ten clips shown, and **Actions** (⌘K) has the rest.
-- The Library has a **Clipboard** section, with **History** and **Snippets**, in a grid or a list. Images get a title and keywords, read on your Mac.
-- **Move to Saved** (or the gray **☆** on a card) keeps a capture or clip in **Library › Saved**, where clipboard history's clean-up never removes it. **⌘Z** undoes it.
-- Clipboard, Snippets and Saved select, copy and preview like Captures: **⌘-click**, **Shift-click**, drag a rectangle or **⌘A**; **⌘C** copies every selected item; **Quick Look** (Space) follows the selection. **Control-click** opens a card's menu.
-- **Drag captures out:** drag a screenshot or recording from the Library or Saved to Finder or another app, one or several at a time. A renamed capture uses its Library name, and an edited recording arrives with its edits.
-- Captures are titled by app and window, and each card shows the icon of the app it came from.
+### Studio multi-track editing and playback
+- **Text, image and video overlays:** place text, images (including animated GIF, APNG, WebP and HEIC), and video overlays (picture-in-picture or cutaway) directly on the canvas and timeline, and insert additional video clips in sequence with Fit/Fill framing.
+- **Audio lanes and Detach Audio:** drop audio files from Finder onto dedicated audio lanes, detach audio from clips, drag fade-in/fade-out handles, adjust clip gain, and solo lanes.
+- **Timeline editing:** reorder clips (Option-drag or **Clip** menu), mark In/Out ranges (**I** / **O**) for ripple delete, drop cyan markers (**M**), snap trims with a guide (**N**), and work with rebuilt zoom blocks and playhead flag.
+- **Playback controls:** new **Playback** menu with **J / K / L** shuttle, real-frame stepping, and clickable timecode jump.
 
-### Screenshots and the editor
-- **Area screenshots** use Sukusho's own picker: hold **Shift** to snap to a box on screen, or **Option** for a loupe.
-- Preview cards close after 10 seconds by default, overlap instead of piling up, and stay while the pointer is over them.
-- **Text** annotations are sized by their handles, get a light halo so they read over busy screenshots, and check spelling: Control-click an underlined word to choose a correction.
-- Tool options sit at the top of the inspector. **Numbered circles** can have a short tail, the magnifier comes in three shapes, and a **Transparent** background keeps padding, corners and shadow.
-- **⌘C** copies at once, and a copy never lands on something you copied after it.
+### Clipboard popup, Apps & `z` launcher, and Window Management
+- The **⌃⌘V** clipboard popup can now be dragged anywhere on screen and re-centers itself each time it opens.
+- **Apps and folders in the clipboard panel** (opt-in under **Settings › Clipboard**): press **Tab** in the popup to switch between Clipboard and **Apps**, launch apps with fuzzy search, or type `z` to jump to frequent folders via `zoxide` (asks approval before running `zoxide`). Opens straight into Apps if clipboard history is off.
+- **Window Management** (opt-in under **Settings › Shortcuts**): arrange windows with **Halves** (`⌃⌥⌘ ← → ↑ ↓`), **Quarters** (`⌃⌥⇧ ← ↑ ↓ →`), **Maximize** (`⌃⌥⌘M` — pressing `⌃⌥⌘M` again restores the window's previous size and position), **Center** (`⌃⌥⌘C`), and **Next display** (`⌃⌥⌘N`), plus window commands in the Apps popup.
 
-### Recording, Studio and bug reports
-- The recording bar has a new look: the countdown shows in the bar, red means recording and amber means paused, and the microphone and system-audio chips show their levels.
-- **Area recordings** wait for **Record**, so you can move and resize the area first.
-- **Mark a bug while recording:** press **⌃⇧M** in a bug report to place numbered markers, circle a detail with **Oval** or draw with **Pen**. The Agent Prompt lists each marker's number, time, position and still image.
-- Videos are saved to **~/Movies/Sukusho**, or a folder you choose in **Settings › General**.
+### Image editor: Measure and Crop
+- **Measure** in the editor dock (or hold **1**, **2**, or an arrow key with any tool) snaps to edges under the pointer by default, stops at faint edges with **Option**, includes border pixels with **Shift**, and clicks two points with a pixel loupe to measure exact distances without drawing into the image.
+- **Crop** has been rebuilt on direct pixel coordinates with smoother handle drags and accurate fitting when 3D camera effects are active.
 
-### Capture Text
-- Lines the screen wrapped are joined into paragraphs. Turn on **Settings › Screenshots › Keep line breaks in Capture Text** to keep every line.
-- Tables and lists keep their shape, and text on a non-Retina screen is read at twice its size.
+### Library, Settings and recording
+- **Glass Sheet list views** across Captures, Clipboard, Snippets, Saved, and Cloud pages, with Grid or List layout remembered per page.
+- **Ranked Library search:** ranks matches by words, filters, and capture dates (`before`, `after`, `since`, calendar dates) and highlights the matching word first on cards and rows.
+- **Multi-selection preview stack** in the Library inspector showing stacked thumbnails and selected capture names.
+- **Settings › General › Permissions** shows Screen Recording, Microphone, and Camera status with one-click Allow.
+- **Guided Cloud setup** in **Settings › Cloud** (opened directly from **Set Up Cloud** in the Library), with clearer Worker verification and setup steps.
+- **Recording bar and area picker:** drag the recording bar anywhere (including across displays), toggle **Include Sukusho windows** for the current recording right on the bar, and align captures with edge-to-edge crosshair guide lines in the area picker.
 
-### Image optimizing and the shelf
-- **Optimize** makes screenshots smaller without changing a pixel, using oxipng, libwebp and MozJPEG, included in the app. **Convert to WebP…** and **Convert to JPEG…** make a smaller copy in another format.
-- **Settings › Optimize** can optimize new captures in the background, copies as they're made, and shares to Cloud before upload. **⇧⌘C** copies the original.
-- **The shelf:** shake the pointer while dragging files from Finder, then drop them on the shelf to optimize, convert or share them.
-
-### Shortcuts
-- **Settings › Shortcuts** lists every shortcut in order. New defaults: **Screen Recording** is **⇧⌘5** and **Capture Text** **⇧⌘O**; shortcuts you set yourself stay as they are.
-- **⇧⌘3**, **⇧⌘4** and **⇧⌘5** are also macOS's screenshot shortcuts. Sukusho says so, and offers **Use Other Keys** or **Open Keyboard Shortcuts…** to turn macOS's off.
-- A shortcut can be any one modifier with a key, **F1** to **F20** on its own, or a modifier key tapped once or twice, such as **Right ⌥** or **⌘ ⌘**.
-
-### Privacy of Sukusho's windows
-- **Settings › General › Include Sukusho windows in captures** decides whether preview cards, the recording bar, editors and Studio appear in Sukusho's own screenshots and recordings.
-- The clipboard popup is always left out of Sukusho's own captures, and Sukusho asks macOS to hide it from other apps too.
-
-### Updates and macOS 26
-- **Settings › About › Get beta updates** offers betas as well as every regular release. It's off in a regular release, and your own choice stays.
-- Sukusho now opens on macOS 26. A notice at launch says some features may be missing there; **Don't show again** hides it for that macOS version.
+### Apps & Agents and security
+- **Settings › Apps & Agents** adds clipboard history tools in their own consent group and tightens approval lifetimes: session approvals stay scoped to the connected helper and name the client and settings they cover, deletions always ask fresh, and received files are quarantined in Quick Look.
 
 ## Fixes
-- Screenshots say so when Sukusho isn't allowed to record the screen.
-- The area picker always shows its crosshair, even when another app is in front.
-- A new capture's text becomes searchable right away, without waiting for Apple Intelligence to title another capture.
-- The notices at launch no longer hold up clipboard history or pull Sukusho in front of other apps.
+- Interrupted or partially damaged recordings export their readable prefix instead of failing outright.
+- Studio and the Library reclaim media, thumbnails, and pixel buffers cleanly when windows close.
+- Duplicate History IDs are kept out of the Library, and `.sukushorec` / `.screendroprec` packages open directly from Finder.
+- The shortcut recorder explains sustained modifier holds clearly and detects HID key holds accurately.
+- Multipart Cloud uploads retry on transient gateway errors, and Studio recording redactions stay aligned across cuts and exports.
 ]]></description>
-            <enclosure url="https://github.com/tommyent/sukusho/releases/download/v1.3.0/Sukusho-1.3.0.dmg" length="22443629" type="application/octet-stream" sparkle:edSignature="JBpNRD8PqiGMA5EiTAlV1YrhlJM9oCGP7JfE3djU9joUuh+0IstGw9295gTqIC0Mfjl0gmHeshKfV+Cb8xa5Dg=="/>
+            <enclosure url="https://github.com/tommyent/sukusho/releases/download/v1.4.0/Sukusho-1.4.0.dmg" length="28172898" type="application/octet-stream" sparkle:edSignature="eaEIPwIr8idN1h+xZB+Dmt+PbPmFLkGeE0/IALo4CPz2i8TGPt+1hTNLX5nDTKn75IAvnfNtq/L77VjKWKvjCQ=="/>
         </item>
     </channel>
 </rss>
