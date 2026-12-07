@@ -236,7 +236,7 @@ nonisolated struct LibraryCardMarks: Sendable {
 
 nonisolated enum TallCapture {
     static func isTall(width: Int, height: Int) -> Bool {
-        width > 0 && Double(height) > Double(width) * 2.5
+        width >= 350 && Double(height) > Double(width) * 2.5
     }
 }
 

@@ -100,6 +100,15 @@ struct LibraryLogicTests {
         }
     }
 
+    @Test func narrowVerticalCropsAreNotTreatedAsTallCaptures() {
+        #expect(!TallCapture.isTall(width: 213, height: 1667))
+        #expect(!TallCapture.isTall(width: 349, height: 2000))
+        #expect(!TallCapture.isTall(width: 350, height: 875))
+        #expect(TallCapture.isTall(width: 350, height: 876))
+        #expect(TallCapture.isTall(width: 364, height: 4859))
+        #expect(TallCapture.isTall(width: 1058, height: 3402))
+    }
+
     @Test func imageGridTitleUsesItsNameThenDescriptionThenDimensions() {
         func title(_ name: String?, _ description: String?, width: Int = 1440, height: Int = 900) -> String {
             var clip = ClipboardEntry(id: "image", kind: .image, text: nil, title: name, imageURL: nil,
