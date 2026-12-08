@@ -115,6 +115,16 @@ final class OptimizedImageCopy {
         item.data(forType: .png) ?? item.data(forType: .init("public.jpeg"))
     }
 
+    /// A copy of an item that isn't written yet, to read once it is. A written item reads through its
+    /// pasteboard, which the monitor's poll reads on another thread right after the write, and two threads in
+    /// one NSPasteboard crash (2026-12-08, sd-yy7j); it also reads nothing once anything else is copied.
+    static func unwritten(_ item: NSPasteboardItem) -> NSPasteboardItem {
+        let copy = NSPasteboardItem()
+        // Every type is kept, the empty markers (`ownType`) too.
+        for type in item.types { copy.setData(item.data(forType: type) ?? Data(), forType: type) }
+        return copy
+    }
+
     /// What `copyNow`'s `first` read: the item to write, and `key`, what it is a copy of. Copying the same key
     /// again while the pasteboard still holds this copier's write of it writes nothing (a second ⌘C).
     struct Original {
@@ -163,6 +173,8 @@ final class OptimizedImageCopy {
         // held copy's swap, if one is coming, still may, so a genuine repeat keeps its optimization.
         if let held, held.key == read.key, held.count == countAtStart { return (.alreadyThere, nil) }
         let original = read.item
+        // What history and the swap read after the write, so neither reads the pasteboard.
+        let kept = Self.unwritten(original)
         let key = read.key
         // This copy replaces the held one now: a swap still coming for that one is moot, as is an older copy
         // still optimizing.
@@ -176,14 +188,14 @@ final class OptimizedImageCopy {
         guard pasteboard.writeObjects([original]) else { throw CocoaError(.fileWriteUnknown) }
         held = (key, countAfterWrite)
         // History files this copy now, not at the monitor's next poll: a swap before that poll would hide it.
-        let card = Task { await record(original) }
+        let card = Task { await record(kept) }
         let swap = Task {
             func done(_ result: Bool) -> Bool {
                 swapped(result)
                 return result
             }
             guard let candidate = await smaller(), !Task.isCancelled,
-                  let copiedData = Self.imageData(of: original), let smallerData = Self.imageData(of: candidate.item)
+                  let copiedData = Self.imageData(of: kept), let smallerData = Self.imageData(of: candidate.item)
             else { return done(false) }
             // Only the optimized form of the bytes this copy wrote: the file can be rewritten after it was read,
             // and the swap must not publish another picture. Only the bytes the encoder made, too: an edit saved
@@ -195,6 +207,7 @@ final class OptimizedImageCopy {
             guard candidate.source == copied, let output = candidate.output, made == output, made != copied,
                   !Task.isCancelled else { return done(false) }
             let item = candidate.item
+            let keptSmaller = Self.unwritten(item)
             // The newest copy, if it is still reading or optimizing, would find the pasteboard moved by the swap and
             // give up: wait until it has written, which moves the count and ends this swap, or found it is a repeat
             // of this copy or given up, which leaves the swap to go in. An older copy can't write any more, so the
@@ -211,7 +224,7 @@ final class OptimizedImageCopy {
             guard pasteboard.writeObjects([item]) else { return done(false) }
             if held?.key == key { held = (key, countAfterSwap) }
             // The card this copy was filed on gets the smaller image, so the copy keeps one entry.
-            if let id = await card.value { await stack(id, item) }
+            if let id = await card.value { await stack(id, keptSmaller) }
             return done(true)
         }
         cancelSwap = { swap.cancel() }

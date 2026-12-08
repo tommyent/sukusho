@@ -1578,6 +1578,41 @@ private func isRunning(_ text: String) -> Bool {
         #expect(bench.leftovers.isEmpty)
     }
 
+    /// The crash of 2026-12-08 (sd-yy7j): a written item reads through its pasteboard, which the monitor's poll
+    /// reads on another thread just then, and two threads in one NSPasteboard crash. So `record` and `stack` get
+    /// copies made before the write, which read nothing from the pasteboard: they still hold the image once the
+    /// pasteboard is cleared, when a written item holds nothing.
+    @Test func historyGetsCopiesOfTheItemsThatNeverReadThePasteboard() async throws {
+        let bench = try Bench()
+        defer { bench.remove() }
+        let original = try item(bench.file("Shot.png", Sample.screenshot(width: 640, height: 400, seed: 46)))
+        original.setData(Data(), forType: .init(ClipboardCapturePolicy.ownType))
+        let types = original.types
+        let smaller = try item(bench.file("Smaller.png", Sample.screenshot(width: 320, height: 200, seed: 47)))
+        let originalData = try #require(original.data(forType: .png))
+        let smallerData = try #require(smaller.data(forType: .png))
+        let board = pasteboard()
+        defer { board.releaseGlobally() }
+        var recorded: NSPasteboardItem?
+        var stacked: NSPasteboardItem?
+        let (outcome, swap) = try await OptimizedImageCopy().copyNow(to: board, first: { .init(item: original, key: UUID()) },
+            record: { item in
+                recorded = item
+                return "card"
+            }, smaller: {
+                .init(item: smaller, source: ClipboardPasteboardReader.digest(originalData),
+                      output: ClipboardPasteboardReader.digest(smallerData))
+            }, stack: { _, item in stacked = item })
+        #expect(outcome == .written)
+        #expect(await swap?.value == true)
+        board.clearContents()
+        #expect(original.types.isEmpty)
+        #expect(smaller.types.isEmpty)
+        #expect(recorded?.types == types)
+        #expect(recorded?.data(forType: .png) == originalData)
+        #expect(stacked?.data(forType: .png) == smallerData)
+    }
+
     /// Astra, round 3: an image copy is a copy of the bytes its item carries and of the file that item names. Two
     /// files with the same bytes are two copies (a file paste gets the file named), and a file with other bytes is
     /// another copy; the same file with the same bytes is a repeat.
