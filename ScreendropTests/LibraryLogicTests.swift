@@ -273,15 +273,18 @@ struct LibraryLogicTests {
         #expect(empty.likes.isEmpty && empty.next == nil)
     }
 
-    /// Bug 20: a like on a shared file reads as a file, not a screenshot.
+    /// Bug 20: a like on a shared file reads as a file, not a screenshot, in its line and its thumbnail's stand-in.
     @Test func likeRowSaysWhatWasLiked() {
-        func line(_ mediaType: String) -> String {
+        func like(_ mediaType: String) -> CloudLike {
             CloudLike(id: "a", uploadId: "u", createdAt: .distantPast, upload: .init(
-                title: nil, filename: "report.pdf", mediaType: mediaType, shareUrl: "https://example.invalid/u", expiresAt: nil)).kindLine
+                title: nil, filename: "report.pdf", mediaType: mediaType, shareUrl: "https://example.invalid/u", expiresAt: nil))
         }
-        #expect(line("file") == "File · Share page")
-        #expect(line("video") == "Recording · Share page")
-        #expect(line("image") == "Screenshot · Share page")
+        #expect(like("file").kindLine == "File · Share page")
+        #expect(like("video").kindLine == "Recording · Share page")
+        #expect(like("image").kindLine == "Screenshot · Share page")
+        #expect(like("file").placeholderSymbol == "doc")
+        #expect(like("video").placeholderSymbol == "video")
+        #expect(like("image").placeholderSymbol == "photo")
     }
 
     @Test func likeRequestAndShareLink() throws {
