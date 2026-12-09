@@ -392,7 +392,9 @@ final class ScreenshotHistoryStore {
         return displayURL
     }
 
-    func delete(_ item: ScreenshotHistoryItem) {
+    /// Moves the capture's files to the Trash, all of them or none, then drops its row. Throws, keeping the row and
+    /// every file where it was, when one can't be moved (bug 19).
+    func delete(_ item: ScreenshotHistoryItem) throws {
         let thumbnailOwner = item.recordingSessionPath.map { URL(fileURLWithPath: $0) } ?? item.url
         let auxiliaryURLs: [URL]
         if let recordingSession = item.recordingSession {
@@ -403,13 +405,7 @@ final class ScreenshotHistoryStore {
 
         // To the Trash, as the Library does, so a capture deleted from its
         // preview card can be put back (design pass).
-        for url in auxiliaryURLs where FileManager.default.fileExists(atPath: url.path) {
-            do {
-                _ = try CaptureLibraryFiles.moveToTrash(url)
-            } catch {
-                print("Failed to move history file to the Trash: \(error)")
-            }
-        }
+        try CaptureLibraryFiles.moveFiles(auxiliaryURLs, moveToTrash: CaptureLibraryFiles.moveToTrash)
 
         // Checked via the stored path, not `recordingSession`: the package
         // has already been removed by this point, so the lookup would fail.
@@ -424,9 +420,9 @@ final class ScreenshotHistoryStore {
     }
 
     @discardableResult
-    func delete(url: URL) -> Bool {
+    func delete(url: URL) throws -> Bool {
         guard let index = index(for: url) else { return false }
-        delete(items[index])
+        try delete(items[index])
         return true
     }
 

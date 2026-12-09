@@ -673,13 +673,13 @@ nonisolated enum CaptureLibraryFiles {
         guard movingToTrash.insert(key).inserted else { throw POSIXError(.EBUSY) }
         defer { movingToTrash.remove(key) }
         let move = moveToTrash ?? Self.moveToTrash
-        try await Task.detached(priority: .userInitiated) { try moveFiles(item, moveToTrash: move) }.value
+        let urls = item.ownedFileURLs
+        try await Task.detached(priority: .userInitiated) { try moveFiles(urls, moveToTrash: move) }.value
     }
 
-    private static func moveFiles(_ item: CaptureLibraryItem, moveToTrash: (URL) throws -> URL?) throws {
-        let urls = item.ownedFileURLs
-        // Roll back earlier moves if any sidecar can't be moved. Keep the row
-        // until every existing part of the capture is safely in Trash.
+    /// Moves every one of these that exists to the Trash, or none. Earlier moves are rolled back if any sidecar can't
+    /// be moved, so the caller keeps the row until every existing part of the capture is safely in Trash.
+    static func moveFiles(_ urls: [URL], moveToTrash: (URL) throws -> URL?) throws {
         var moved: [(URL, URL)] = []
         do {
             for url in urls where FileManager.default.fileExists(atPath: url.path) {

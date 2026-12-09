@@ -658,14 +658,13 @@ final class ScreenshotPreviewStack {
 
     func deleteScreenshot(id: ScreenshotPreviewItem.ID) {
         guard !preparingItemIDs.contains(id), let item = items.first(where: { $0.id == id }), !isOpenInEditor(id: id) else { return }
-        if ScreenshotHistoryStore.shared.delete(url: item.url) {
-            // The history store owns this file and has moved it to the Trash.
-        } else {
-            discard(item.url)
-        }
-
-        if let autoSavedURL = item.autoSavedURL, autoSavedURL != item.url {
-            discard(autoSavedURL)
+        // Only the capture's own files: an export the card saved stays where it is, as the Library's Trash leaves
+        // exports (bug 19). A move that fails keeps the capture, its row and its card, and says so.
+        do {
+            // The history store owns a Library capture's files, and moves them to the Trash.
+            if try !ScreenshotHistoryStore.shared.delete(url: item.url) { try discard(item.url) }
+        } catch {
+            return presentFailure("The screenshot could not be moved to the Trash", error)
         }
 
         dismiss(id: id)
@@ -918,16 +917,12 @@ final class ScreenshotPreviewStack {
 
     /// A capture the user deleted: a temporary file goes, anything else
     /// moves to the Trash so it can be put back (design pass).
-    private func discard(_ url: URL) {
+    private func discard(_ url: URL) throws {
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         if url.path.hasPrefix(URL(fileURLWithPath: NSTemporaryDirectory()).path) {
             deleteFile(at: url)
         } else {
-            do {
-                _ = try CaptureLibraryFiles.moveToTrash(url)
-            } catch {
-                print("Failed to move screenshot to the Trash: \(error)")
-            }
+            _ = try CaptureLibraryFiles.moveToTrash(url)
         }
     }
 
