@@ -643,10 +643,21 @@ final class ClipboardHistoryModel {
     /// the moment Edit was clicked).
     func openInEditor(_ entry: ClipboardEntry) {
         guard entry.kind == .image else { return }
-        if let capture = entry.libraryPath.map({ URL(fileURLWithPath: $0) }),
-           FileManager.default.fileExists(atPath: capture.path) {
-            return open(capture)
+        guard let capture = entry.libraryPath.map({ URL(fileURLWithPath: $0) }),
+              FileManager.default.fileExists(atPath: capture.path) else { return openCopy(entry) }
+        // A copy with no picture of its own is the capture. One made before the capture was edited opens as the
+        // picture it shows, not the capture as it is now (bug 15); an optimiser's re-encode is still the same picture.
+        guard let own = entry.imageURL else { return open(capture) }
+        Task {
+            let same = await Task.detached(priority: .userInitiated) {
+                guard let image = ClipboardImageMatch.image(at: own) else { return true }
+                return ClipboardImageMatch.image(at: capture).map { ClipboardImageMatch.isSamePicture(image, $0) } ?? false
+            }.value
+            if same { open(capture) } else { openCopy(entry) }
         }
+    }
+
+    private func openCopy(_ entry: ClipboardEntry) {
         // Only a copy that was nothing but a link to a capture since deleted has nothing left to open.
         guard let image = entry.imageURL, let copy = editableCopy(of: entry, from: image) else {
             return feedback.show("This image's capture is no longer in the Library.")
