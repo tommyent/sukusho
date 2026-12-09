@@ -316,6 +316,17 @@ final class CloudUploader: NSObject {
     /// Deletes an upload from the cloud entirely: R2 files (main file, poster,
     /// transcript, storyboard) plus its D1 row and comments/likes/view events.
     /// Irreversible - the share link 404s immediately after.
+    /// Deletes the upload behind `link` on the Worker in Settings. A link on another address may be this Worker under
+    /// another name (its workers.dev address beside a custom domain) or another Worker, so when this one has no such
+    /// upload, the link isn't taken for gone.
+    func deleteFromCloud(link: String) async throws {
+        guard let uploadID = CloudUploadList.uploadID(of: link) else { throw CloudUploadError.invalidURL }
+        guard try await deleteFromCloud(uploadID: uploadID)
+                || CloudUploadList.replacementID(of: link, workerBase: workerBase) != nil else {
+            throw CloudUploadError.otherWorker
+        }
+    }
+
     /// True when the Worker had the upload; false when it says it has none (`CloudUploadList.delete`).
     @discardableResult
     func deleteFromCloud(uploadID: String) async throws -> Bool {

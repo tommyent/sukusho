@@ -345,7 +345,8 @@ struct CheckCloudLinks {
         let late = try shot("Settings sheet", .systemPurple)                                 // shared while a list is out
         let fresh = try shot("Onboarding", .systemIndigo)
         let fresh2 = try shot("Dashboard", .systemGreen)
-        StandInWorker.start(["live1", "cliplive1", "sealed1", "sealed2"], sealed: ["sealed1", "sealed2"])
+        let alias = try shot("Alias share", .systemBrown, link: "https://alias.check.invalid/alias1") // same Worker, other name
+        StandInWorker.start(["live1", "cliplive1", "sealed1", "sealed2", "alias1"], sealed: ["sealed1", "sealed2"])
         let clips = try run("clips") {
             let clips = (dead: try await textClip("A clip whose upload is gone", store: store, at: now - 300),
                          live: try await textClip("A clip whose upload is live", store: store, at: now - 200),
@@ -357,7 +358,7 @@ struct CheckCloudLinks {
         }
         library.refresh()
         clipboard.refresh()
-        try waitUntil("the Library lists the fixtures") { library.hasLoaded && !library.isLoading && library.items.count == 7 }
+        try waitUntil("the Library lists the fixtures") { library.hasLoaded && !library.isLoading && library.items.count == 8 }
         try waitUntil("history is loaded") { clipboard.hasLoaded && clipboard.entries.count == 4 }
 
         func row(_ shot: ScreenshotHistoryItem) -> ScreenshotHistoryItem? { history.items.first { $0.id == shot.id } }
@@ -403,11 +404,17 @@ struct CheckCloudLinks {
         check(library.errorMessage == CloudUploadError.otherWorker.errorDescription,
               "a link from another Worker says so instead of being deleted")
         check(row(elsewhere)?.cloudURL == "https://old.check.invalid/old1"
-                && !StandInWorker.calls.dropFirst(callsBefore).contains { $0.hasPrefix("DELETE") },
-              "it keeps its link, and nothing is sent to the Worker in Settings")
+                && StandInWorker.calls.dropFirst(callsBefore).contains("DELETE /api/upload/old1"),
+              "it keeps its link, since the Worker in Settings, asked, doesn't have that upload")
         let elsewhereMenu = captureMenu(elsewhere).filter(\.isEnabled).map(\.title)
         check(elsewhereMenu.contains("Copy Link") && elsewhereMenu.contains("Open Shared Capture"),
               "its card still offers Copy Link and Open Shared Capture")
+        library.errorMessage = nil
+
+        library.deleteCloudCopy(try card(alias))
+        try waitUntil("Delete from Cloud on a link at another address of this Worker") { !library.isBusy }
+        check(library.errorMessage == nil && row(alias)?.cloudURL == nil,
+              "a link at another address of the same Worker is deleted, as the Worker had it: \(library.errorMessage ?? "no error")")
         library.errorMessage = nil
 
         let goneCard = try card(gone)
@@ -438,6 +445,16 @@ struct CheckCloudLinks {
         try refreshCloud("an old Worker's list")
         check(cloud.isHistoryFallback, "a Worker that can't list falls back to History's links")
         check(try linksUnchanged(), "an old Worker's refresh drops no link")
+
+        // Its rows are History's links: deleting one on another Worker keeps its link (review finding 1).
+        let otherRow = try require(cloud.uploads.first { $0.url == "https://old.check.invalid/old1" }, "the other Worker's row")
+        cloud.pendingDelete = [otherRow]
+        cloud.deletePending()
+        try waitUntil("the Uploads page's delete") { cloud.deletingIDs.isEmpty }
+        check(row(elsewhere)?.cloudURL == "https://old.check.invalid/old1"
+                && library.errorMessage?.contains(CloudUploadError.otherWorker.errorDescription ?? "?") == true,
+              "deleting a row on another Worker from the Uploads page keeps its link, and says why")
+        library.errorMessage = nil
 
         // The list is asked for, then a screenshot and a clip are shared before it answers.
         StandInWorker.configure(.complete, delay: 1.5)

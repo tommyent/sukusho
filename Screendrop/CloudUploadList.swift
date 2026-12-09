@@ -397,7 +397,7 @@ enum CloudUploadError: LocalizedError {
         case .listUnavailable:
             "This Worker can't list uploads yet. Update it to manage every upload from the Library."
         case .otherWorker:
-            "This capture was shared through a different Worker than the one in Settings › Cloud. To delete it, set Settings › Cloud to that Worker."
+            "The Worker in Settings › Cloud doesn’t have this upload. Its link is on another address, so it may still be shared there: to delete it, set Settings › Cloud to the address in its link."
         case .commentsUnavailable:
             "This Worker can’t list comments yet. Update it to read your share pages’ comments in the Library."
         case .likesUnavailable:

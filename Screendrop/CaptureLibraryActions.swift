@@ -413,13 +413,8 @@ extension CaptureLibraryModel {
     func deleteCloudCopy(_ item: CaptureLibraryItem) {
         guard let link = item.cloudURL, !isBusy else { return }
         run("Deleting cloud copy…") {
-            // The Worker in Settings answers 404 for an upload it doesn't have, which counts as deleted, so only a link
-            // on that Worker is sent there, as in Studio.
-            guard let uploadID = CloudUploadList.replacementID(of: link, workerBase: CloudUploader.shared.workerBase) else {
-                throw CloudUploader.shared.isConfigured ? CloudUploadError.otherWorker : CloudUploadError.notConfigured
-            }
             let inGallery = CloudLibraryModel.shared.isInGallery(link: link)
-            try await CloudUploader.shared.deleteFromCloud(uploadID: uploadID)
+            try await CloudUploader.shared.deleteFromCloud(link: link)
             for id in item.historyIDs { ScreenshotHistoryStore.shared.setLibraryCloudURL(id: id, cloudURL: nil) }
             // Its gallery shrank, or went with it: the Uploads page lists it again.
             if inGallery { CloudLibraryModel.shared.refresh() } else { CloudLibraryModel.shared.refreshUsage() }

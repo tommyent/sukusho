@@ -612,7 +612,8 @@ final class CloudLibraryModel {
                         guard let owner = CloudUploader.shared.ownerAccess else { throw CloudUploadError.notConfigured }
                         try await CloudGalleryAPI.delete(galleryID: upload.id, workerBase: owner.workerBase, token: owner.token)
                     } else {
-                        try await CloudUploader.shared.deleteFromCloud(uploadID: upload.id)
+                        // A row from History's links (a Worker that can't list) may be on another Worker.
+                        try await CloudUploader.shared.deleteFromCloud(link: upload.url)
                     }
                     let history = ScreenshotHistoryStore.shared
                     for item in history.items where CloudUploadList.uploadID(of: item.cloudURL).map(removed.contains) == true {
