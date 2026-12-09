@@ -198,8 +198,9 @@ nonisolated struct Rex: Sendable {
                  host: agent.host, session: agent.session, block: agent.block)
     }
 
-    static func cursorLine(of agent: RexAgent) throws -> [String] {
-        try call("format", #"{"format":"text","area":{"to":"cursor"}}"#,
+    /// The screen up to the cursor, or from it on.
+    static func screen(of agent: RexAgent, fromCursor: Bool) throws -> [String] {
+        try call("format", #"{"format":"text","area":{"\#(fromCursor ? "from" : "to")":"cursor"}}"#,
                  host: agent.host, session: agent.session, block: agent.block)
     }
 
@@ -386,8 +387,8 @@ nonisolated struct Rex: Sendable {
         // Read again, right before typing: a pane listed as working may be waiting for an answer by now.
         if let refusal = try await refusal(now: agent) { throw Failure(refusal) }
         // Return would send a line the owner left in that prompt along with this, so with one there it stays
-        // theirs to press. A screen that can't be read counts as an empty prompt.
-        let draft = Self.holdsDraft(upToCursor: (try? await run(Self.cursorLine(of: agent))) ?? Data())
+        // theirs to press.
+        let draft = await holdsDraft(agent)
 
         // Each picture is a paste of its own. The agent reads the file when its path is pasted, a 40 MB picture
         // in a second; a path, a message or a Return that arrives sooner goes without it, so each waits for the
@@ -428,6 +429,14 @@ nonisolated struct Rex: Sendable {
         var now = agent
         now.state = status.state
         return now.refusal
+    }
+
+    /// A screen that can't be read counts as an empty prompt.
+    private func holdsDraft(_ agent: RexAgent) async -> Bool {
+        guard let upToCursor = try? await run(Self.screen(of: agent, fromCursor: false)),
+              Self.holdsDraft(upToCursor: upToCursor) else { return false }
+        // Rex 1.0.1 takes no cursor and answers both ways with its whole screen, which tells nothing of the prompt.
+        return (try? await run(Self.screen(of: agent, fromCursor: true))) != upToCursor
     }
 
     private func pictures(in agent: RexAgent) async -> [Int] {

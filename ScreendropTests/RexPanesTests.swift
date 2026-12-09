@@ -40,6 +40,9 @@ import Testing
         *"block ls -s "*) echo '{"blocks":[{"block_id":"\(claude)","label":"shell","flavor":"com.superlogical.terminal.shell"},{"block_id":"block:01a00000-0000-7000-8000-00000000000f","label":"files","flavor":"com.superlogical.fs"},{"block_id":"\(shell)","label":"shell","flavor":"com.superlogical.terminal.shell"},{"block_id":"\(closed)","label":"shell","flavor":"com.superlogical.terminal.shell"},{"block_id":"\(codex)","label":"reviewer","flavor":"com.superlogical.terminal.shell"},{"block_id":"\(untitled)","label":"shell","flavor":"com.superlogical.terminal.shell"}]}';;
         *"\(claude) program_status") echo '{"records":[{"state":"working","app":"claude-code","effective_app":"claude-code","msg":"1 shell still running","updated_at":"2026-12-08T20:44:03.006111-05:00","owner":{"pid":4242,"name":"2.1.339"}},{"id":"bo3lsm9o1","state":"done","app":"claude-code","title":"Run the full check script","updated_at":"2026-12-08T20:42:31.707156-05:00"}]}';;
         *"\(claude) title") echo '{"title":"site-lead","owner":{"pid":4242,"name":"2.1.339"}}';;
+        # Rex 1.0.1 takes no cursor: up to it or from it, the answer is the whole screen, down to the agent's status line.
+        *"\(old) format "*) echo '{"content":"❯ Try this  auto mode on (shift+tab to cycle)","eof":true}';;
+        *' format {"format":"text","area":{"from":"cursor"}}') echo '{"content":" ","eof":true}';;
         # The cursor's line up to the cursor: empty but for the agent's mark, or after a file named draft, a line the owner left.
         *' format {"format":"text","area":{"to":"cursor"}}')
             if [ -e "$here/draft" ]; then echo '{"content":"❯ notes for later","eof":true}'
@@ -259,7 +262,8 @@ import Testing
         try Data().write(to: folder.appendingPathComponent("draft"))
         #expect(try await rex.send(pictures: ["/tmp/shot.png"], text: "hello", to: Self.agent(Self.claude)) == false)
         let steps = try Self.steps(try calls())
-        #expect(steps.prefix(2) == ["program_status", "draft?"])
+        // A second read, from the cursor, tells a draft from a Rex that takes no cursor.
+        #expect(steps.prefix(4) == ["program_status", "draft?", "draft?", "format"])
         #expect(steps.filter { $0.hasPrefix("input") } == [#"input paste "/tmp/shot.png""#, #"input paste " hello""#])
         // With the prompt empty Return is pressed, and the answer says so.
         try FileManager.default.removeItem(at: folder.appendingPathComponent("draft"))
@@ -356,7 +360,8 @@ import Testing
         let made = try calls()
         #expect(made.allSatisfy { Array($0.prefix(9)) == ["--autostart=false", "-S", "mini", "block", "call", "-s", Self.session, "-b", Self.old] })
         #expect(try Self.steps(made).filter { !$0.hasPrefix("input") } == [
-            "program_status", "draft?", #"write "\u{1B}[200~/tmp/a b.png  [201~ \u{1B}[201~""#, "program_status", #"write "\r""#,
+            // That Rex answers the cursor's line with its whole screen, which is no draft: Return is typed.
+            "program_status", "draft?", "draft?", #"write "\u{1B}[200~/tmp/a b.png  [201~ \u{1B}[201~""#, "program_status", #"write "\r""#,
         ])
     }
 
