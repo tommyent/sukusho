@@ -414,9 +414,12 @@ struct RecordingAgentPromptTests {
         #expect(replacement.path != renamed.path)
         #expect(RecordingAgentPromptWriter.markdown(in: kept)?.contains("# Renamed title") == true)
         var retired: [URL] = []
-        RecordingAgentPromptWriter.retire(kept, for: firstID) { retired.append($0) }
-        RecordingAgentPromptWriter.retire(replacement, for: secondID) { retired.append($0) }
-        RecordingAgentPromptWriter.retire(replacement, for: firstID) { retired.append($0) }
+        func retire(_ folder: URL, for id: RecordingAgentPromptWriter.FileIdentity) -> URL? {
+            RecordingAgentPromptWriter.retire(folder, for: id) { retired.append($0); return $0 }
+        }
+        #expect(retire(kept, for: firstID) == nil)
+        #expect(retire(replacement, for: secondID) == nil)
+        #expect(retire(replacement, for: firstID) == replacement)
         #expect(retired == [replacement])
 
         let latest = directory.appendingPathComponent("latest.json")

@@ -489,10 +489,22 @@ final class ScreenshotHistoryStore {
         saveMetadata()
     }
 
-    /// Called only after Library has successfully moved the owned files to Trash.
-    func removeTrashedItems(ids: Set<UUID>) {
-        guard !ids.isEmpty else { return }
+    /// Called only after Library has successfully moved the owned files to Trash. Returns the rows, for Undo.
+    @discardableResult
+    func removeTrashedItems(ids: Set<UUID>) -> [ScreenshotHistoryItem] {
+        guard !ids.isEmpty else { return [] }
+        let removed = items.filter { ids.contains($0.id) }
         items.removeAll { ids.contains($0.id) }
+        saveMetadata()
+        return removed
+    }
+
+    /// Undo of a Library Trash: the rows of captures whose files came back, as they were, their stars included, since
+    /// the marks file is written from the rows.
+    func restoreTrashedItems(_ rows: [ScreenshotHistoryItem]) {
+        let restored = rows.filter { row in !items.contains { $0.id == row.id } }
+        guard !restored.isEmpty else { return }
+        items = (items + restored).sorted { $0.createdAt > $1.createdAt }
         saveMetadata()
     }
 

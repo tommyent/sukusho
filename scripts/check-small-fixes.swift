@@ -282,6 +282,7 @@ struct CheckSmallFixes {
         defaults.set(true, forKey: ScreendropPreferences.clipboardHistoryEnabledKey)
         defaults.set(false, forKey: ScreendropPreferences.libraryReadsTextKey)
         defaults.set(false, forKey: ScreendropPreferences.libraryUsesIntelligenceKey)
+        defaults.set(false, forKey: OptimizePreferences.newCapturesKey)    // a saved edit would rewrite the file meanwhile
         try ClipboardMonitor.shared.openStoreForChecks()
         let store = try require(ClipboardMonitor.shared.store, "No clipboard store")
         let history = ScreenshotHistoryStore.shared
@@ -309,8 +310,11 @@ struct CheckSmallFixes {
         // An edited, named, tagged, starred and shared screenshot; a plain one whose file the Trash loses; a named,
         // tagged, starred and shared recording with a bug report that latest.json names.
         let edited = try shot("Checkout bug", .systemOrange)
-        let companions = ScreenshotHistoryStore.companionURLs(for: edited.url).filter { !$0.lastPathComponent.hasSuffix(".sessions") }
-        for url in companions { try Data("kept beside the capture: \(url.lastPathComponent)".utf8).write(to: url) }
+        let marked = pictures.appendingPathComponent("Checkout bug, marked.png")
+        try picture("Checkout bug, marked", .systemOrange, to: marked)
+        _ = try history.commitAnnotations(displayURL: edited.url, baseURL: edited.url, renderedURL: marked, document: AnnotationDocument(
+            shapes: [AnnoShape(x: 10, y: 20, kind: .magnifier(.init()))], background: AnnotationBackgroundSettings()))
+        let companions = ScreenshotHistoryStore.companionURLs(for: edited.url).filter(exists)   // its edit, base and original
         history.setTag("bug", applied: true, ids: [edited.id])
         history.setTag("web", applied: true, ids: [edited.id])
         history.setLibraryCloudURL(id: edited.id, cloudURL: "https://worker.check.invalid/edited1")
@@ -344,11 +348,12 @@ struct CheckSmallFixes {
         try waitUntil("the stars") { !library.isLoading && library.items.filter(\.isSaved).count == 2 }
         let editedBefore = try require(row(edited.id), "edited row")
         let recordingBefore = try require(card(recordingID), "the recording's card")
+        let editedHadEdits = card(edited.id.uuidString)?.hasEdits ?? false
         let promptState = AgentPromptIndex.shared.state(for: recordingBefore)
-        check(editedBefore.librarySavedAt != nil && editedBefore.tags == ["bug", "web"] && recordingBefore.isSaved
+        check(editedHadEdits && companions.count == 3 && editedBefore.librarySavedAt != nil && editedBefore.tags == ["bug", "web"] && recordingBefore.isSaved
                 && recordingBefore.tags == ["demo"] && promptState == .current,
               "the fixtures are named, tagged, starred and shared, and the recording's bug report is current: "
-                + "\(editedBefore.librarySavedAt != nil) \(editedBefore.tags) \(recordingBefore.isSaved) \(recordingBefore.tags) \(String(describing: promptState))")
+                + "\(editedHadEdits) \(companions.count) \(editedBefore.librarySavedAt != nil) \(editedBefore.tags) \(recordingBefore.isSaved) \(recordingBefore.tags) \(String(describing: promptState))")
 
         let undo = UndoManager()
         library.savedUndoManager = undo
@@ -380,13 +385,14 @@ struct CheckSmallFixes {
         _ = eventually { !library.isLoading && card(edited.id.uuidString) != nil && card(recordingID) != nil }
         check(exists(edited.url) && companions.allSatisfy(exists), "Undo brings the screenshot and its edits back from the Trash")
         let editedAfter = row(edited.id)
-        check(editedAfter?.displayName == "Checkout bug" && editedAfter?.tags == ["bug", "web"]
+        check(editedAfter == editedBefore && editedAfter?.displayName == "Checkout bug" && editedAfter?.tags == ["bug", "web"]
                 && editedAfter?.librarySavedAt == editedBefore.librarySavedAt
                 && editedAfter?.cloudURL == "https://worker.check.invalid/edited1" && marks().contains(edited.id.uuidString),
               "with its History row as it was: name, tags, star and cloud link")
         let editedCard = card(edited.id.uuidString)
         check(editedCard?.isSaved == true && editedCard?.hasEdits == true && editedCard?.customName == "Checkout bug",
-              "and its Library card, starred and edited")
+              "and its Library card, starred and edited: \(String(describing: editedCard?.isSaved)) "
+                + "\(String(describing: editedCard?.hasEdits)) \(editedCard?.customName ?? "no name")")
         let recordingAfter = card(recordingID)
         check(exists(session.directoryURL) && recordingAfter?.isSaved == true && recordingAfter?.tags == ["demo"]
                 && recordingAfter?.customName == "Onboarding walkthrough" && row(recordingRow.id)?.cloudURL == "https://worker.check.invalid/walk1",

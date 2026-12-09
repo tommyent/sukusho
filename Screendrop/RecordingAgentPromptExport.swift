@@ -260,17 +260,43 @@ final class AgentPromptIndex {
     }
 
     /// The recording went to the Trash; its prompt follows it there.
-    func trash(for recordingID: RecordingAgentPromptWriter.FileIdentity) {
+    /// Returns what Undo puts back: where the folder went, and latest.json as it was if this took it away.
+    @discardableResult
+    func trash(for recordingID: RecordingAgentPromptWriter.FileIdentity) -> TrashedPrompt? {
         let directory = RecordingAgentPromptWriter.directoryURL()
-        guard let name = folders[recordingID]?.name else { return }
+        guard let name = folders[recordingID]?.name else { return nil }
         let folder = directory.appendingPathComponent(name, isDirectory: true)
-        RecordingAgentPromptWriter.retire(folder, for: recordingID) { _ = try CaptureLibraryFiles.moveToTrash($0) }
+        let trashed = RecordingAgentPromptWriter.retire(folder, for: recordingID) { try CaptureLibraryFiles.moveToTrash($0) }
         // Without latest.json, Rex says there's no prompt yet rather than typing a path that's gone.
+        var latest: Data?
+        let latestURL = directory.appendingPathComponent("latest.json")
         if RecordingAgentPromptWriter.latest(in: directory)?.path == folder.path,
            !FileManager.default.fileExists(atPath: folder.path) {
-            try? FileManager.default.removeItem(at: folder.deletingLastPathComponent().appendingPathComponent("latest.json"))
+            latest = try? Data(contentsOf: latestURL)
+            try? FileManager.default.removeItem(at: latestURL)
         }
         reload()
+        return trashed.map { TrashedPrompt(folder: folder, trashed: $0, latest: latest) }
+    }
+
+    struct TrashedPrompt {
+        let folder: URL
+        let trashed: URL
+        let latest: Data?
+    }
+
+    /// Undo of the Trash: the folder back where it was, and latest.json naming it again if the Trash took that away
+    /// and no export has written another since. False when the Trash no longer has the folder.
+    func putBack(_ prompt: TrashedPrompt) -> Bool {
+        let files = FileManager.default
+        if !files.fileExists(atPath: prompt.folder.path) { try? files.moveItem(at: prompt.trashed, to: prompt.folder) }
+        let back = files.fileExists(atPath: prompt.folder.path)
+        let latestURL = prompt.folder.deletingLastPathComponent().appendingPathComponent("latest.json")
+        if back, let latest = prompt.latest, !files.fileExists(atPath: latestURL.path) {
+            try? latest.write(to: latestURL, options: .atomic)
+        }
+        reload()
+        return back
     }
 
 }
