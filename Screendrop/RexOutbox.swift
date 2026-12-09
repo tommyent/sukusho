@@ -287,7 +287,7 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
 
     /// Writes the sends down, and deletes the copies kept for those that went or were taken back.
     private func keep(after old: [RexHeldSend]) {
-        guard let folder else { return }
+        guard folder != nil else { return }
         let files = FileManager.default
         for gone in old where !sends.contains(where: { $0.id == gone.id }) {
             if let kept = keptFolder(of: gone.id), files.fileExists(atPath: kept.path) { try? files.removeItem(at: kept) }
