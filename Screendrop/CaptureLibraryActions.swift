@@ -414,11 +414,10 @@ extension CaptureLibraryModel {
     func deleteCloudCopy(_ item: CaptureLibraryItem) {
         guard let link = item.cloudURL, !isBusy else { return }
         run("Deleting cloud copy…") {
-            let inGallery = CloudLibraryModel.shared.isInGallery(link: link)
             try await CloudUploader.shared.deleteFromCloud(link: link)
             for id in item.historyIDs { ScreenshotHistoryStore.shared.setLibraryCloudURL(id: id, cloudURL: nil) }
-            // Its gallery shrank, or went with it: the Uploads page lists it again.
-            if inGallery { CloudLibraryModel.shared.refresh() } else { CloudLibraryModel.shared.refreshUsage() }
+            // The Uploads page lists it again, without the upload or with its gallery shrunk; a clip's link to it goes too.
+            CloudLibraryModel.shared.refresh()
             CloudLibraryModel.shared.refreshCommentsAndLikes()
             self.refresh()
         }

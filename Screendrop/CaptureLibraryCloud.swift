@@ -147,12 +147,6 @@ final class CloudLibraryModel {
         return CloudGalleryAPI.deleteNote(uploadID: CloudUploadList.uploadID(of: link), uploads: uploads, galleriesPossible: possible)
     }
 
-    /// Whether the upload behind this link is in a gallery, as the listing says.
-    func isInGallery(link: String?) -> Bool {
-        let id = CloudUploadList.uploadID(of: link)
-        return uploads.contains { $0.id == id && $0.galleryId != nil }
-    }
-
     /// Library captures by the upload ID in their cloud link.
     var localItems: [String: CaptureLibraryItem] {
         CaptureLibraryModel.shared.items.reduce(into: [:]) { result, item in
