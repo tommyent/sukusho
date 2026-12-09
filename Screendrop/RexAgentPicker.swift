@@ -168,6 +168,48 @@ private struct RexAgentRow: View {
     }
 }
 
+extension Rex {
+    /// Rex's own one-colour glyph, read from the installed Rex app once a launch and never copied into Sukusho;
+    /// nil without the app.
+    // shortcut: "RexieGlyph" is the name inside Rex 1.0.1's app, not a promise; if Rex renames it, the paper
+    // plane comes back, and the app's own icon (NSWorkspace.icon(forFile:)) is the next thing to try.
+    static let appGlyph: NSImage? = {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.superlogical.rex"),
+              let glyph = Bundle(url: app)?.image(forResource: "RexieGlyph") else { return nil }
+        glyph.isTemplate = true
+        return glyph
+    }()
+}
+
+/// Send to Rex's toolbar label: Rex's glyph alone, as the toolbar's other symbols, or with no glyph to read the
+/// paper plane and the words. A spinner takes the glyph's place while a send runs.
+struct RexToolbarLabel: View {
+    var glyph: NSImage? = Rex.appGlyph
+    var sending = false
+
+    var body: some View {
+        if let glyph {
+            Label {
+                Text("Send to Rex")
+            } icon: {
+                if sending { ProgressView().controlSize(.small) } else { Image(nsImage: glyph) }
+            }
+            .labelStyle(.iconOnly)
+        } else if sending {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Sending…")
+            }
+            .padding(.horizontal, 6)
+        } else {
+            Label("Send to Rex", systemImage: "paperplane")
+                .labelStyle(.titleAndIcon)
+                .padding(.horizontal, 6)
+        }
+    }
+}
+
 extension CaptureTextFeedbackPresenter {
     /// After a Send to Rex: where it went, or that the agent's prompt held a draft, so Return is the owner's.
     func showSent(to agent: RexAgent, returnPressed: Bool) {

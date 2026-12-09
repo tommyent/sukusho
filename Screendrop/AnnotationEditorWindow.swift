@@ -351,20 +351,9 @@ private struct AnnotationEditorContent: View {
             Button {
                 showsRexAgents = true
             } label: {
-                if isSendingToRex {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Sending…")
-                    }
-                    .padding(.horizontal, 6)
-                } else {
-                    Label("Send to Rex", systemImage: "paperplane")
-                        .labelStyle(.titleAndIcon)
-                        .padding(.horizontal, 6)
-                }
+                RexToolbarLabel(sending: isSendingToRex)
             }
-            .help("Send the screenshot to an agent in Rex, with a message")
+            .help("Send to Rex")
             .disabled(isSendingToRex)
             .popover(isPresented: $showsRexAgents, arrowEdge: .bottom) {
                 RexAgentPicker(message: $rexMessage) { agent in

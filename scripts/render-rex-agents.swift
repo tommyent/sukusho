@@ -1,6 +1,8 @@
 // Send to Rex's list drawn to PNGs, light and dark, with made-up agents, for looking at what it draws without running
-// the app or asking Rex. Compiled with the app's sources by scripts/render-rex-agents.sh. Each is drawn in a window kept
-// off every display (it stops if one touches a display), at the Mac's own scale. The popover's own material isn't there.
+// the app or asking Rex, and the end of the editor's toolbar with its Send to Rex button. Compiled with the app's sources
+// by scripts/render-rex-agents.sh. Each is drawn in a window kept off every display (it stops if one touches a display),
+// at the Mac's own scale. The popover's own material isn't there, and the toolbar's buttons are greyed as in an app
+// that isn't in front: AppKit dims them while this process isn't the active app, which it never becomes.
 
 import AppKit
 import SwiftUI
@@ -14,6 +16,21 @@ struct RenderRexAgents {
             if responder is NSText || responder is NSTextField { return false }
             return super.makeFirstResponder(responder)
         }
+    }
+
+    /// A titled window that stays where it was put: AppKit moves one onto the display when its toolbar is laid out.
+    final class PinnedOffscreenWindow: NSWindow {
+        static let origin = NSPoint(x: -30000, y: -30000)
+        override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+        override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+            super.setFrame(NSRect(origin: Self.origin, size: frameRect.size), display: flag)
+        }
+        override func setFrameOrigin(_ point: NSPoint) { super.setFrameOrigin(Self.origin) }
+        override func setFrameTopLeftPoint(_ point: NSPoint) { super.setFrameOrigin(Self.origin) }
+        override func center() {}
+        // Drawn as the window in front, as the owner sees an editor they work in; it never takes the keyboard.
+        override var isKeyWindow: Bool { true }
+        override var isMainWindow: Bool { true }
     }
 
     /// Stops before anything this process shows could reach a display (and the person using this Mac).
@@ -56,6 +73,67 @@ struct RenderRexAgents {
         host.cacheDisplay(in: bounds, to: rep)
         window.orderOut(nil)
         return rep.representation(using: .png, properties: [:])
+    }
+
+    /// The editor's toolbar as the editor builds it with its inspector closed: the title item (320 pt), then Upload
+    /// (or "Link Copied" after an upload), Send to Rex and the inspector's toggle, in a real toolbar of a titled
+    /// window `width` wide, kept off every display and drawn with the window's frame. Also says how many toolbar
+    /// items AppKit put in the overflow (») menu. The floating chrome's box around the window buttons isn't drawn.
+    @MainActor static func toolbar(width: CGFloat, glyph: NSImage?, uploadTitle: String, dark: Bool)
+        -> (png: Data?, overflowed: Int) {
+        let content = Color(nsColor: .windowBackgroundColor)
+            .frame(width: width, height: 20)
+            .toolbar(removing: .title)
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    AnnotationEditorTitle(title: "Sukusho Dev: Library", status: "Saved", customName: nil,
+                                          defaultName: "Sukusho Dev: Library", onRename: nil)
+                }
+                .sharedBackgroundVisibility(.hidden)
+                ToolbarSpacer(.flexible, placement: .primaryAction)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {} label: {
+                        Label(uploadTitle, systemImage: uploadTitle == "Upload" ? "icloud.and.arrow.up" : "checkmark.icloud")
+                            .labelStyle(.titleAndIcon)
+                            .padding(.horizontal, 6)
+                    }
+                    .tint(.accentColor)
+                    Button {} label: { RexToolbarLabel(glyph: glyph) }
+                        .help("Send to Rex")
+                    InspectorToolbarToggle(isPresented: false, floatingChrome: true,
+                                           diameter: GlassWindowButtonMetrics.height) {}
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+            // The editor in front, as the owner works in it: this process is never the active app.
+            .environment(\.controlActiveState, .key)
+        let host = NSHostingController(rootView: content)
+        host.sceneBridgingOptions = [.toolbars]
+        let size = NSSize(width: width, height: 20)
+        let window = PinnedOffscreenWindow(contentRect: NSRect(origin: PinnedOffscreenWindow.origin, size: size),
+                                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                                           backing: .buffered, defer: true)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.toolbarStyle = .unified
+        window.contentViewController = host
+        window.setContentSize(size)
+        window.orderBack(nil)
+        abortIfOnDisplay("toolbar order in")
+        for _ in 0 ..< 10 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            abortIfOnDisplay("toolbar layout")
+        }
+        let items = window.toolbar?.items ?? []
+        let visible = window.toolbar?.visibleItems ?? []
+        let overflowed = items.filter { item in !visible.contains { $0 === item } }
+        guard let frame = window.contentView?.superview else { return (nil, overflowed.count) }
+        frame.layoutSubtreeIfNeeded()
+        guard let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { return (nil, overflowed.count) }
+        frame.cacheDisplay(in: frame.bounds, to: rep)
+        window.orderOut(nil)
+        return (rep.representation(using: .png, properties: [:]), overflowed.count)
     }
 
     static func agent(_ host: String?, _ number: Int, _ title: String, _ app: String, _ state: String,
@@ -128,6 +206,22 @@ struct RenderRexAgents {
             }
         }
         print("Wrote \(written) renders to \(out.path)")
+        // The editor's toolbar at its narrowest (712 pt, inspector closed) and its default width (992 pt): with
+        // Rex's glyph read from this Mac's Rex app, and with none to read; with Upload, and the wider Link Copied.
+        if Rex.appGlyph == nil { print("no Rex app here: the rex-glyph toolbars show the paper plane") }
+        for (name, glyph) in [("rex-glyph", Rex.appGlyph), ("no-rex-glyph", nil)] {
+            for upload in ["Upload", "Link Copied"] {
+                for width: CGFloat in [712, 992] {
+                    for dark in [false, true] {
+                        WindowAppearanceStore.shared.preferences.app.theme.mode = dark ? .dark : .light
+                        let drawn = toolbar(width: width, glyph: glyph, uploadTitle: upload, dark: dark)
+                        let file = "7-toolbar-\(name)-\(upload == "Upload" ? "upload" : "link-copied")-\(Int(width))-\(dark ? "dark" : "light").png"
+                        try? drawn.png?.write(to: out.appendingPathComponent(file))
+                        print("\(file): \(drawn.overflowed) item(s) in the overflow menu")
+                    }
+                }
+            }
+        }
         // The editor's toolbar buttons, measured as SwiftUI sizes their labels: the toolbar itself needs the app.
         func width(_ title: String, _ symbol: String) -> CGFloat {
             let label = Label(title, systemImage: symbol).labelStyle(.titleAndIcon).padding(.horizontal, 6)
