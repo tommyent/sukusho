@@ -143,8 +143,9 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
         update(id) { $0.message = message }
     }
 
-    /// Sends it at once, as Send did before the wait: into an agent at work too, and after a draft with Return
-    /// left to the owner. Not into an agent that waits for an answer or stopped with an error.
+    /// Sends it at once, as Send did before the wait: into an agent at work too (which takes it into what it's
+    /// doing), one stopped with an error, and after a draft with Return left to the owner; a send whose wait ended
+    /// tries again. Not into an agent that waits for an answer, where Return would answer it.
     func sendNow(_ id: RexHeldSend.ID) async throws {
         guard let rex = rex(), let send = sends.first(where: { $0.id == id }) else { return }
         let agent = send.agent.id

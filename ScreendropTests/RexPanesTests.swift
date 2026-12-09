@@ -434,19 +434,21 @@ import Testing
         await #expect(throws: Rex.Failure("It’s waiting for your answer in Rex.")) {
             try await rex.send(pictures: ["/tmp/shot.png"], text: "hello", to: Self.agent(Self.asking))
         }
-        await #expect(throws: Rex.Failure("It stopped with an error.")) { try await rex.send(text: "hello", to: Self.agent(Self.failed)) }
         await #expect(throws: Rex.Failure("Claude Code isn’t running in that pane anymore.")) {
             try await rex.send(text: "hello", to: Self.agent(Self.shell))
         }
-        #expect(try Self.steps(try calls()) == ["program_status", "program_status", "program_status"])
+        #expect(try Self.steps(try calls()) == ["program_status", "program_status"])
+        // One stopped with an error takes it (the owner, 2026-12-09).
+        try await rex.send(text: "after the error", to: Self.agent(Self.failed))
+        #expect(try Self.typed(try calls()).first == #"input paste "after the error""#)
 
         // One that starts asking while the message is on its way keeps the message, and Return isn't pressed.
         await #expect(throws: Rex.Failure("It’s waiting for your answer in Rex. Return wasn’t pressed.")) {
             try await rex.send(text: "hello", to: Self.agent(Self.turning))
         }
         #expect(try Self.steps(try calls()).suffix(6) == ["program_status", "prompt", "cursor?", "after", #"input paste "hello""#, "program_status"])
-        #expect(Self.agent(Self.asking, state: "blocked").refusal != nil && Self.agent(Self.asking, state: "error").refusal != nil)
-        #expect(["idle", "working", "done"].allSatisfy { Self.agent(Self.claude, state: $0).refusal == nil })
+        #expect(Self.agent(Self.asking, state: "blocked").refusal != nil)
+        #expect(["idle", "working", "done", "error"].allSatisfy { Self.agent(Self.claude, state: $0).refusal == nil })
     }
 
     @Test func anOlderRexGetsThePasteTypedAndReturnLeftToTheOwner() async throws {
@@ -807,5 +809,35 @@ import Testing
         try Self.set(Self.ready, "done", at: "2", in: folder)
         await Self.tick(outbox)
         #expect(try Self.typed(try calls()) == [#"input paste "first""#, #"input key "enter""#])
+    }
+
+    @Test @MainActor func anAgentWaitingForAnAnswerOrStoppedWithAnErrorCanBePicked() {
+        let agents = ["idle", "working", "blocked", "error", "done"].enumerated().map { index, state in
+            Self.agent("block:01a00000-0000-7000-8000-0000000001\(index)0", state: state)
+        }
+        let list = RexAgentList(rex: { nil }, hosts: [.init(agents: agents)])
+        #expect(agents.map { list.agent($0.id)?.state } == ["idle", "working", "blocked", "error", "done"])
+        #expect(list.agent("block:01a00000-0000-7000-8000-000000000999") == nil)
+    }
+
+    @Test @MainActor func sendNowGoesIntoAnAgentStoppedWithAnErrorButNotOneThatAsks() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let outbox = Self.outbox(rex, Told())
+        try Self.set(Self.ready, "blocked", at: "1", in: folder)
+        try await outbox.submit(RexHeldSend(agent: Self.agent(Self.ready), message: "after"))
+        let held = try #require(outbox.sends.first)
+        #expect(held.waitingFor == .answer)
+
+        // Return would answer its question.
+        await #expect(throws: Rex.Failure("It’s waiting for your answer in Rex.")) { try await outbox.sendNow(held.id) }
+        #expect(try Self.typed(try calls()) == [])
+        // Stopped with an error, it waits as well, and Send Now puts it in.
+        try Self.set(Self.ready, "error", at: "2", in: folder)
+        await Self.tick(outbox)
+        #expect(outbox.sends.map(\.waitingFor) == [.error])
+        try await outbox.sendNow(held.id)
+        #expect(outbox.sends.isEmpty)
+        #expect(try Self.typed(try calls()) == [#"input paste "after""#, #"input key "enter""#])
     }
 }

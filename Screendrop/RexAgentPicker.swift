@@ -25,11 +25,8 @@ struct RexAgentPicker: View {
         self.onSend = onSend
     }
 
-    /// The picked agent as Rex last listed it: one that closed or started waiting for an answer meanwhile
-    /// is no longer picked.
-    private var picked: RexAgent? {
-        list.hosts.flatMap(\.agents).first { $0.id == pickedID && $0.refusal == nil }
-    }
+    /// The picked agent as Rex last listed it: one that closed meanwhile is no longer picked.
+    private var picked: RexAgent? { list.agent(pickedID) }
 
     /// Fourteen agents on two Macs, or what the screen leaves beside the rest of the popover and its window's bars.
     private var listLimit: CGFloat {
@@ -92,7 +89,7 @@ struct RexAgentPicker: View {
                     .disabled(picked == nil || busy != nil)
                     .help(busy ?? (picked == nil
                         ? "Pick an agent first"
-                        : "Put it in that agent’s prompt with your message and press Return there"))
+                        : "Put it in that agent’s prompt with your message and press Return there, now or once it’s ready"))
             }
             .padding(.horizontal, DS.Space.m)
             if let busy {
@@ -130,8 +127,7 @@ private struct RexAgentRow: View {
                         .font(DS.TypeScale.body)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    // An agent that can't take a message says why in place of its state.
-                    Text("\(agent.appName) · \(agent.refusal ?? agent.stateName)")
+                    Text("\(agent.appName) · \(agent.stateName)")
                         .font(DS.TypeScale.secondary)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -151,9 +147,7 @@ private struct RexAgentRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(agent.refusal != nil)
-        .opacity(agent.refusal == nil ? 1 : 0.55)
-        .onHover { isHovering = $0 && agent.refusal == nil }
+        .onHover { isHovering = $0 }
         .accessibilityAddTraits(isPicked ? .isSelected : [])
     }
 

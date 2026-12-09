@@ -42,14 +42,11 @@ nonisolated struct RexAgent: Sendable, Equatable, Identifiable, Codable {
     /// Where it runs, for a sentence: "this Mac" or the host's label.
     var place: String { host ?? "this Mac" }
 
-    /// Why nothing can be sent to it, nil when it can: Return in a pane that waits for an answer gives that
-    /// answer, to a permission prompt as much as to a question.
+    /// Why nothing can be sent to it at once, nil when it can: Return in a pane that waits for an answer gives
+    /// that answer, to a permission prompt as much as to a question. One stopped with an error takes it (the owner,
+    /// 2026-12-09).
     var refusal: String? {
-        switch state {
-        case "blocked": "It’s waiting for your answer in Rex."
-        case "error": "It stopped with an error."
-        default: nil
-        }
+        state == "blocked" ? "It’s waiting for your answer in Rex." : nil
     }
 }
 
@@ -101,6 +98,12 @@ nonisolated struct RexAgent: Sendable, Equatable, Identifiable, Codable {
             top += row.height
         }
         return top <= limit ? top : cut
+    }
+
+    /// The agent with that ID as Rex last listed it, whatever it's doing: a send to one that isn't ready waits
+    /// until it is. Nil once its pane closed.
+    func agent(_ id: RexAgent.ID?) -> RexAgent? {
+        hosts.flatMap(\.agents).first { $0.id == id }
     }
 
     /// The app's list asks the installed Rex and starts empty; a test or a drawing gives its own.
