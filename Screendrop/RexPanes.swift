@@ -204,17 +204,59 @@ nonisolated struct Rex: Sendable {
                  host: agent.host, session: agent.session, block: agent.block)
     }
 
-    /// Whether a prompt already holds text of the owner's: a letter or a digit in the prompt, before the cursor.
-    /// An empty prompt has only the agent's mark there, in Claude Code, Codex and Grok alike.
+    /// The cursor's line from the cursor on, with its styles (Rex's "vt" format, as a terminal is sent it).
+    static func styledAfterCursor(of agent: RexAgent) throws -> [String] {
+        try call("format", #"{"format":"vt","area":{"from":"cursor"}}"#,
+                 host: agent.host, session: agent.session, block: agent.block)
+    }
+
+    /// Whether the owner's text stands after the cursor, as when they moved back into a draft: a character drawn
+    /// plain on the cursor's line, other than a box's edge. An agent's placeholder there is drawn faint (Codex's
+    /// "Ask Codex to do anything"), so it doesn't count.
+    // shortcut: a placeholder drawn grey but not faint counts as the owner's text, so Return is left to them; read
+    // its colour too if an agent draws one that way.
+    static func typedAfterCursor(_ json: Data) -> Bool {
+        var rest = Substring((try? JSONDecoder().decode(Screen.self, from: json))?.content ?? "").unicodeScalars
+        var faint = false
+        while let scalar = rest.popFirst(), scalar != "\r", scalar != "\n" {
+            guard scalar == "\u{1B}", rest.first == "[" else {
+                if !faint, !scalar.properties.isWhitespace, !"│┃".unicodeScalars.contains(scalar) { return true }
+                continue
+            }
+            // A control sequence, ESC [ parameters and a final byte; only a style's (m) matters.
+            rest.removeFirst()
+            let parameters = rest.prefix { !(0x40...0x7E).contains($0.value) }
+            rest.removeFirst(parameters.count)
+            guard rest.popFirst() == "m" else { continue }
+            var codes = String(parameters).split(separator: ";", omittingEmptySubsequences: false).map { Int($0) ?? 0 }[...]
+            while let code = codes.popFirst() {
+                switch code {
+                case 0, 22: faint = false
+                case 2: faint = true
+                case 38, 48, 58: codes = codes.dropFirst(codes.first == 5 ? 2 : 4)
+                default: break
+                }
+            }
+        }
+        return false
+    }
+
+    /// Whether a prompt already holds text of the owner's before the cursor. An empty prompt has only the agent's
+    /// mark there, in Claude Code, Codex and Grok alike, so in a prompt found by its mark anything else counts
+    /// ("???" too); without a mark, only a letter or a digit on the cursor's line, since another agent's prompt
+    /// may start with a mark of its own.
     static func holdsDraft(upToCursor json: Data, fromCursor: Data) -> Bool {
         let text = (try? JSONDecoder().decode(Screen.self, from: json))?.content ?? ""
-        var lines = promptLines(of: text) ?? [text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? ""]
+        let found = promptLines(of: text)
+        var lines = found ?? [text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? ""]
         // The cursor's own cell: Codex's and Grok's reads end with it, and Codex draws its placeholder's first
         // letter there; Claude Code's read stops before it. Where it's in the read, the read from the cursor
         // starts with it.
         let cell = (try? JSONDecoder().decode(Screen.self, from: fromCursor))?.content.first
         if let last = lines.indices.last, let cell, lines[last].last == cell { lines[last] = lines[last].dropLast() }
-        return lines.contains { $0.contains { $0.isLetter || $0.isNumber } }
+        return lines.contains { line in
+            line.contains { found == nil ? $0.isLetter || $0.isNumber : !$0.isWhitespace && !"❯›│┃".contains($0) }
+        }
     }
 
     /// The prompt's own lines in a screen read up to the cursor: from the line with the agent's mark (❯ or ›,
@@ -410,10 +452,16 @@ nonisolated struct Rex: Sendable {
         // screen, which tells nothing of the prompt; so does a screen that can't be read.
         let prompt = try? await run(Self.screen(of: agent, fromCursor: false))
         let fromCursor = try? await run(Self.screen(of: agent, fromCursor: true))
-        let readsPrompt = prompt != nil && fromCursor != prompt
+        let readsPrompt = prompt != nil && fromCursor != nil && fromCursor != prompt
         // Return would send a line the owner left in that prompt along with this, so with one there it stays
         // theirs to press.
-        let draft = readsPrompt && Self.holdsDraft(upToCursor: prompt ?? Data(), fromCursor: fromCursor ?? Data())
+        var draft = readsPrompt && Self.holdsDraft(upToCursor: prompt ?? Data(), fromCursor: fromCursor ?? Data())
+        // So with one after the cursor, in a prompt found by its mark; a read that fails counts as one, so Return
+        // goes only into a prompt seen empty.
+        if readsPrompt, !draft,
+           Self.promptLines(of: (try? JSONDecoder().decode(Screen.self, from: prompt ?? Data()))?.content ?? "") != nil {
+            draft = (try? await run(Self.styledAfterCursor(of: agent))).map(Self.typedAfterCursor) ?? true
+        }
 
         // Each picture is a paste of its own. The agent reads the file when its path is pasted, a 40 MB picture
         // in a second; a path, a message or a Return that arrives sooner goes without it, so each waits for the

@@ -42,7 +42,14 @@ import Testing
         *"\(claude) title") echo '{"title":"site-lead","owner":{"pid":4242,"name":"2.1.339"}}';;
         # Rex 1.0.1 takes no cursor: up to it or from it, the answer is the whole screen, down to the agent's status line.
         *"\(old) format "*) echo '{"content":"❯ Try this  auto mode on (shift+tab to cycle)","eof":true}';;
-        *' format {"format":"text","area":{"from":"cursor"}}') echo '{"content":" ","eof":true}';;
+        # From the cursor: nothing, or a failure after a file named broken-from. Styled, what a file named after
+        # holds (JSON-escaped), or a failure after one named broken-after.
+        *' format {"format":"text","area":{"from":"cursor"}}')
+            [ -e "$here/broken-from" ] && { echo 'Error: reading the screen failed' >&2; exit 4; }
+            echo '{"content":" ","eof":true}';;
+        *' format {"format":"vt","area":{"from":"cursor"}}')
+            [ -e "$here/broken-after" ] && { echo 'Error: reading the screen failed' >&2; exit 4; }
+            printf '{"content":"%s","eof":true}\\n' "$(cat "$here/after" 2>/dev/null)";;
         # The prompt up to the cursor: the agent's mark, then what a file named draft holds, a draft the owner left.
         # The Claude pane's also shows the first picture pasted, one read late, and never a second: an agent
         # that takes one picture a message.
@@ -93,10 +100,12 @@ import Testing
     private static func steps(_ calls: [[String]]) throws -> [String] {
         try calls.map { call in
             let method = call[call.firstIndex(of: "-b")! + 2]
-            // The read of the cursor's line is named for what it asks.
-            // The two reads at the cursor are named for what they ask: the prompt up to it, and whether Rex takes one.
+            // The reads at the cursor are named for what they ask: the prompt up to it, whether Rex takes one, and
+            // what is drawn after it.
             guard method == "input" || method == "write" else {
-                return call.last!.contains(#""to":"cursor""#) ? "prompt" : call.last!.contains("cursor") ? "cursor?" : method
+                let asked = call.last!
+                return asked.contains(#""vt""#) ? "after" : asked.contains(#""to":"cursor""#) ? "prompt"
+                    : asked.contains("cursor") ? "cursor?" : method
             }
             let json = try #require(try JSONSerialization.jsonObject(with: Data(call.last!.utf8)) as? [String: Any])
             if let data = json["data"] as? String { return "write \(data.debugDescription)" }
@@ -212,7 +221,7 @@ import Testing
         // message waits until the prompt shows one more picture, and Return is a call of its own after it.
         let steps = try Self.steps(made)
         #expect(steps == [
-            "program_status", "prompt", "cursor?", "prompt",
+            "program_status", "prompt", "cursor?", "after", "prompt",
             #"input paste "/tmp/Sukusho\\ Dev/shot\\ \\\"1\\\".png""#,
             "prompt", "prompt",
             #"input paste " What is wrong here?\nLook at the arrow.""#,
@@ -244,7 +253,7 @@ import Testing
         try await rex.send(pictures: ["/tmp/shot.png"], text: "", to: Self.agent(Self.codex))
         #expect(ContinuousClock.now - start >= .milliseconds(400))
         let steps = try Self.steps(try calls())
-        #expect(steps.prefix(5) == ["program_status", "prompt", "cursor?", "prompt", #"input paste "/tmp/shot.png""#])
+        #expect(steps.prefix(6) == ["program_status", "prompt", "cursor?", "after", "prompt", #"input paste "/tmp/shot.png""#])
         // With no message the picture goes alone, and Return is still pressed.
         #expect(steps.last == #"input key "enter""# && steps.filter { $0.hasPrefix("input") }.count == 2)
     }
@@ -306,9 +315,36 @@ import Testing
             try Data(draft.utf8).write(to: folder.appendingPathComponent("draft"))
             #expect(try await rex.send(text: "hello", to: Self.agent(Self.codex)) == false, "\(draft)")
         }
-        // With the prompt empty Return is pressed, and the answer says so.
+        // One of marks only, "???", and one after the cursor, where the owner moved back into it: drawn plain there.
+        try Data("???".utf8).write(to: folder.appendingPathComponent("draft"))
+        #expect(try await rex.send(text: "hello", to: Self.agent(Self.codex)) == false)
         try FileManager.default.removeItem(at: folder.appendingPathComponent("draft"))
+        try Data(#"\u001b[0m\u001b[48;2;42;31;57mkeep this draft  \u001b[0m"#.utf8).write(to: folder.appendingPathComponent("after"))
+        #expect(try await rex.send(text: "hello", to: Self.agent(Self.codex)) == false)
+        // With the prompt empty Return is pressed, and the answer says so: Codex's placeholder is drawn faint.
+        try Data(#"\u001b[0m\u001b[2m\u001b[48;2;42;31;57mAsk Codex to do anything\u001b[0m"#.utf8).write(to: folder.appendingPathComponent("after"))
         #expect(try await rex.send(text: "hello", to: Self.agent(Self.codex)) == true)
+        // A read that fails leaves Return to the owner: the prompt wasn't seen empty.
+        for broken in ["broken-after", "broken-from"] {
+            try Data().write(to: folder.appendingPathComponent(broken))
+            #expect(try await rex.send(text: "hello", to: Self.agent(Self.codex)) == false, "\(broken)")
+            try FileManager.default.removeItem(at: folder.appendingPathComponent(broken))
+        }
+
+        // After the cursor, as the three agents drew an empty prompt and a draft moved back into, read live: text
+        // drawn faint is a placeholder; a box's edge, spaces and a colour's numbers (48;2;…) are not text.
+        for (afterCursor, held) in [
+            ("\u{1B}[0m\u{1B}[2m\u{1B}[48;2;42;31;57mAsk Codex to do anything\u{1B}[0m\u{1B}[48;2;42;31;57m   \u{1B}[0m\r\n  GPT", false),
+            ("\r\n\u{1B}[0m\u{1B}[38;2;136;136;136m────", false), ("", false),
+            ("\u{1B}[0m\u{1B}[38;2;225;225;225m\u{1B}[48;2;20;20;20m    \u{1B}[0m\u{1B}[38;2;80;80;88m\u{1B}[48;2;20;20;20m│\r\n", false),
+            ("keep\u{1B}[1Cthis\u{1B}[1Cdraft\r\n", true),
+            ("\u{1B}[0m\u{1B}[48;2;42;31;57mkeep this draft   \u{1B}[0m\r\n", true),
+            ("\u{1B}[0m\u{1B}[38;2;225;225;225m\u{1B}[48;2;20;20;20mkeep this draft  \u{1B}[0m\u{1B}[38;2;80;80;88m│", true),
+            ("\u{1B}[2mhint\u{1B}[22m ?", true), ("\u{1B}[2mhint\u{1B}[m.", true),
+        ] {
+            let screen = try JSONEncoder().encode(["content": afterCursor])
+            #expect(Rex.typedAfterCursor(screen) == held, "\(afterCursor.debugDescription)")
+        }
 
         // A draft is a letter or a digit in the prompt before the cursor, from the agent's mark on. The cursor's
         // own cell doesn't count where the read holds it (the read from the cursor starts with it): Codex draws
@@ -319,6 +355,7 @@ import Testing
             ("❯ x", " ", true), ("› x ", " ", true), ("  │ ❯ x ", " │", true),
             ("› first line\n   ", " ", true), ("  ╭────\n  │ ❯ first line\n  │    ", " │", true),
             ("❯ notes for later", " ", true), ("❯ [Image #1] ", " ", true), ("● done\n  │ ❯ 42 ", " │", true),
+            ("❯ ???", " ", true), ("  │ ❯ … ", " │", true), ("> ", " ", false), ("> ???", " ", false), ("> fix it", " ", true),
             // No mark within eight lines, or a border first: the cursor's line alone, which holds nothing here.
             ("● an answer\n" + String(repeating: "  \n", count: 8) + "  ", " ", false), ("● an answer\n╰────╯\n   ", " ", false),
         ] {
@@ -335,7 +372,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         try await rex.send(text: "Read the evidence at \"/tmp/p/prompt.md\". Find the problem.", to: Self.agent(Self.claude, host: "mini"))
         #expect(try Self.steps(try calls()) == [
-            "program_status", "prompt", "cursor?", #"input paste "Read the evidence at \"/tmp/p/prompt.md\". Find the problem.""#,
+            "program_status", "prompt", "cursor?", "after", #"input paste "Read the evidence at \"/tmp/p/prompt.md\". Find the problem.""#,
             "program_status", #"input key "enter""#,
         ])
     }
@@ -351,9 +388,9 @@ import Testing
         try await rex.send(prompt: prompt, message: "Fix the second step.", to: Self.agent(Self.codex))
         try await rex.send(prompt: prompt, message: "", to: Self.agent(Self.codex))
         #expect(try Self.steps(try calls()) == [
-            "program_status", "prompt", "cursor?", "input paste \((line + " Fix the second step.").debugDescription)",
+            "program_status", "prompt", "cursor?", "after", "input paste \((line + " Fix the second step.").debugDescription)",
             "program_status", #"input key "enter""#,
-            "program_status", "prompt", "cursor?", "input paste \(line.debugDescription)", "program_status", #"input key "enter""#,
+            "program_status", "prompt", "cursor?", "after", "input paste \(line.debugDescription)", "program_status", #"input key "enter""#,
         ])
 
         // An agent on another Mac gets the folder first, and its line names the copy there.
@@ -364,8 +401,8 @@ import Testing
         #expect(copy == ["--autostart=false", "-S", "mini", "cp", "-s", Self.session, "-r", prompt.path, ":" + there])
         #expect(there.hasPrefix("/tmp/sukusho-") && there.hasSuffix("-Login fails_906A6C_agent-prompt"))
         // The agent's state is read before the copy too.
-        #expect(try Self.steps(made.filter { $0.contains("-b") }).suffix(7) == [
-            "program_status", "program_status", "prompt", "cursor?",
+        #expect(try Self.steps(made.filter { $0.contains("-b") }).suffix(8) == [
+            "program_status", "program_status", "prompt", "cursor?", "after",
             "input paste \(RecordingAgentPromptPlan.readLine(URL(fileURLWithPath: there)).debugDescription)",
             "program_status", #"input key "enter""#,
         ])
@@ -394,7 +431,7 @@ import Testing
         await #expect(throws: Rex.Failure("It’s waiting for your answer in Rex. Return wasn’t pressed.")) {
             try await rex.send(text: "hello", to: Self.agent(Self.turning))
         }
-        #expect(try Self.steps(try calls()).suffix(5) == ["program_status", "prompt", "cursor?", #"input paste "hello""#, "program_status"])
+        #expect(try Self.steps(try calls()).suffix(6) == ["program_status", "prompt", "cursor?", "after", #"input paste "hello""#, "program_status"])
         #expect(Self.agent(Self.asking, state: "blocked").refusal != nil && Self.agent(Self.asking, state: "error").refusal != nil)
         #expect(["idle", "working", "done"].allSatisfy { Self.agent(Self.claude, state: $0).refusal == nil })
     }
