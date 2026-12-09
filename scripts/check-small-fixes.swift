@@ -407,12 +407,24 @@ struct CheckSmallFixes {
         library.errorMessage = nil
         if undo.canRedo { undo.redo() }
         _ = eventually { !library.isBusy && !exists(edited.url) }
-        check(!exists(edited.url) && !exists(session.directoryURL) && row(edited.id) == nil && undo.canUndo,
-              "Redo moves them to the Trash again, and can be undone")
+        check(!exists(edited.url) && !exists(session.directoryURL) && !exists(promptFolder) && row(edited.id) == nil && undo.canUndo,
+              "Redo moves them, the bug report too, to the Trash again, and can be undone")
+        // This time the Trash lost one of the screenshot's edit files and the recording's bug report.
+        let lostCompanion = try require(companions.last, "an edit file")
+        for name in [lostCompanion.lastPathComponent, promptFolder.lastPathComponent] {
+            if let lost = inFixtureTrash(name) { try FileManager.default.removeItem(at: lost) }
+        }
         if undo.canUndo { undo.undo() }
         library.refresh()
         check(eventually { !library.isLoading && card(edited.id.uuidString)?.isSaved == true && card(recordingID)?.isSaved == true },
               "a second Undo brings them back again")
+        let partly = library.errorMessage ?? "no message"
+        check(exists(edited.url) && !exists(lostCompanion) && companions.dropLast().allSatisfy(exists)
+                && partly.contains("Checkout bug: came back without \(lostCompanion.lastPathComponent)"),
+              "a screenshot comes back without the edit file the Trash no longer has, and Undo names it: \(partly)")
+        check(exists(session.directoryURL) && !exists(promptFolder) && !exists(latestURL)
+                && partly.contains("Onboarding walkthrough: its bug report is no longer in the Trash"),
+              "a recording comes back without the bug report the Trash no longer has, and Undo says so")
 
         // MARK: Bug 15: Edit on a clip whose picture isn't its screenshot's any more
 
