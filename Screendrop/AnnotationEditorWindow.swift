@@ -375,8 +375,15 @@ private struct AnnotationEditorContent: View {
         }
     }
 
+    /// Why Send to Rex's list can't send now, which keeps it open with Send off, as the Library's does.
+    private var rexBusyReason: String? {
+        if isUploading { return "Wait for the upload to finish." }
+        if isSendingToRex { return "Wait for the send to finish." }
+        return isBusy ? "Wait for the save to finish." : nil
+    }
+
     private var rexAgentList: some View {
-        RexAgentPicker(message: $rexMessage) { agent in
+        RexAgentPicker(message: $rexMessage, busy: rexBusyReason) { agent in
             showsRexAgents = false
             showsRexAgentsAtToolbarEnd = false
             sendToRex(agent)
