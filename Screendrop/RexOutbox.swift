@@ -185,7 +185,11 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
         sends.removeAll { $0.id == id }
     }
 
+    /// A send of text alone never goes empty, where it would press Return on nothing and count as sent: Take Back is
+    /// there for one not wanted (Sol's review).
     func changeMessage(of id: RexHeldSend.ID, to message: String) {
+        if message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let send = sends.first(where: { $0.id == id }), send.pictures.isEmpty, send.prompt == nil { return }
         update(id) { $0.message = message }
     }
 

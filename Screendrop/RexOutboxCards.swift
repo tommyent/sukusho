@@ -178,9 +178,13 @@ struct RexOutboxCard: View {
     }
 
     private func commit() {
-        let message = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if message != send.message { outbox.changeMessage(of: send.id, to: message) }
         isEditing = false
+        // Left without a change: the message stays as it was, a clip's indents and all (Sol's review).
+        guard draft != send.message else { return }
+        let message = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A send of text alone can't go empty (`RexOutbox.changeMessage`): its text comes back.
+        if message.isEmpty, send.pictures.isEmpty, send.prompt == nil { draft = send.message; return }
+        if message != send.message { outbox.changeMessage(of: send.id, to: message) }
     }
 
     private func sendNow() {

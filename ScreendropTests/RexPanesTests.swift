@@ -702,6 +702,9 @@ import Testing
         // Send Now goes as Send did before: into the agent at work, Return pressed where its prompt is empty.
         try await outbox.sendNow(ids[2])
         #expect(outbox.sends.map(\.message) == ["second, changed"])
+        // A send of text alone can't be emptied: it would press Return on nothing.
+        outbox.changeMessage(of: ids[1], to: " \n")
+        #expect(outbox.sends.map(\.message) == ["second, changed"])
         #expect(try Self.typed(try calls()) == [#"input paste "third""#, #"input key "enter""#])
         // The changed one goes once the agent is done with what Send Now gave it; the one taken back never does.
         try Self.set(Self.ready, "done", at: "2", in: folder)
