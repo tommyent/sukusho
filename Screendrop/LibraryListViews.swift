@@ -561,8 +561,9 @@ struct LibraryListRightRail: View {
                     .help("Download received file")
                     .accessibilityLabel("Download received file")
                 } else {
-                    if (hovering && marks.showsHoverSave) || marks.showsSavedStar, let onMoveToSaved {
-                        Button(action: onMoveToSaved) {
+                    // A filled star stays while the Library is busy, dimmed, as on a grid card.
+                    if (hovering && marks.showsHoverSave && onMoveToSaved != nil) || marks.showsSavedStar {
+                        Button { onMoveToSaved?() } label: {
                             Image(systemName: LibrarySaveStar.symbol(isSaved: marks.showsSavedStar))
                                 .font(.system(size: 12, weight: hoveringStar ? .semibold : .regular))
                                 .foregroundStyle(LibrarySaveStar.tint(isSaved: marks.showsSavedStar) ?? (hoveringStar ? Color.primary : Color.secondary))
@@ -570,6 +571,7 @@ struct LibraryListRightRail: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(onMoveToSaved == nil)
                         .onHover { hoveringStar = $0 }
                         .help(LibrarySaveStar.title(isSaved: marks.showsSavedStar))
                         .accessibilityLabel(LibrarySaveStar.title(isSaved: marks.showsSavedStar))

@@ -894,12 +894,23 @@ struct ClipboardHistoryStoreTests {
             SELECT 'twin', kind, hash, blob, byte_size, stored_bytes, pixel_width, pixel_height, \(start.timeIntervalSince1970 + 5),
                 \(start.timeIntervalSince1970 + 5), origin_device, change_seq + 1 FROM entries WHERE id = '\(saved)'
             """)
+        // The twin's own earlier version (an original, with its file) and Cloud link stay, on the clip (review finding 1).
+        let original = directory.appendingPathComponent("Blobs/original-test.png")
+        try Data("original".utf8).write(to: original)
+        try executeLegacySQL("""
+            INSERT INTO versions (entry_id, hash, blob, byte_size, stored_bytes, copied_at)
+                VALUES ('twin', 'original', 'original-test.png', 8, 8, \(start.timeIntervalSince1970 + 4));
+            INSERT INTO clip_cloud_links (entry_id, position, url) VALUES ('twin', 0, 'https://example.invalid/twin');
+            """)
         let file = try #require(try await store.entries().first { $0.id == saved }?.imageURL)
         #expect(try await store.removeFromSaved(ids: [saved], savedAt: start + 1) == [saved])
         let entries = try await store.entries()
         #expect(entries.map(\.id) == [saved])
         #expect(entries.first?.pinnedAt == nil && entries.first?.lastCopiedAt == start + 5 && entries.first?.firstCopiedAt == start)
         #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(entries.first?.earlierVersions.map(\.hash) == ["original"])
+        #expect(entries.first?.cloudLinks == ["https://example.invalid/twin"])
+        #expect(FileManager.default.fileExists(atPath: original.path))
         try await store.moveToSaved(ids: [saved], at: start + 1)
         #expect(try await store.entries().map(\.pinnedAt) == [start + 1])
     }
@@ -1917,6 +1928,9 @@ struct LibraryGridMetricsTests {
         #expect(narrowMarks.line1Status == .edited(short: true))
         #expect(narrowMarks.visibleTags.isEmpty && narrowMarks.overflowTagCount == 0)
         #expect(narrowMarks.showsSharedCloud && !narrowMarks.showsHoverSave)
+        // A saved row's filled star is a mark, as the shared cloud is: it stays at every width (review finding 3).
+        #expect(LibraryListRowMarks(cardMarks: screenshotCard, isSaved: true, density: LibraryListRowDensity(detailWidth: 420)).showsSavedStar)
+        #expect(!narrowMarks.showsSavedStar && !fullMarks.showsSavedStar)
         #expect(narrowMarks.social.isEmpty && !narrowMarks.showsSocialSecurityDivider)
         #expect(narrowMarks.security == [.encrypted, .expiry(expiry)])
 

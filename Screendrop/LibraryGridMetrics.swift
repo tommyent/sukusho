@@ -416,7 +416,7 @@ nonisolated struct LibraryListRowMarks: Equatable, Sendable {
     let showsSharedCloud: Bool
     let showsReceivedDownload: Bool
     let showsHoverSave: Bool
-    /// A saved row's filled star, shown without hovering, as the shared cloud is.
+    /// A saved row's filled star, shown without hovering and at every width, as the shared cloud is.
     let showsSavedStar: Bool
     let showsHoverShare: Bool
     /// Zone D-Bottom: fixed order [Comments, Likes] | [Encrypted, Password, Expiry].
@@ -469,7 +469,7 @@ nonisolated struct LibraryListRowMarks: Equatable, Sendable {
         showsSharedCloud = cardMarks.cloud == .shared
         showsReceivedDownload = cardMarks.cloud == .received
         showsHoverSave = density.showsHoverActions && canMoveToSaved
-        showsSavedStar = density.showsHoverActions && isSaved
+        showsSavedStar = isSaved
         showsHoverShare = density.showsHoverActions && canShareToCloud && !showsSharedCloud && !showsReceivedDownload
 
         social = density.showsSocialCounts ? cardMarks.social : []
