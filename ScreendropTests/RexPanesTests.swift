@@ -135,6 +135,24 @@ import Testing
         #expect(name("", app: "pi") == "pi")
     }
 
+    @Test func theListShowsAllItCanAndNeverHalfAHeading() {
+        typealias Row = RexAgentList.Row
+        let heading = Row.heading.height, agent = Row.agent.height
+        // The owner's two Macs, six agents and seven: all of it.
+        let two = [Row.heading] + Array(repeating: .agent, count: 6) + [.heading] + Array(repeating: .agent, count: 7)
+        #expect(RexAgentList.shownHeight(of: two, limit: 636) == 2 * heading + 13 * agent)
+        #expect(RexAgentList.shownHeight(of: [], limit: 636) == 0)
+        #expect(RexAgentList.shownHeight(of: [.heading, .failure], limit: 636) == heading + Row.failure.height)
+        // Too many: down to the middle of the last agent that reaches, so half a row shows there is more.
+        #expect(RexAgentList.shownHeight(of: two, limit: 400) == 2 * heading + 7.5 * agent)
+        // The old 320 points ended inside the second Mac's heading; the cut moves up into the agent before it.
+        let old = heading + 6 * agent + heading / 2
+        #expect(RexAgentList.shownHeight(of: two, limit: old) == heading + 5.5 * agent)
+        // Exactly the whole list is still the whole list, and a limit under any agent is kept as it is.
+        #expect(RexAgentList.shownHeight(of: two, limit: 2 * heading + 13 * agent) == 2 * heading + 13 * agent)
+        #expect(RexAgentList.shownHeight(of: two, limit: 30) == 30)
+    }
+
     @Test @MainActor func theListKeepsEachHostsAgentsAndSaysWhichDidntAnswer() async throws {
         let (rex, _, folder) = try Self.standIn()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -147,6 +165,7 @@ import Testing
         ], count: 2))
         #expect(list.hosts.map { $0.agents.map(\.appName) } == Array(repeating: ["Claude Code", "Codex", "Claude Code"], count: 2))
         #expect(list.hosts.map { $0.agents.map(\.stateName) } == Array(repeating: ["Working", "Idle", "Done"], count: 2))
+        #expect(list.rows == Array(repeating: [.heading, .agent, .agent, .agent], count: 2).flatMap { $0 })
         #expect(list.hosts.allSatisfy { $0.failure == nil } && !list.isRefreshing)
 
         // A host that stops answering says so and loses the agents it had; this Mac keeps its own.
@@ -154,6 +173,7 @@ import Testing
         await list.refresh()
         #expect(list.hosts.map(\.agents.count) == [3, 0])
         #expect(list.hosts.map(\.failure) == [nil, "Rex didn't answer."])
+        #expect(list.rows == [.heading, .agent, .agent, .agent, .heading, .failure])
         // Without Rex there is nothing to ask, and a list stays as it is.
         let kept = RexAgentList(rex: { nil }, hosts: list.hosts)
         await kept.refresh()

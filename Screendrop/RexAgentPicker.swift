@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The agents in Rex's panes, by Mac, with a message to send one. It opens on the last list and asks Rex again,
@@ -26,6 +27,12 @@ struct RexAgentPicker: View {
         list.hosts.flatMap(\.agents).first { $0.id == pickedID && $0.refusal == nil }
     }
 
+    /// Fourteen agents on two Macs, or what the screen leaves beside the rest of the popover and its window's bars.
+    private var listLimit: CGFloat {
+        let rows = 14 * RexAgentList.Row.agent.height + 2 * RexAgentList.Row.heading.height
+        return min(rows, (NSScreen.main?.visibleFrame.height ?? 800) - 200)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.m) {
             HStack {
@@ -43,28 +50,32 @@ struct RexAgentPicker: View {
                     .padding(.horizontal, DS.Space.m)
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: DS.Space.xxs) {
-                    ForEach(list.hosts.filter { !$0.agents.isEmpty || $0.failure != nil }) { host in
+                // Each row at its own fixed height, which `shownHeight` adds up.
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(list.shownHosts) { host in
                         Text(host.name)
                             .font(DS.TypeScale.labelSemibold)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, DS.Space.m)
-                            .padding(.top, DS.Space.s)
+                            .padding(.bottom, DS.Space.xs)
+                            .frame(height: RexAgentList.Row.heading.height, alignment: .bottomLeading)
                         if let failure = host.failure {
                             Text(failure)
                                 .font(DS.TypeScale.secondary)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .help(failure)
                                 .padding(.horizontal, DS.Space.m)
-                                .padding(.vertical, DS.Space.xs)
+                                .frame(height: RexAgentList.Row.failure.height, alignment: .topLeading)
                         }
                         ForEach(host.agents) { agent in
                             RexAgentRow(agent: agent, isPicked: agent.id == picked?.id) { pickedID = agent.id }
+                                .frame(height: RexAgentList.Row.agent.height)
                         }
                     }
                 }
             }
-            .frame(maxHeight: 320)
-            .fixedSize(horizontal: false, vertical: true)
+            .frame(height: RexAgentList.shownHeight(of: list.rows, limit: listLimit))
             HStack(alignment: .bottom, spacing: DS.Space.m) {
                 // Return sends, as it does in the agent's own prompt; Option-Return starts a new line.
                 TextField("Message", text: $message, prompt: Text("Message (optional)"), axis: .vertical)
@@ -122,9 +133,10 @@ private struct RexAgentRow: View {
                 }
             }
             .padding(.horizontal, DS.Space.m)
-            .padding(.vertical, DS.Space.s)
+            .frame(maxHeight: .infinity)
             .background(isPicked ? Palette.selectedFill : isHovering ? Palette.hoverFill : .clear,
                         in: RoundedRectangle(cornerRadius: DS.Radius.s))
+            .padding(.vertical, 1)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

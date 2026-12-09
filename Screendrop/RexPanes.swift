@@ -68,9 +68,40 @@ nonisolated struct RexAgent: Sendable, Equatable, Identifiable {
         var name: String { label ?? "This Mac" }
     }
 
+    /// What the list stacks, with the height each is drawn at.
+    nonisolated enum Row: Equatable {
+        case heading, failure, agent
+
+        var height: CGFloat {
+            switch self {
+            case .heading: 24
+            case .failure: 34
+            case .agent: 42
+            }
+        }
+    }
+
     private(set) var hosts: [Host]
     private(set) var isRefreshing = false
     @ObservationIgnored private let rex: () -> Rex?
+
+    /// The hosts with something to show: agents, or why there are none.
+    var shownHosts: [Host] { hosts.filter { !$0.agents.isEmpty || $0.failure != nil } }
+
+    var rows: [Row] {
+        shownHosts.flatMap { [.heading] + ($0.failure == nil ? [] : [.failure]) + $0.agents.map { _ in .agent } }
+    }
+
+    /// How tall the list is drawn: all of it when that fits `limit`, else down to the middle of the last agent
+    /// that reaches, so a heading is never cut in half and the half agent shows that the list scrolls.
+    nonisolated static func shownHeight(of rows: [Row], limit: CGFloat) -> CGFloat {
+        var top: CGFloat = 0, cut = limit
+        for row in rows {
+            if row == .agent, top + row.height / 2 <= limit { cut = top + row.height / 2 }
+            top += row.height
+        }
+        return top <= limit ? top : cut
+    }
 
     /// The app's list asks the installed Rex and starts empty; a test or a drawing gives its own.
     init(rex: @escaping () -> Rex? = { .installed }, hosts: [Host] = []) {

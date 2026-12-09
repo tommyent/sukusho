@@ -86,6 +86,11 @@ struct RenderRexAgents {
         ]),
     ]
 
+    /// More than the list shows at once: it ends halfway down an agent.
+    static let twentyOne = thirteen + [.init(label: "studio", agents: (1...8).map {
+        agent("studio", $0, "batch-\($0)", "claude-code", $0.isMultiple(of: 2) ? "working" : "idle")
+    })]
+
     @MainActor static func main() {
         let out = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ".")
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -99,6 +104,7 @@ struct RenderRexAgents {
             ("3-no-agents", [.init(label: nil), .init(label: "mini")], none, ""),
             ("4-a-mac-that-didnt-answer", [.init(label: nil, agents: Array(thirteen[0].agents.prefix(2))),
                                            .init(label: "mini", failure: "Rex didn't answer.")], none, ""),
+            ("5-more-than-fit", twentyOne, none, ""),
         ]
         var written = 0
         for dark in [false, true] {
