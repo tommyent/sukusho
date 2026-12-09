@@ -557,6 +557,40 @@ struct CheckCloudLinks {
               "no longer shared, its copy stops offering it")
         clipboard.librarySelectionIDs = []
 
+        // MARK: Bug 11 (part C): a Received notification, or Show Upload, leaves the Clipboard page
+
+        try refreshCloud("the list before the page checks")
+        CaptureLibrarySidebarSelection.show(.clipboard)
+        check(CaptureLibrarySidebarSelection.current == .clipboard, "the Library is on the Clipboard page")
+        cloud.showReceived(selecting: ["received1"])
+        check(CaptureLibrarySidebarSelection.current == .received && cloud.selection == ["received1"],
+              "a Received notification opens Received from the Clipboard page (bug 11): \(String(describing: CaptureLibrarySidebarSelection.current))")
+        try waitUntil("the Received list") { !cloud.isLoading }
+        CaptureLibrarySidebarSelection.show(.snippets)
+        cloud.showUpload(id: "live1", mediaType: "image")
+        check(CaptureLibrarySidebarSelection.current == .cloud && cloud.selection == ["live1"],
+              "a comment's or a like's Show Upload opens Uploads from Snippets: \(String(describing: CaptureLibrarySidebarSelection.current))")
+        CaptureLibrarySidebarSelection.show(.clipboard)
+        cloud.showUpload(id: "file1", mediaType: "file")
+        check(CaptureLibrarySidebarSelection.current == .files && !ClipboardHistoryModel.shared.isShown,
+              "and Files for a shared file: \(String(describing: CaptureLibrarySidebarSelection.current))")
+        CaptureLibrarySidebarSelection.show(.kind(.all))
+
+        // MARK: Part C item 17: Delete from Cloud on a card lists the uploads again
+
+        try refreshCloud("the list before the delete")
+        check(cloud.uploads.contains { $0.id == "late1" }, "the Uploads list has the upload about to be deleted")
+        try run("a clip's link to that upload") { try await store.setCloudLink(origin + "/late1", entry: clips.dead, position: 0) }
+        library.refresh()
+        try waitUntil("the card's link") { !library.isLoading && (try? card(late))?.cloudURL == origin + "/late1" }
+        let listsBeforeDelete = StandInWorker.lists
+        library.deleteCloudCopy(try card(late))
+        try waitUntil("Delete from Cloud on a listed upload") { !library.isBusy }
+        check(library.errorMessage == nil && row(late)?.cloudURL == nil, "Delete from Cloud on the card deletes it: \(library.errorMessage ?? "no error")")
+        check(eventually(timeout: 6) { !cloud.isLoading && StandInWorker.lists > listsBeforeDelete && !cloud.uploads.contains { $0.id == "late1" } },
+              "it lists the uploads again, and the Uploads page drops the deleted upload (item 17)")
+        check(eventually(timeout: 6) { (try? clipLinks())?[clips.dead] == [] }, "a clip's link to that upload goes at that list")
+
         print(failures == 0 ? "PASS: cloud links checks" : "FAIL: \(failures) check(s)")
         exit(failures == 0 ? 0 : 1)
     }

@@ -273,6 +273,17 @@ struct LibraryLogicTests {
         #expect(empty.likes.isEmpty && empty.next == nil)
     }
 
+    /// Bug 20: a like on a shared file reads as a file, not a screenshot.
+    @Test func likeRowSaysWhatWasLiked() {
+        func line(_ mediaType: String) -> String {
+            CloudLike(id: "a", uploadId: "u", createdAt: .distantPast, upload: .init(
+                title: nil, filename: "report.pdf", mediaType: mediaType, shareUrl: "https://example.invalid/u", expiresAt: nil)).kindLine
+        }
+        #expect(line("file") == "File · Share page")
+        #expect(line("video") == "Recording · Share page")
+        #expect(line("image") == "Screenshot · Share page")
+    }
+
     @Test func likeRequestAndShareLink() throws {
         let request = try #require(CloudLikeList.request(workerBase: "https://example.invalid", token: "t0k", offset: 500))
         #expect(request.url?.absoluteString == "https://example.invalid/api/likes?limit=500&offset=500")
