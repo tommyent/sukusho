@@ -215,9 +215,14 @@ nonisolated struct Rex: Sendable {
     }
 
     /// The pictures a screen shows as attachments, by their numbers: Claude Code, Codex and Grok each write a
-    /// pasted picture as "[Image #n]".
-    static func pictures(onScreen json: Data) -> [Int] {
-        let text = (try? JSONDecoder().decode(Screen.self, from: json))?.content ?? ""
+    /// pasted picture as "[Image #n]". `inPrompt` counts only its last two lines, the prompt's own where the
+    /// screen was read up to the cursor: what stands above changes as the agent pleases, and Grok folds the
+    /// message before to its first picture once the prompt holds one.
+    static func pictures(onScreen json: Data, inPrompt: Bool = false) -> [Int] {
+        var text = Substring((try? JSONDecoder().decode(Screen.self, from: json))?.content ?? "")
+        if inPrompt, let ends = text.indices.filter({ text[$0].isNewline }).dropLast().last {
+            text = text[text.index(after: ends)...]
+        }
         return text.matches(of: #/\[Image #(\d+)\]/#).compactMap { Int($0.1) }
     }
 
@@ -386,9 +391,14 @@ nonisolated struct Rex: Sendable {
     func send(pictures: [String] = [], text: String, to agent: RexAgent) async throws -> Bool {
         // Read again, right before typing: a pane listed as working may be waiting for an answer by now.
         if let refusal = try await refusal(now: agent) { throw Failure(refusal) }
+        // The prompt as it is, up to the cursor. Rex 1.0.1 takes no cursor and answers both ways with its whole
+        // screen, which tells nothing of the prompt; so does a screen that can't be read.
+        let prompt = try? await run(Self.screen(of: agent, fromCursor: false))
+        let fromCursor = try? await run(Self.screen(of: agent, fromCursor: true))
+        let readsPrompt = prompt != nil && fromCursor != prompt
         // Return would send a line the owner left in that prompt along with this, so with one there it stays
         // theirs to press.
-        let draft = await holdsDraft(agent)
+        let draft = readsPrompt && Self.holdsDraft(upToCursor: prompt ?? Data())
 
         // Each picture is a paste of its own. The agent reads the file when its path is pasted, a 40 MB picture
         // in a second; a path, a message or a Return that arrives sooner goes without it, so each waits for the
@@ -397,13 +407,13 @@ nonisolated struct Rex: Sendable {
         for (index, picture) in pictures.enumerated() {
             // A space first keeps the paths apart where an agent leaves them as text; one that attaches takes it too.
             let path = (index == 0 ? "" : " ") + Self.dropped(picture)
-            let before = shows ? await self.pictures(in: agent) : []
+            let before = shows ? await self.pictures(in: agent, prompt: readsPrompt) : []
             try await input(["paste": path], typed: Self.typedPaste(path), to: agent)
             // An agent that didn't show one keeps paths as text, and the rest follow without the wait.
             guard shows else { continue }
             let limit = ContinuousClock.now + pictureWait
             repeat {
-                shows = Self.showsNewPicture(await self.pictures(in: agent), since: before)
+                shows = Self.showsNewPicture(await self.pictures(in: agent, prompt: readsPrompt), since: before)
                 if !shows { try await Task.sleep(for: .milliseconds(100)) }
             } while !shows && ContinuousClock.now < limit
         }
@@ -431,17 +441,11 @@ nonisolated struct Rex: Sendable {
         return now.refusal
     }
 
-    /// A screen that can't be read counts as an empty prompt.
-    private func holdsDraft(_ agent: RexAgent) async -> Bool {
-        guard let upToCursor = try? await run(Self.screen(of: agent, fromCursor: false)),
-              Self.holdsDraft(upToCursor: upToCursor) else { return false }
-        // Rex 1.0.1 takes no cursor and answers both ways with its whole screen, which tells nothing of the prompt.
-        return (try? await run(Self.screen(of: agent, fromCursor: true))) != upToCursor
-    }
-
-    private func pictures(in agent: RexAgent) async -> [Int] {
-        guard let arguments = try? Self.screen(of: agent), let screen = try? await run(arguments) else { return [] }
-        return Self.pictures(onScreen: screen)
+    /// The pictures the agent's prompt shows, or its whole screen where Rex can't tell the prompt.
+    private func pictures(in agent: RexAgent, prompt: Bool) async -> [Int] {
+        guard let arguments = try? (prompt ? Self.screen(of: agent, fromCursor: false) : Self.screen(of: agent)),
+              let screen = try? await run(arguments) else { return [] }
+        return Self.pictures(onScreen: screen, inPrompt: prompt)
     }
 
     private func input(_ part: [String: String], typed: String, to agent: RexAgent) async throws {
