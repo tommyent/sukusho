@@ -208,6 +208,14 @@ extension CaptureLibraryModel {
            let rename = items.firstIndex(where: { $0.title == CaptureLibraryAction.rename.rawValue }) {
             items.insert(LibraryMenuItem(title: "Revert to Original…", isEnabled: !isBusy) { self.requestRevert(item) }, at: rename + 1)
         }
+        // Beside Share…, with Rex installed, for pictures only: a recording goes by its Agent Prompt circle.
+        let pictures = selectedItems
+        if Rex.installed != nil, !pictures.isEmpty, pictures.allSatisfy({ !$0.isVideo }),
+           let share = items.firstIndex(where: { $0.title == CaptureLibraryAction.share.rawValue }) {
+            items.insert(LibraryMenuItem(title: "Send to Rex…", performOnCard: { card in
+                LibraryRexAgents.show(on: card) { self.sendToRex(pictures, to: $0) }
+            }) {}, at: share + 1)
+        }
         let trash = items.removeLast()
         items += optimizeMenuItems()
         if selectedItems.contains(where: { !$0.isSaved }) {
@@ -479,6 +487,27 @@ extension CaptureLibraryModel {
     /// Why a Send to Rex can't start now: one thing at a time, and the Library is at work on another.
     var rexBusy: String? { operationTitle.map { "The Library is busy: \($0)" } }
 
+    /// The right-click menu's Send to Rex…: a copy of each picture, in the Library's order, and the message
+    /// into the agent's prompt, then Return there.
+    func sendToRex(_ pictures: [CaptureLibraryItem], to agent: RexAgent) {
+        guard let rex = Rex.installed, !pictures.isEmpty else { return }
+        let message = rexMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        run("Sending to Rex…") {
+            let returnPressed: Bool
+            do {
+                // The agent gets copies of its own, never the Library's files.
+                let copies = try ClipboardFiles.withClipboardSnapshots(of: pictures.map(\.fileURL)) { $0 }
+                var places: [String] = []
+                for copy in copies { places.append(try await rex.place(copy, for: agent)) }
+                returnPressed = try await rex.send(pictures: places, text: message, to: agent)
+            } catch {
+                throw Rex.Failure("Couldn’t send to Rex: \(error.localizedDescription)")
+            }
+            self.rexMessage = ""
+            CaptureTextFeedbackPresenter.shared.showSent(to: agent, returnPressed: returnPressed)
+        }
+    }
+
     /// The circle's list: sends the recording's Read line, and a message with it, to an agent in a Rex pane.
     /// `sent` runs once it is there, so the message stays for another try after a failure.
     func sendAgentPrompt(_ item: CaptureLibraryItem, message: String, to agent: RexAgent, sent: @escaping @MainActor () -> Void) {
@@ -657,6 +686,35 @@ struct CaptureNameField: View {
 
     private var ownsSession: Bool {
         model.renameSession?.id == id && model.renameSession?.location == location
+    }
+}
+
+/// The right-click menu's Send to Rex…: the list of agents, on the card the menu was opened on.
+enum LibraryRexAgents {
+    private static var shown: NSPopover?
+
+    static func show(on card: NSView, send: @escaping (RexAgent) -> Void) {
+        shown?.close()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        let host = NSHostingController(rootView: LibraryRexAgentList { [weak popover] agent in
+            popover?.close()
+            send(agent)
+        })
+        host.sizingOptions = .preferredContentSize
+        popover.contentViewController = host
+        // Under the card, as the editor's and the circle's lists open under their buttons.
+        popover.show(relativeTo: card.bounds, of: card, preferredEdge: card.isFlipped ? .maxY : .minY)
+        shown = popover
+    }
+}
+
+private struct LibraryRexAgentList: View {
+    @Bindable private var model = CaptureLibraryModel.shared
+    let send: (RexAgent) -> Void
+
+    var body: some View {
+        RexAgentPicker(message: $model.rexMessage, busy: model.rexBusy, onSend: send)
     }
 }
 

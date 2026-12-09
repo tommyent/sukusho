@@ -35,6 +35,8 @@ struct LibraryMenuItem {
     var isChecked = false
     /// A second line under the title, such as why the item is off.
     var subtitle: String? = nil
+    /// In place of `perform`, for an item that opens something on the card the menu was opened on.
+    var performOnCard: ((NSView) -> Void)? = nil
     let perform: () -> Void
 }
 
@@ -198,6 +200,8 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         private var selectionAnchorID: String?
         private var pendingRange: (anchor: String, end: String)?
         private var menuItems: [LibraryMenuItem] = []
+        /// The card the menu was opened on.
+        private weak var menuCard: NSView?
 
         init(_ parent: CaptureLibraryCollection) { self.parent = parent }
 
@@ -364,8 +368,10 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
                     collection.selectionIndexPaths = [path]
                     selectionChanged()
                 }
+                menuCard = collection.item(at: path)?.view
                 menuItems = parent.menu(collection.selectionIndexPaths.count)
             } else {
+                menuCard = nil
                 menuItems = parent.backgroundMenu()
             }
             guard !menuItems.isEmpty else { return nil }
@@ -386,7 +392,12 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
 
         @objc private func performMenuItem(_ sender: NSMenuItem) {
             guard menuItems.indices.contains(sender.tag), !parent.isBusy else { return }
-            menuItems[sender.tag].perform()
+            let entry = menuItems[sender.tag]
+            if let performOnCard = entry.performOnCard {
+                if let menuCard { performOnCard(menuCard) }
+            } else {
+                entry.perform()
+            }
         }
     }
 }
