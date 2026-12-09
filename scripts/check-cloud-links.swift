@@ -429,6 +429,12 @@ struct CheckCloudLinks {
 
         // MARK: Bug 10: a complete list drops the links the Worker no longer has; a partial one drops nothing
 
+        // Delete from Cloud above lists the uploads again (part C, item 17), and that complete list already dropped the
+        // dead links this part starts from: they're put back, as they were before any list.
+        try waitUntil("the lists after Delete from Cloud") { !cloud.isLoading }
+        history.setLibraryCloudURL(id: dead.id, cloudURL: origin + "/dead1")
+        try run("the clip's dead link") { try await store.setCloudLink(origin + "/clipdead1", entry: clips.dead, position: 0) }
+
         func linksUnchanged() throws -> Bool {
             let links = try clipLinks()
             return row(live)?.cloudURL == origin + "/live1" && row(dead)?.cloudURL == origin + "/dead1"
