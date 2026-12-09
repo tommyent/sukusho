@@ -64,6 +64,60 @@ struct OneStarTests {
         #expect(ClipboardList.starChange(pinned, saving: false) == .init(captures: [], clips: pinned))
     }
 
+    private func row(_ capture: LinkedCapture, name: String, video: Bool = false) -> ClipboardEntry {
+        var capture = capture
+        capture.name = name
+        capture.isVideo = video
+        return .captureRow(capture, createdAt: now - 86_400, pixelWidth: 1440, pixelHeight: 900, sourceBundleID: nil)
+    }
+
+    /// ★ Saved in the popup lists what Library › Saved lists: starred screenshots (one with no clip left), a starred
+    /// recording and saved clips, each once, newest saved first; a clip that's only a copy of a starred screenshot isn't
+    /// a row of its own.
+    @Test func starSavedListsWhatLibrarySavedLists() throws {
+        let copied = capture("/History/copied.png", saved: now - 10)
+        let cleared = capture("/History/cleared.png", saved: now - 5)
+        let recording = LinkedCapture(id: "recording:/Recordings/Walkthrough.sukushorec", path: "/Recordings/Walkthrough.mov",
+                                      savedAt: now - 30)
+        let note = clip(.text, "saved note", pinned: now - 20)
+        let copy = ClipboardList.linked([clip(library: copied.path, ago: 1)], to: [copied])
+        let unsaved = clip(.text, "not saved")
+        let captures = [row(copied, name: "Pricing page"), row(cleared, name: "Login bug"), row(recording, name: "Walkthrough", video: true),
+                        row(capture("/History/unstarred.png"), name: "Not starred")]
+        let sections = ClipboardList.popupSections(copy + [note, unsaved], filter: .saved, query: CaptureLibraryQuery(""),
+                                                   savedCaptures: captures)
+        #expect(sections.map(\.title) == ["Saved"])
+        #expect(sections.flatMap(\.entries).map { ClipboardList.title(of: $0) } == ["Login bug", "Pricing page", "saved note", "Walkthrough"])
+        #expect(sections.flatMap(\.entries).map(\.isSaved) == [true, true, true, true])
+        let recordingRow = try #require(sections.flatMap(\.entries).last)
+        #expect(ClipboardList.typeName(of: recordingRow) == "Recording")
+        // Every other filter is history as before: the capture rows aren't in it.
+        let history = ClipboardList.popupSections(copy + [note], filter: .all, query: CaptureLibraryQuery(""), savedCaptures: captures)
+        #expect(history.flatMap(\.entries).filter(\.isCaptureRow).isEmpty)
+    }
+
+    @Test func searchInStarSavedFindsACaptureByItsName() {
+        let shot = capture("/History/shot.png", saved: now)
+        let found = ClipboardList.popupSections([clip(.text, "invoice notes", pinned: now - 60)], filter: .saved,
+                                                query: CaptureLibraryQuery("login"),
+                                                savedCaptures: [row(shot, name: "Login bug"), row(capture("/History/b.png", saved: now), name: "Pricing")])
+        #expect(found.flatMap(\.entries).map(\.id) == ["capture:" + shot.id])
+    }
+
+    /// Choosing a capture row puts the capture on the clipboard as the Library's Copy does; a clip, its copy of a
+    /// capture included, pastes what was copied.
+    @Test func choosingACaptureRowCopiesTheCapture() {
+        let shot = capture("/History/shot.png", saved: now)
+        let captureRow = row(shot, name: "Login bug")
+        #expect(ClipboardList.captureToCopy(captureRow)?.id == shot.id)
+        #expect(ClipboardList.captureToCopy(captureRow)?.path == shot.path)
+        #expect(ClipboardList.captureToCopy(ClipboardList.linked([clip(library: shot.path)], to: [shot])[0]) == nil)
+        #expect(ClipboardList.captureToCopy(clip(.text, "note", pinned: now)) == nil)
+        // ⌘1 picks it as it picks a clip.
+        let sections = ClipboardList.popupSections([], filter: .saved, query: CaptureLibraryQuery(""), savedCaptures: [captureRow])
+        #expect(ClipboardList.numberedEntries(sections).map(\.id) == [captureRow.id])
+    }
+
     /// The sweep stays on the clip's own mark: a copy of a starred screenshot still ages out, as it did.
     @Test func theSweepStillRemovesALinkedClipOfAStarredCapture() async throws {
         let store = try ClipboardHistoryStore(directory: directory, deviceID: "test-mac")

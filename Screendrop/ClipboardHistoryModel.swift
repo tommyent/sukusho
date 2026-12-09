@@ -13,6 +13,9 @@ final class ClipboardHistoryModel {
 
     /// History as loaded, each clip with the Library capture it's a copy of (`ClipboardEntry.capture`).
     private(set) var entries: [ClipboardEntry] = []
+    /// ★ Saved's captures (`ClipboardEntry.captureRow`): starred screenshots from History, as soon as they're starred,
+    /// and starred recordings from the Library's last scan, which opening the popup starts (`popupWillOpen`).
+    private(set) var savedCaptures: [ClipboardEntry] = []
     private(set) var hasLoaded = false
     /// The Library shows its Clipboard page; `showsSnippets` picks Snippets over History.
     var isShown = false
@@ -96,11 +99,41 @@ final class ClipboardHistoryModel {
         }
     }
 
+    /// What ★ Saved lists of the Library: what Library › Saved lists of it (`LibrarySavedCard.cards`), each called as
+    /// the Library calls it.
+    private func savedCaptureRows() -> [ClipboardEntry] {
+        let library = CaptureLibraryModel.shared.items.filter(\.isSaved)
+        let titles = Dictionary(library.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        var seen: Set<UUID> = []
+        let shots = ScreenshotHistoryStore.shared.items.compactMap { row -> ClipboardEntry? in
+            // As the Library's scan lists them: once, and only while the file is there.
+            guard row.recordingSessionPath == nil, let saved = row.librarySavedAt, seen.insert(row.id).inserted,
+                  ScreendropStorage.fileMetadata(at: row.url, requireTarget: true) != nil else { return nil }
+            let id = row.id.uuidString
+            let name = titles[id] ?? row.displayName ?? CaptureInsightRules.title(
+                customName: nil, modelTitle: nil,
+                sourceTitle: CaptureInsightRules.sourceTitle(appName: row.source?.appName, windowTitle: row.source?.windowTitle),
+                dateTitle: CaptureLibraryItem.dateTitle(row.createdAt))
+            return .captureRow(LinkedCapture(id: id, path: row.url.standardizedFileURL.path, savedAt: saved, name: name, isVideo: row.isVideo),
+                               createdAt: row.createdAt, pixelWidth: row.pixelWidth, pixelHeight: row.pixelHeight,
+                               sourceBundleID: row.source?.bundleIdentifier)
+        }
+        let recordings = library.filter { $0.session != nil }.map { item in
+            ClipboardEntry.captureRow(LinkedCapture(id: item.id, path: item.fileURL.standardizedFileURL.path, savedAt: item.savedAt,
+                                                    name: item.title, isVideo: true),
+                                      createdAt: item.createdAt, pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight,
+                                      sourceBundleID: item.source?.bundleIdentifier)
+        }
+        return shots + recordings
+    }
+
     /// Reads the captures, and again each time they change; one watch at a time.
     private func watchCaptures() {
-        captures = withObservationTracking { libraryCaptures() } onChange: {
+        let (links, saved) = withObservationTracking { (libraryCaptures(), savedCaptureRows()) } onChange: {
             Task { @MainActor in ClipboardHistoryModel.shared.watchCaptures() }
         }
+        captures = links
+        if saved != savedCaptures { savedCaptures = saved }
         relink()
     }
 
@@ -115,6 +148,9 @@ final class ClipboardHistoryModel {
     func popupWillOpen() {
         popupOpenings += 1
         refresh()
+        // ★ Saved's starred recordings come from the Library's scan: one starts now unless one is under way, and the
+        // list fills in when it returns. Nothing waits for it.
+        if !CaptureLibraryModel.shared.isLoading { CaptureLibraryModel.shared.refresh() }
     }
 
     func sections(filter: ClipboardFilter, query: String, includesSnippets: Bool = false,
@@ -125,7 +161,7 @@ final class ClipboardHistoryModel {
 
     /// The ⌃⌘V popup's list (`ClipboardList.popupSections`).
     func popupSections(filter: ClipboardFilter, query: String) -> [ClipboardList.Section] {
-        ClipboardList.popupSections(entries, filter: filter, query: CaptureLibraryQuery(query),
+        ClipboardList.popupSections(entries, filter: filter, query: CaptureLibraryQuery(query), savedCaptures: savedCaptures,
                                     readsText: CaptureLibraryIndex.shared.readsText, appName: appName)
     }
 
@@ -204,7 +240,9 @@ final class ClipboardHistoryModel {
     func deliver(_ entry: ClipboardEntry, as delivery: Delivery, to target: NSRunningApplication?,
                  beforePaste: @escaping () -> Void = {}) {
         Task {
-            guard await restore(entry, plain: delivery.isPlain) else {
+            let copied = if let capture = ClipboardList.captureToCopy(entry) { await copyCapture(capture) }
+                         else { await restore(entry, plain: delivery.isPlain) }
+            guard copied else {
                 feedback.show("This entry's file is gone")
                 return
             }
@@ -233,6 +271,23 @@ final class ClipboardHistoryModel {
                                             shouldWrite: shouldWrite) else { return false }
         refresh()
         return true
+    }
+
+    /// A ★ Saved capture onto the clipboard as the Library's Copy puts it there, which history files as it files the
+    /// Library's. False when its file is gone, or something newer was copied meanwhile.
+    private func copyCapture(_ capture: LinkedCapture) async -> Bool {
+        let turn = OptimizedImageCopy.shared.takeTurn()
+        defer { OptimizedImageCopy.shared.finish(turn) }
+        do {
+            if !capture.isVideo {
+                return try await ScreenshotFileActions.copyImageToClipboard(from: URL(fileURLWithPath: capture.path), turn: turn)
+            }
+            guard let item = CaptureLibraryModel.shared.items.first(where: { $0.id == capture.id }) else { return false }
+            return try await CaptureLibraryModel.shared.copy([.capture(item)], turn: turn)
+        } catch {
+            logger.error("A saved capture can't be copied: \(String(describing: error), privacy: .public)")
+            return false
+        }
     }
 
     /// The whole kept history for the agent tools, read afresh rather than from `entries`, which loads only when shown

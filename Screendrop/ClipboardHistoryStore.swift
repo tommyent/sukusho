@@ -44,18 +44,23 @@ nonisolated struct ClipboardEntry: Sendable, Equatable, Identifiable {
     /// The Library capture this clip is a copy of (`libraryPath`), when the Library has it (`ClipboardList.linked`).
     /// Not stored: read from the Library as it is.
     var capture: LinkedCapture? = nil
+    /// A row of the popup's ★ Saved that is a starred capture, not a clip (`ClipboardEntry.captureRow`).
+    var isCaptureRow = false
     /// The star the clip shows: its capture's, which is the clip's own star too (the owner, 2026-12-09: "the star should
     /// carry throughout all the views"), else its own. A linked clip saved before then shows its own as well.
     var isSaved: Bool { isArchived || capture?.savedAt != nil }
 }
 
-/// A Library capture as a clip that is a copy of it reads it: its star.
+/// A Library capture as a clip that is a copy of it reads it, and as the popup's ★ Saved lists it.
 nonisolated struct LinkedCapture: Sendable, Equatable {
-    /// `CaptureLibraryItem.id`: a screenshot's History row id.
+    /// `CaptureLibraryItem.id`: a screenshot's History row id, a recording's "recording:" and its package's path.
     let id: String
     /// Its file's standardized path, as a clip's `libraryPath` names it.
     let path: String
     let savedAt: Date?
+    /// What it's called on a row: a ★ Saved row's title.
+    var name: String? = nil
+    var isVideo = false
 }
 
 /// An earlier version of an image entry: what was copied before an optimiser put its re-encode back.

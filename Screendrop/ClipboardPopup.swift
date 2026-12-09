@@ -330,7 +330,8 @@ final class ClipboardPopupPresenter {
         case (kVK_ANSI_C, [.command, .shift]): deliver(state.selected.map(ClipboardHistoryModel.shared.original), as: .copy)
         case (kVK_Return, [.control, .command]): deliver(state.selected, as: .pastePlain)
         case (kVK_ANSI_Period, [.command]): if let entry = state.selected { ClipboardHistoryModel.shared.moveToSaved([entry]) }
-        case (kVK_ANSI_X, [.control]), (kVK_Delete, [.command]): if let entry = state.selected { confirmDelete(entry) }
+        // A ★ Saved capture is deleted in the Library, not here.
+        case (kVK_ANSI_X, [.control]), (kVK_Delete, [.command]): if let entry = state.selected, !entry.isCaptureRow { confirmDelete(entry) }
         case (kVK_ANSI_K, [.command]): showActions()
         default:
             let digits = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
@@ -364,7 +365,7 @@ final class ClipboardPopupPresenter {
         let menu = NSMenu()
         addMenuItem(to: menu, "Paste to \(target?.localizedName ?? "App")", "\r") { [weak self] in self?.deliver(entry, as: .paste) }
         addMenuItem(to: menu, "Copy to Clipboard", "\r", .command) { [weak self] in self?.deliver(entry, as: .copy) }
-        if entry.kind == .image {
+        if entry.kind == .image, !entry.isCaptureRow {
             addMenuItem(to: menu, "Copy Original", "c", [.command, .shift]) { [weak self] in self?.deliver(model.original(entry), as: .copy) }
         }
         if entry.kind != .image {
@@ -374,10 +375,14 @@ final class ClipboardPopupPresenter {
         if entry.canMoveToSaved {
             addMenuItem(to: menu, LibrarySaveStar.title(isSaved: false), ".", .command) { model.moveToSaved([entry]) }
         }
-        if entry.kind == .image { addMenuItem(to: menu, "Open in Editor") { [weak self] in self?.close(); model.openInEditor(entry) } }
+        if entry.kind == .image, entry.capture?.isVideo != true {
+            addMenuItem(to: menu, "Open in Editor") { [weak self] in self?.close(); model.openInEditor(entry) }
+        }
         if entry.kind == .text { addMenuItem(to: menu, "Save as Snippet") { model.saveAsSnippet(entry) } }
-        menu.addItem(.separator())
-        addMenuItem(to: menu, "Delete Entry…", "x", .control) { [weak self] in self?.confirmDelete(entry) }
+        if !entry.isCaptureRow {
+            menu.addItem(.separator())
+            addMenuItem(to: menu, "Delete Entry…", "x", .control) { [weak self] in self?.confirmDelete(entry) }
+        }
         popUpFooterMenu(menu, in: view)
     }
 

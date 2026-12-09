@@ -127,11 +127,15 @@ nonisolated enum ClipboardList {
 
     /// The ⌃⌘V popup's list, and the command palette's clips. A search finds snippets too (Astra, 2026-11-16), saved
     /// clips in a section of their own first; without one it's history, saved clips among the copies in copy order, so
-    /// one copied again is ⌘1 (the lead, 2026-12-09).
+    /// one copied again is ⌘1 (the lead, 2026-12-09). ★ Saved lists what Library › Saved lists (`savedSections`).
     static func popupSections(_ entries: [ClipboardEntry], filter: ClipboardFilter, query: CaptureLibraryQuery,
-                              readsText: Bool = true, appName: (String?) -> String? = { _ in nil }) -> [Section] {
-        sections(entries, filter: filter, query: query, includesSnippets: !query.isEmpty, includesSaved: query.isEmpty,
-                 readsText: readsText, appName: appName)
+                              savedCaptures: [ClipboardEntry] = [], readsText: Bool = true,
+                              appName: (String?) -> String? = { _ in nil }) -> [Section] {
+        if filter == .saved {
+            return savedSections(entries, captures: savedCaptures, query: query, readsText: readsText, appName: appName)
+        }
+        return sections(entries, filter: filter, query: query, includesSnippets: !query.isEmpty, includesSaved: query.isEmpty,
+                        readsText: readsText, appName: appName)
     }
 
     /// The Library's Clipboard page: saved clips stay among the copies (the owner, 2026-12-09), each once. An unsaved
@@ -165,6 +169,25 @@ nonisolated enum ClipboardList {
         }
     }
 
+    /// The popup's ★ Saved: what Library › Saved lists (`LibrarySavedCard.cards`), starred screenshots and recordings and
+    /// saved clips, each once, newest saved first, then as its cards sort. A starred capture is its own row, with or
+    /// without a clip (`captures`, `ClipboardEntry.captureRow`); a clip that's only a copy of it isn't listed.
+    static func savedSections(_ entries: [ClipboardEntry], captures: [ClipboardEntry], query: CaptureLibraryQuery,
+                              readsText: Bool = true, appName: (String?) -> String? = { _ in nil }) -> [Section] {
+        func savedAt(_ entry: ClipboardEntry) -> Date { (entry.isCaptureRow ? entry.capture?.savedAt : entry.pinnedAt) ?? .distantPast }
+        func cardID(_ entry: ClipboardEntry) -> String { entry.isCaptureRow ? entry.id : "clip:" + entry.id }
+        let rows = (captures.filter { $0.isCaptureRow && $0.isSaved } + entries.filter(\.isArchived))
+            .filter { matches($0, query: query, appName: appName($0.sourceBundleID), readsText: readsText) }
+            .sorted { savedAt($0) != savedAt($1) ? savedAt($0) > savedAt($1) : cardID($0) < cardID($1) }
+        return rows.isEmpty ? [] : [Section(title: "Saved", entries: rows)]
+    }
+
+    /// The capture a ★ Saved row puts on the clipboard, as the Library's Copy does, when the row is a capture; nil for a
+    /// clip, which pastes its own copy (a clip of a capture included: what was copied, not the capture as it is now).
+    static func captureToCopy(_ entry: ClipboardEntry) -> LinkedCapture? {
+        entry.isCaptureRow ? entry.capture : nil
+    }
+
     /// What Add to Saved (`saving`) or Remove from Saved changes for these clips. A copy of a Library capture stars the
     /// capture and never itself: one star, kept by the capture (the owner, 2026-12-09). Any other clip keeps its own.
     /// Taking the star off a linked clip saved before then clears both.
@@ -194,6 +217,8 @@ nonisolated enum ClipboardList {
     static func title(of entry: ClipboardEntry, usesModelTitle: Bool = true) -> String {
         switch entry.kind {
         case .image:
+            // A ★ Saved row's capture is called as the Library calls it.
+            if let name = entry.capture?.name, !name.isEmpty { return name }
             // The model's title, or the Library's name for a capture; plain without them.
             if usesModelTitle, let title = entry.modelTitle, !title.isEmpty { return title }
             return entry.pixelWidth > 0 ? "Image (\(entry.pixelWidth) × \(entry.pixelHeight))" : "Image"
@@ -365,6 +390,7 @@ nonisolated enum ClipboardList {
 
     /// The Information block's "Content type".
     static func typeName(of entry: ClipboardEntry) -> String {
+        if entry.isCaptureRow { return entry.capture?.isVideo == true ? "Recording" : "Screenshot" }
         switch entry.kind {
         case .image:
             let ext = (entry.imageURL?.pathExtension ?? "").uppercased()
@@ -448,5 +474,20 @@ nonisolated enum ClipboardRexSend: Equatable, Sendable {
     func message(typed: String) -> String {
         guard case .text(let text) = self else { return typed }
         return typed.isEmpty ? text : text + "\n\n" + typed
+    }
+}
+
+extension ClipboardEntry {
+    /// A row of the popup's ★ Saved that is a starred capture: drawn as an image clip is, with the capture's title
+    /// (`capture.name`), and pasted as the Library's Copy puts the capture on the clipboard (`ClipboardList.captureToCopy`).
+    static func captureRow(_ capture: LinkedCapture, createdAt: Date, pixelWidth: Int, pixelHeight: Int,
+                           sourceBundleID: String?) -> ClipboardEntry {
+        var row = ClipboardEntry(id: "capture:" + capture.id, kind: .image, text: nil, title: nil,
+                                 imageURL: URL(fileURLWithPath: capture.path), libraryPath: capture.path, byteSize: 0,
+                                 pixelWidth: pixelWidth, pixelHeight: pixelHeight, sourceBundleID: sourceBundleID, isRemote: false,
+                                 firstCopiedAt: createdAt, lastCopiedAt: createdAt, timesCopied: 0, pinnedAt: nil)
+        row.capture = capture
+        row.isCaptureRow = true
+        return row
     }
 }
