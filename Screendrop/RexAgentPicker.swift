@@ -236,20 +236,25 @@ extension CaptureTextFeedbackPresenter {
 }
 
 extension RexOutbox {
-    /// Send to Rex's sends, told with a toast: held, gone in, or no longer waiting. They wait across a quit in the
-    /// app's own support folder, Sukusho Dev's for Sukusho Dev.
+    /// Send to Rex's sends: a held one gets its card where screenshot previews appear (`RexOutboxColumn`), and a
+    /// toast says when one goes in or stops waiting. They wait across a quit in the app's own support folder,
+    /// Sukusho Dev's for Sukusho Dev.
     static let shared = RexOutbox(folder: ScreendropStorage.applicationSupportDirectory.appendingPathComponent(
         "Rex Outbox", isDirectory: true), tell: { send, news in
         let toast = CaptureTextFeedbackPresenter.shared
         let reason = send.waitingFor.reason(for: send.agent)
         switch news {
-        case .waiting:
-            toast.showDone("Waiting for \(send.agent.name)", detail: reason, symbol: "clock",
-                           displayID: ActiveDisplayResolver.activeDisplayID())
+        case .waiting: showCards()
         case .sent(let returnPressed): toast.showSent(to: send.agent, returnPressed: returnPressed)
         case .ended:
             toast.showFailed("Couldn’t send to \(send.agent.name)", detail: reason,
                              displayID: ActiveDisplayResolver.activeDisplayID())
         }
     })
+
+    /// Brings up the waiting sends' cards, as Sukusho opens with sends kept from before a quit.
+    static func showCards() {
+        guard !shared.sends.isEmpty else { return }
+        PreviewPanelPresenter.shared.show(displayID: ActiveDisplayResolver.activeDisplayID())
+    }
 }

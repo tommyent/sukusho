@@ -1,0 +1,164 @@
+import AppKit
+import SwiftUI
+
+/// Send to Rex's waiting sends, a card each, in the corner where screenshot previews appear, oldest at the top. A
+/// card stays until its send goes or is taken back; one whose wait ended stays with the reason.
+struct RexOutboxColumn: View {
+    let outbox: RexOutbox
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: DS.Space.m) {
+            ForEach(outbox.sends) { send in
+                RexOutboxCard(send: send, outbox: outbox)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .animation(previewStackAnimation, value: outbox.sends.map(\.id))
+    }
+}
+
+struct RexOutboxCard: View {
+    static let width: CGFloat = 256
+
+    let send: RexHeldSend
+    let outbox: RexOutbox
+    /// For drawings: the message field as it looks while being changed, and a plain plate where the glass goes,
+    /// which a drawing made off screen doesn't show.
+    var editing = false
+    var standInForGlass: Color?
+
+    @State private var draft: String
+    @State private var isSending = false
+    @FocusState private var isEditing: Bool
+
+    init(send: RexHeldSend, outbox: RexOutbox, editing: Bool = false, standInForGlass: Color? = nil) {
+        self.send = send
+        self.outbox = outbox
+        self.editing = editing
+        self.standInForGlass = standInForGlass
+        _draft = State(initialValue: send.message)
+    }
+
+    private var ended: Bool { send.waitingFor.ended }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Space.m) {
+            HStack(alignment: .top, spacing: DS.Space.m) {
+                if let icon = Rex.appIcon {
+                    Image(nsImage: icon)
+                } else {
+                    Image(systemName: "paperplane").frame(width: 18, height: 18)
+                }
+                VStack(alignment: .leading, spacing: DS.Space.xxs) {
+                    Text(ended ? "Couldn’t send to \(send.agent.name)" : "Waiting for \(send.agent.name)")
+                        .font(DS.TypeScale.cardTitle)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(subtitle)
+                        .font(DS.TypeScale.secondary)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            Label {
+                Text(send.waitingFor.reason(for: send.agent))
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: ended ? "exclamationmark.triangle.fill" : "clock")
+                    .foregroundStyle(ended ? Palette.warning : .secondary)
+            }
+            .font(DS.TypeScale.secondary)
+            .foregroundStyle(.secondary)
+            .lineLimit(3)
+            message
+            HStack(spacing: DS.Space.s) {
+                Spacer(minLength: 0)
+                GlassCapsuleButton(title: "Take Back", height: 24) { outbox.takeBack(send.id) }
+                    .help(ended ? "Close this; nothing is sent" : "Don’t send it")
+                GlassCapsuleButton(title: ended ? "Try Again" : "Send Now", height: 24, action: sendNow)
+                    .disabled(sendNowOff != nil || isSending)
+                    .help(sendNowOff ?? (ended
+                        ? "Try sending it again"
+                        : "Put it in now: an agent at work takes it into what it’s doing"))
+            }
+        }
+        .padding(DS.Space.l)
+        .frame(width: Self.width, alignment: .leading)
+        .background(standInForGlass ?? .clear, in: .rect(cornerRadius: DS.Radius.card))
+        .glassEffect(standInForGlass == nil ? .regular : .identity, in: .rect(cornerRadius: DS.Radius.card))
+        .overlay {
+            RoundedRectangle(cornerRadius: DS.Radius.card)
+                .strokeBorder(.white.opacity(0.25), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 16, x: 0, y: 6)
+        .shadow(color: .black.opacity(0.10), radius: 4, x: 0, y: 1)
+        .onAppear { isEditing = editing }
+        .onChange(of: send.message) { _, message in
+            if !isEditing { draft = message }
+        }
+    }
+
+    private var subtitle: String {
+        let what = send.prompt != nil ? "Agent Prompt"
+            : send.pictures.count == 1 ? "1 picture" : "\(send.pictures.count) pictures"
+        // Where it runs only when that's another Mac, as the list says it with its headings.
+        return "\(send.agent.appName)\(send.agent.host.map { " on \($0)" } ?? "") · \(what)"
+    }
+
+    /// Why Send Now is off, nil when it's on: Return into a pane that waits for an answer would answer it, and a
+    /// closed pane is gone for good.
+    private var sendNowOff: String? {
+        switch send.waitingFor {
+        case .answer, .closed: send.waitingFor.reason(for: send.agent)
+        default: nil
+        }
+    }
+
+    /// The message, which a click lets the owner change: Return keeps the change, as leaving the field does,
+    /// and Escape puts the message back.
+    private var message: some View {
+        TextField("Message", text: $draft, prompt: Text("Add a message"), axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(DS.TypeScale.secondary)
+            .lineLimit(1...3)
+            .focused($isEditing)
+            .onSubmit(commit)
+            .onExitCommand {
+                draft = send.message
+                isEditing = false
+            }
+            .onChange(of: isEditing) { _, editing in
+                if !editing { commit() }
+            }
+            .padding(.horizontal, DS.Space.m)
+            .padding(.vertical, DS.Space.s)
+            .background(.primary.opacity(isEditing || editing ? 0.08 : 0.04), in: .rect(cornerRadius: DS.Radius.m))
+            .overlay {
+                if isEditing || editing {
+                    RoundedRectangle(cornerRadius: DS.Radius.m).strokeBorder(Palette.accent, lineWidth: 1)
+                }
+            }
+            .help("Click to change the message")
+    }
+
+    private func commit() {
+        let message = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if message != send.message { outbox.changeMessage(of: send.id, to: message) }
+        isEditing = false
+    }
+
+    private func sendNow() {
+        commit()
+        isSending = true
+        Task {
+            defer { isSending = false }
+            do { try await outbox.sendNow(send.id) } catch {
+                CaptureTextFeedbackPresenter.shared.showFailed("Couldn’t send to \(send.agent.name)",
+                                                               detail: error.localizedDescription,
+                                                               displayID: ActiveDisplayResolver.activeDisplayID())
+            }
+        }
+    }
+}

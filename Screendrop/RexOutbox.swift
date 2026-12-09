@@ -42,11 +42,12 @@ nonisolated enum RexWait: Error, Codable, Equatable, Sendable {
         }
     }
 
-    /// In a few words, for a toast's one line.
+    /// In a few words, for a card's or a toast's one line.
     func reason(for agent: RexAgent) -> String {
         switch self {
         case .work: "It goes in once the agent is done."
-        case .answer: "It’s waiting for your answer in Rex."
+        // The owner's words, 2026-12-09: Send Now is off there.
+        case .answer: "Answer its question in Rex first."
         case .error: "It stopped with an error."
         case .agent: "\(agent.appName) isn’t running in its pane."
         case .draft: "Send or clear the draft in its prompt."

@@ -891,6 +891,8 @@ import Testing
         try await outbox.submit(RexHeldSend(agent: Self.agent(Self.ready), message: "after"))
         let held = try #require(outbox.sends.first)
         #expect(held.waitingFor == .answer)
+        // The card's reason, which also says why Send Now is off (the owner's words).
+        #expect(held.waitingFor.reason(for: held.agent) == "Answer its question in Rex first.")
 
         // Return would answer its question.
         await #expect(throws: Rex.Failure("It’s waiting for your answer in Rex.")) { try await outbox.sendNow(held.id) }

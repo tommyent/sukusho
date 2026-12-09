@@ -332,6 +332,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.removeItem(at: ImageOptimizer.shared.outputDirectory)
         AgentAccess.shared.start()
         ClipboardMonitor.shared.update()
+        // Send to Rex's sends kept from before a quit: their cards, and their waiting, go on.
+        RexOutbox.showCards()
         // shortcut: a fixed 3 s lets the Library or an editor open first, so Sparkle's question on the second
         // launch lands in front of it, not behind (seen in the VM); start it from that window's appearance if one ever opens later.
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { UpdaterManager.shared.start() }
