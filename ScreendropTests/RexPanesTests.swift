@@ -43,11 +43,11 @@ import Testing
         # Rex 1.0.1 takes no cursor: up to it or from it, the answer is the whole screen, down to the agent's status line.
         *"\(old) format "*) echo '{"content":"❯ Try this  auto mode on (shift+tab to cycle)","eof":true}';;
         *' format {"format":"text","area":{"from":"cursor"}}') echo '{"content":" ","eof":true}';;
-        # The prompt up to the cursor: the agent's mark, then after a file named draft a line the owner left.
+        # The prompt up to the cursor: the agent's mark, then what a file named draft holds, a draft the owner left.
         # The Claude pane's also shows the first picture pasted, one read late, and never a second: an agent
         # that takes one picture a message.
         *' format {"format":"text","area":{"to":"cursor"}}')
-            draft=; [ -e "$here/draft" ] && draft='notes for later'
+            draft=; [ -e "$here/draft" ] && draft=$(cat "$here/draft")
             mark=
             case "$*" in *"\(claude) "*)
                 pasted=$(grep -F '\(claude)' "$here/calls" | grep -c -F '.png')
@@ -287,26 +287,39 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         // The owner left a line in that prompt: the picture and the message go in after it, and Return, which
         // would send their line too, isn't pressed.
-        try Data().write(to: folder.appendingPathComponent("draft"))
+        try Data("notes for later".utf8).write(to: folder.appendingPathComponent("draft"))
         #expect(try await rex.send(pictures: ["/tmp/shot.png"], text: "hello", to: Self.agent(Self.claude)) == false)
         let steps = try Self.steps(try calls())
         #expect(steps.prefix(4) == ["program_status", "prompt", "cursor?", "prompt"])
         #expect(steps.filter { $0.hasPrefix("input") } == [#"input paste "/tmp/shot.png""#, #"input paste " hello""#])
+        // A draft of one letter, where the read stops before the cursor's cell as Claude Code's does, and a line
+        // the owner ended with a new one, where Codex and Grok put the cursor under it with nothing before it.
+        for draft in ["x", #"first line\n   "#] {
+            try Data(draft.utf8).write(to: folder.appendingPathComponent("draft"))
+            #expect(try await rex.send(text: "hello", to: Self.agent(Self.codex)) == false, "\(draft)")
+        }
         // With the prompt empty Return is pressed, and the answer says so.
         try FileManager.default.removeItem(at: folder.appendingPathComponent("draft"))
         #expect(try await rex.send(text: "hello", to: Self.agent(Self.codex)) == true)
 
-        // A draft is a letter or a digit before the cursor on its line. The cursor's own cell doesn't count:
-        // Codex draws its placeholder there ("Ask Codex to do anything") and Claude Code a greyed suggestion.
-        for (upToCursor, held) in [
-            ("❯ ", false), ("› A", false), ("  │ ❯  ", false), ("", false), ("● wrote the report\n❯ ", false),
-            ("❯ notes for later", true), ("› notes ", true), ("❯ [Image #1] ", true), ("● done\n  │ ❯ 42 ", true),
+        // A draft is a letter or a digit in the prompt before the cursor, from the agent's mark on. The cursor's
+        // own cell doesn't count where the read holds it (the read from the cursor starts with it): Codex draws
+        // its placeholder there ("Ask Codex to do anything"). As the three agents answer, read live:
+        for (upToCursor, fromCursor, held) in [
+            ("❯ ", " ", false), ("› A", "Ask Codex to do anything", false), ("  │ ❯  ", " │", false), ("", "", false),
+            ("● wrote the report\n────\n❯ ", " ", false),
+            ("❯ x", " ", true), ("› x ", " ", true), ("  │ ❯ x ", " │", true),
+            ("› first line\n   ", " ", true), ("  ╭────\n  │ ❯ first line\n  │    ", " │", true),
+            ("❯ notes for later", " ", true), ("❯ [Image #1] ", " ", true), ("● done\n  │ ❯ 42 ", " │", true),
+            // No mark within eight lines, or a border first: the cursor's line alone, which holds nothing here.
+            ("● an answer\n" + String(repeating: "  \n", count: 8) + "  ", " ", false), ("● an answer\n╰────╯\n   ", " ", false),
         ] {
             let screen = try JSONEncoder().encode(["content": upToCursor])
-            #expect(Rex.holdsDraft(upToCursor: screen) == held, "\(upToCursor.debugDescription)")
+            let rest = try JSONEncoder().encode(["content": fromCursor])
+            #expect(Rex.holdsDraft(upToCursor: screen, fromCursor: rest) == held, "\(upToCursor.debugDescription)")
         }
         // A screen that can't be read counts as an empty prompt.
-        #expect(!Rex.holdsDraft(upToCursor: Data("Error: block not found".utf8)))
+        #expect(!Rex.holdsDraft(upToCursor: Data("Error: block not found".utf8), fromCursor: Data()))
     }
 
     @Test func aReadLineGoesWithItsMessageAndNoWait() async throws {

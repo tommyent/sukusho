@@ -204,26 +204,41 @@ nonisolated struct Rex: Sendable {
                  host: agent.host, session: agent.session, block: agent.block)
     }
 
-    /// Whether a prompt already holds text of the owner's: a letter or a digit on the cursor's line, before the
-    /// cursor. An empty prompt has only the agent's mark there, in Claude Code, Codex and Grok alike.
-    static func holdsDraft(upToCursor json: Data) -> Bool {
+    /// Whether a prompt already holds text of the owner's: a letter or a digit in the prompt, before the cursor.
+    /// An empty prompt has only the agent's mark there, in Claude Code, Codex and Grok alike.
+    static func holdsDraft(upToCursor json: Data, fromCursor: Data) -> Bool {
         let text = (try? JSONDecoder().decode(Screen.self, from: json))?.content ?? ""
-        // shortcut: the cursor's own cell is left out, where Codex draws its placeholder's first letter, so a
-        // one-letter draft in Claude Code reads as none; ask for that cell apart if Rex ever tells it.
-        return (text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? "").dropLast()
-            .contains { $0.isLetter || $0.isNumber }
+        var lines = promptLines(of: text) ?? [text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? ""]
+        // The cursor's own cell: Codex's and Grok's reads end with it, and Codex draws its placeholder's first
+        // letter there; Claude Code's read stops before it. Where it's in the read, the read from the cursor
+        // starts with it.
+        let cell = (try? JSONDecoder().decode(Screen.self, from: fromCursor))?.content.first
+        if let last = lines.indices.last, let cell, lines[last].last == cell { lines[last] = lines[last].dropLast() }
+        return lines.contains { $0.contains { $0.isLetter || $0.isNumber } }
+    }
+
+    /// The prompt's own lines in a screen read up to the cursor: from the line with the agent's mark (❯ or ›,
+    /// after a box's edge) down to the cursor's line, where a draft that ends with a new line leaves it. At most
+    /// eight, never past a border; nil without a mark there.
+    static func promptLines(of text: String) -> [Substring]? {
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        for start in lines.indices.reversed().prefix(8) {
+            let line = lines[start].drop { $0.isWhitespace || "│┃".contains($0) }
+            if let first = line.first, "❯›".contains(first) { return Array(lines[start...]) }
+            if let first = line.first, "─━╭╰".contains(first) { return nil }
+        }
+        return nil
     }
 
     /// The pictures a screen shows as attachments, by their numbers: Claude Code, Codex and Grok each write a
-    /// pasted picture as "[Image #n]". `inPrompt` counts only its last two lines, the prompt's own where the
-    /// screen was read up to the cursor: what stands above changes as the agent pleases, and Grok folds the
-    /// message before to its first picture once the prompt holds one.
+    /// pasted picture as "[Image #n]". `inPrompt` counts only the prompt's own lines, where the screen was read up
+    /// to the cursor (its last two without a mark): what stands above changes as the agent pleases, and Grok folds
+    /// the message before to its first picture once the prompt holds one.
     static func pictures(onScreen json: Data, inPrompt: Bool = false) -> [Int] {
-        var text = Substring((try? JSONDecoder().decode(Screen.self, from: json))?.content ?? "")
-        if inPrompt, let ends = text.indices.filter({ text[$0].isNewline }).dropLast().last {
-            text = text[text.index(after: ends)...]
-        }
-        return text.matches(of: #/\[Image #(\d+)\]/#).compactMap { Int($0.1) }
+        let text = (try? JSONDecoder().decode(Screen.self, from: json))?.content ?? ""
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let counted = inPrompt ? (promptLines(of: text) ?? Array(lines.suffix(2))) : lines
+        return counted.flatMap { $0.matches(of: #/\[Image #(\d+)\]/#).compactMap { Int($0.1) } }
     }
 
     /// Whether a screen shows a picture it didn't show before: one more of them, or a higher number where
@@ -398,7 +413,7 @@ nonisolated struct Rex: Sendable {
         let readsPrompt = prompt != nil && fromCursor != prompt
         // Return would send a line the owner left in that prompt along with this, so with one there it stays
         // theirs to press.
-        let draft = readsPrompt && Self.holdsDraft(upToCursor: prompt ?? Data())
+        let draft = readsPrompt && Self.holdsDraft(upToCursor: prompt ?? Data(), fromCursor: fromCursor ?? Data())
 
         // Each picture is a paste of its own. The agent reads the file when its path is pasted, a 40 MB picture
         // in a second; a path, a message or a Return that arrives sooner goes without it, so each waits for the
