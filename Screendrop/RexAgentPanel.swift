@@ -30,7 +30,7 @@ final class RexAgentPanel {
             let closing = note.object as AnyObject?
             MainActor.assumeIsolated {
                 guard let self, let closing, closing === self.anchor?.window || closing === self.panel else { return }
-                self.close()
+                self.close(refocus: false)
             }
         }
         for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification, NSWindow.didChangeScreenNotification] {
@@ -49,7 +49,7 @@ final class RexAgentPanel {
     /// Opens `content` under `anchor` (over it where the screen has no room below), in the theme of `destination`'s
     /// windows. `anchor` nil, or not in a window, opens nothing.
     func show(on anchor: NSView?, destination: BackgroundDestination, @ViewBuilder content: () -> some View) {
-        close()
+        close(refocus: false)
         guard let anchor, let window = anchor.window else { return }
         self.anchor = anchor
         let panel = CommandPalettePanel(accessibilityLabel: "Send to Rex")
@@ -63,8 +63,9 @@ final class RexAgentPanel {
         hosting.sizingOptions = []
         panel.contentView = hosting
         panel.onResign = { [weak self, weak panel] in
+            // A click elsewhere leaves the keyboard where the click put it.
             guard let self, let panel, self.panel === panel else { return }
-            self.close()
+            self.close(refocus: false)
         }
         self.panel = panel
         if let frame = frame() { panel.setFrame(frame, display: false) }
@@ -75,9 +76,11 @@ final class RexAgentPanel {
         DispatchQueue.main.async { [weak self] in self?.focusField() }
     }
 
-    /// Closes it, once however often it's asked.
-    func close() {
+    /// Closes it, once however often it's asked. `refocus` gives the window it opened over the keyboard back, as the
+    /// command palette does: after Esc or a send, not after a click elsewhere or its window closing.
+    func close(refocus: Bool = true) {
         guard let panel else { return }
+        let parent = anchor?.window
         self.panel = nil
         panel.onResign = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
@@ -86,6 +89,7 @@ final class RexAgentPanel {
         panel.orderOut(nil)
         panel.contentView = nil
         anchor = nil
+        if refocus, let parent, parent.isVisible, NSApp.isActive, NSApp.modalWindow == nil { parent.makeKeyAndOrderFront(nil) }
     }
 
     private func fit(_ size: CGSize) {
@@ -98,7 +102,7 @@ final class RexAgentPanel {
     /// reused, closes it.
     private func place() {
         guard let panel else { return }
-        guard let frame = frame() else { return close() }
+        guard let frame = frame() else { return close(refocus: false) }
         guard frame != panel.frame else { return }
         panel.setFrame(frame, display: true)
         panel.invalidateShadow()
