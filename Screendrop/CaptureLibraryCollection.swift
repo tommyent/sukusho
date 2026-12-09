@@ -6,7 +6,7 @@ enum CaptureLibraryAction: String {
     case edit = "Edit"
     case rename = "Rename"
     case copy = "Copy"
-    /// ⇧⌘C: the capture as it is, not optimized. A key command only, in no menu.
+    /// ⇧⌘C: the capture as it is, not optimized.
     case copyOriginal = "Copy Original"
     case export = "Export…"
     case share = "Share…"
@@ -15,7 +15,7 @@ enum CaptureLibraryAction: String {
 
     /// The captures' context menu, for `count` selected.
     static func menu(selected count: Int, allowing: Set<Self>? = nil, perform: @escaping (Self) -> Void) -> [LibraryMenuItem] {
-        [Self.preview, .edit, .rename, .copy, .export, .share, .reveal, .trash].filter { allowing?.contains($0) ?? true }.map { action in
+        [Self.preview, .edit, .rename, .copy, .copyOriginal, .export, .share, .reveal, .trash].filter { allowing?.contains($0) ?? true }.map { action in
             LibraryMenuItem(
                 title: action.rawValue,
                 isEnabled: !(action == .rename || action == .edit) || count == 1,
@@ -35,6 +35,8 @@ struct LibraryMenuItem {
     var isChecked = false
     /// A second line under the title, such as why the item is off.
     var subtitle: String? = nil
+    /// In place of `perform`, for an item that opens something on the card the menu was opened on.
+    var performOnCard: ((NSView) -> Void)? = nil
     let perform: () -> Void
 }
 
@@ -198,6 +200,8 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         private var selectionAnchorID: String?
         private var pendingRange: (anchor: String, end: String)?
         private var menuItems: [LibraryMenuItem] = []
+        /// The card the menu was opened on.
+        private weak var menuCard: NSView?
 
         init(_ parent: CaptureLibraryCollection) { self.parent = parent }
 
@@ -364,8 +368,10 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
                     collection.selectionIndexPaths = [path]
                     selectionChanged()
                 }
+                menuCard = collection.item(at: path)?.view
                 menuItems = parent.menu(collection.selectionIndexPaths.count)
             } else {
+                menuCard = nil
                 menuItems = parent.backgroundMenu()
             }
             guard !menuItems.isEmpty else { return nil }
@@ -386,7 +392,12 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
 
         @objc private func performMenuItem(_ sender: NSMenuItem) {
             guard menuItems.indices.contains(sender.tag), !parent.isBusy else { return }
-            menuItems[sender.tag].perform()
+            let entry = menuItems[sender.tag]
+            if let performOnCard = entry.performOnCard {
+                if let menuCard { performOnCard(menuCard) }
+            } else {
+                entry.perform()
+            }
         }
     }
 }
@@ -984,6 +995,9 @@ struct AgentPromptCardMark: View {
     /// Clicks that copied the Read line; each one shows "Copied" for a moment.
     @State private var copies = 0
     @State private var showsCopied = false
+    @State private var showsRexAgents = false
+    /// The message to go with the Read line; it stays after a send that failed.
+    @State private var rexMessage = ""
 
     var body: some View {
         let model = CaptureLibraryModel.shared
@@ -1006,6 +1020,8 @@ struct AgentPromptCardMark: View {
                     if state != .stale {
                         copies += 1
                         AccessibilityNotification.Announcement("Copied").post()
+                        // With Rex installed, the same click offers its agents: the line can go straight to one.
+                        if Rex.installed != nil { showsRexAgents = true }
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -1030,6 +1046,12 @@ struct AgentPromptCardMark: View {
                 }
                 .disabled(model.isBusy)
                 .help(state.help)
+                .popover(isPresented: $showsRexAgents, arrowEdge: .bottom) {
+                    RexAgentPicker(message: $rexMessage, busy: model.rexBusy) { agent in
+                        showsRexAgents = false
+                        model.sendAgentPrompt(item, message: rexMessage, to: agent) { rexMessage = "" }
+                    }
+                }
                 // The mark springs in when an export finishes; Reduce Motion fades it.
                 .transition(reduceMotion ? .opacity : .scale(scale: 0.3).combined(with: .opacity))
             }

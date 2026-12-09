@@ -77,7 +77,7 @@ struct OptimizeSettingsPane: View {
             Section("Copying") {
                 SettingsControlLabel(
                     "Optimize when copying",
-                    detail: "Copies a smaller image with the same pixels. Esc while it works, or ⇧⌘C, copies the original."
+                    detail: "Copies you make in Sukusho are smaller, with the same pixels. Esc while it works, or ⇧⌘C in Sukusho, copies the original."
                 ).control { label in
                     Toggle(isOn: $whenCopying) { label }
                 }

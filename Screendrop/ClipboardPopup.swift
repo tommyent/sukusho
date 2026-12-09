@@ -365,6 +365,9 @@ final class ClipboardPopupPresenter {
         let menu = NSMenu()
         addMenuItem(to: menu, "Paste to \(target?.localizedName ?? "App")", "\r") { [weak self] in self?.deliver(entry, as: .paste) }
         addMenuItem(to: menu, "Copy to Clipboard", "\r", .command) { [weak self] in self?.deliver(entry, as: .copy) }
+        if entry.kind == .image {
+            addMenuItem(to: menu, "Copy Original", "c", [.command, .shift]) { [weak self] in self?.deliver(model.original(entry), as: .copy) }
+        }
         if entry.kind != .image {
             addMenuItem(to: menu, "Paste as Plain Text", "\r", [.control, .command]) { [weak self] in self?.deliver(entry, as: .pastePlain) }
         }

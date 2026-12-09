@@ -255,6 +255,9 @@ struct PreviewWindowView: View {
                     onCopyText: {
                         previewStack.copyText(id: item.id)
                     },
+                    onCopyOriginal: {
+                        previewStack.copyToClipboard(id: item.id, original: true)
+                    },
                     onDragBegan: {
                         previewStack.beginDrag(id: item.id)
                     },

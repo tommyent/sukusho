@@ -108,7 +108,7 @@ struct LibraryClipCollection: View {
             return library.menuItems(selected: selected.count)
         }
         var actions: Set<CaptureLibraryAction> = [.preview, .copy, .export, .share]
-        if selected.count == 1, selected[0].clipEntry?.kind == .image { actions.insert(.edit) }
+        if selected.count == 1, selected[0].clipEntry?.kind == .image { actions.formUnion([.edit, .copyOriginal]) }
         if selected.count == 1, selected[0].clipEntry?.kind == .snippet { actions.insert(.rename) }
         var items = CaptureLibraryAction.menu(selected: selected.count, allowing: actions, perform: perform)
         if selected.count == 1, case .clip(let entry) = selected[0] {

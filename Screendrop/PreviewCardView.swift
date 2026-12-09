@@ -33,6 +33,7 @@ struct PreviewCardView: View {
     let onView: () -> Void
     let onCompress: () -> Void
     let onCopyText: () -> Void
+    let onCopyOriginal: () -> Void
     let onDragBegan: () -> Void
     let onDragEnded: () -> Void
 
@@ -150,6 +151,7 @@ struct PreviewCardView: View {
             .animation(previewStackAnimation, value: isDismissing)
             .contextMenu {
                 if item.kind == .image, !isPreparing {
+                    Button("Copy Original") { onCopyOriginal() }
                     Button("Copy Text from Image") { onCopyText() }
                 }
             }

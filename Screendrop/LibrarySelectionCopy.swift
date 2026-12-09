@@ -26,7 +26,9 @@ extension CaptureLibraryModel {
             for card in cards {
                 switch card {
                 case .capture(let capture): captures.append(capture)
-                case .clip(let entry):
+                case .clip(let clip):
+                    // A clip's original is its first version, as in the ⌃⌘V popup.
+                    let entry = original ? ClipboardHistoryModel.shared.original(clip) : clip
                     let rich = try await ClipboardMonitor.shared.store?.richText(for: entry.id) ?? [:]
                     clipItems[card.id] = try await ClipboardWriter.libraryItems(for: entry, richText: rich, plain: plain,
                         includeTIFF: ScreendropPreferences.copyTIFF && cards.count == 1)
@@ -70,7 +72,7 @@ extension CaptureLibraryModel {
                 }
                 ClipboardHistoryModel.shared.refresh()
             }
-            self.actionFeedback.show(cards.count == 1 ? "Copied" : "\(cards.count) Items Copied")
+            self.actionFeedback.show(cards.count == 1 ? (original ? "Copied Original" : "Copied") : "\(cards.count) Items Copied")
         }
     }
 }
