@@ -111,6 +111,14 @@ struct LibraryClipCollection: View {
         if selected.count == 1, selected[0].clipEntry?.kind == .image { actions.formUnion([.edit, .copyOriginal]) }
         if selected.count == 1, selected[0].clipEntry?.kind == .snippet { actions.insert(.rename) }
         var items = CaptureLibraryAction.menu(selected: selected.count, allowing: actions, perform: perform)
+        // Beside Share…, as for captures: pictures as pictures, a text as the message.
+        if Rex.installed != nil, selected.allSatisfy({ $0.clipEntry != nil }),
+           let send = ClipboardRexSend(selected.compactMap(\.clipEntry)),
+           let share = items.firstIndex(where: { $0.title == CaptureLibraryAction.share.rawValue }) {
+            items.insert(LibraryMenuItem(title: "Send to Rex…", performOnCard: { card in
+                LibraryRexAgents.show(on: card) { library.sendClipsToRex(send, to: $0) }
+            }) {}, at: share + 1)
+        }
         if selected.count == 1, case .clip(let entry) = selected[0] {
             if entry.kind == .image {
                 items += [LibraryMenuItem(title: "Optimize", startsGroup: true) { clipboard.optimize(entry) },

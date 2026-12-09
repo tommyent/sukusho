@@ -212,6 +212,8 @@ struct RenderRexAgents {
             ("8-card-ended-picture-gone", [held(here, .failed("Its picture is gone."), "Look at this.")], false),
             ("8-card-ended-pane-closed", [held(codex, .closed, "Look at this.")], false),
             ("8-card-changing-message", [held(here, .work, "The arrow points at the button")], true),
+            ("12-card-clipboard-text", [held(here, .work, pictures: 0,
+                "error: cannot find 'RexOutbox' in scope\n\nWhy does the build fail here?")], false),
             ("8-cards-three-waiting", [held(here, .work, "First."), held(here, .turn, "Second, after the first."),
                                        held(mini, .reach, pictures: 2, "On the mini.")], false),
         ]

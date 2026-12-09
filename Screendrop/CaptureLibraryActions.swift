@@ -504,6 +504,23 @@ extension CaptureLibraryModel {
         }
     }
 
+    /// The Clipboard's Send to Rex… (sd-h6o3): image clips as copies of their own, as the Library's pictures go, and a
+    /// text clip as the message, with what was typed in the list after it.
+    func sendClipsToRex(_ send: ClipboardRexSend, to agent: RexAgent) {
+        guard Rex.installed != nil else { return }
+        let message = send.message(typed: rexMessage.trimmingCharacters(in: .whitespacesAndNewlines))
+        run("Sending to Rex…") {
+            do {
+                var pictures: [URL] = []
+                if case .pictures(let clips) = send { pictures = try clips.map { try $0.imageSnapshot() } }
+                try await RexOutbox.shared.submit(RexHeldSend(agent: agent, pictures: pictures, message: message))
+            } catch {
+                throw Rex.Failure("Couldn’t send to Rex: \(error.localizedDescription)")
+            }
+            self.rexMessage = ""
+        }
+    }
+
     /// The circle's list: sends the recording's Read line, and a message with it, to an agent in a Rex pane, now
     /// or once the agent is ready. `sent` runs once it is there or held, so the message stays for another try
     /// after a failure.

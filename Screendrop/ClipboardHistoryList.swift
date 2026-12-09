@@ -351,3 +351,28 @@ nonisolated struct LibraryDeletionPrompt {
         return parts.joined(separator: " ")
     }
 }
+
+/// What Send to Rex… sends for the chosen clips (sd-h6o3): image clips as pictures, in their order, and one plain-text
+/// clip or snippet as the message. Nil where it isn't offered: files, links, colours, several texts or a mix.
+nonisolated enum ClipboardRexSend: Equatable, Sendable {
+    case pictures([ClipboardEntry])
+    case text(String)
+
+    init?(_ entries: [ClipboardEntry]) {
+        if !entries.isEmpty, entries.allSatisfy({ $0.kind == .image && $0.imageURL != nil }) {
+            self = .pictures(entries)
+        } else if entries.count == 1, let entry = entries.first,
+                  entry.kind == .snippet || ClipboardList.textForm(of: entry) == .plain,
+                  let text = entry.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            self = .text(text)
+        } else {
+            return nil
+        }
+    }
+
+    /// The message that goes: a text clip's own text, then, after a blank line, what was typed in the list.
+    func message(typed: String) -> String {
+        guard case .text(let text) = self else { return typed }
+        return typed.isEmpty ? text : text + "\n\n" + typed
+    }
+}

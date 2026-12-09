@@ -1,7 +1,8 @@
 import Foundation
 import Testing
 
-/// What the Library offers for a capture: the inspector's action at the end of the kind row (sd-k8xx).
+/// What the Library offers for a capture or a clip: the inspector's action at the end of the kind row (sd-k8xx), and
+/// Send to Rex… for clips (sd-h6o3).
 @MainActor struct CaptureLibraryMenusTests {
     @Test func theInspectorsKindRowEndsInTrashForASavedCaptureAndAStarForAnother() {
         let saved = LibraryInspectorShelfAction(isSaved: true, busy: false)
@@ -11,5 +12,32 @@ import Testing
         // Off while the Library is at work on something else, as the row's buttons were.
         #expect(!LibraryInspectorShelfAction(isSaved: true, busy: true).isEnabled)
         #expect(!LibraryInspectorShelfAction(isSaved: false, busy: true).isEnabled)
+    }
+
+    private static func clip(_ kind: ClipboardEntryKind, _ text: String? = nil, image: String? = nil) -> ClipboardEntry {
+        ClipboardEntry(id: UUID().uuidString, kind: kind, text: text, title: nil,
+                       imageURL: image.map { URL(fileURLWithPath: "/tmp/\($0)") }, libraryPath: nil, byteSize: 0,
+                       pixelWidth: 0, pixelHeight: 0, sourceBundleID: nil, isRemote: false,
+                       firstCopiedAt: .now, lastCopiedAt: .now, timesCopied: 1, pinnedAt: nil)
+    }
+
+    @Test func picturesGoAsPicturesAndOnePlainTextAsTheMessage() {
+        let red = Self.clip(.image, image: "red.png"), blue = Self.clip(.image, image: "blue.png")
+        #expect(ClipboardRexSend([red]) == .pictures([red]))
+        #expect(ClipboardRexSend([blue, red]) == .pictures([blue, red]))
+        #expect(ClipboardRexSend([Self.clip(.text, "Why does the build fail?")]) == .text("Why does the build fail?"))
+        #expect(ClipboardRexSend([Self.clip(.snippet, "Review this and list the bugs.")]) == .text("Review this and list the bugs."))
+        // Not offered: files, links, colours, a picture with no kept image, empty text, several texts, a mix.
+        for entries in [[Self.clip(.files, "/tmp/a.pdf")], [Self.clip(.text, "https://example.com/a")], [Self.clip(.text, "#FF8800")],
+                        [Self.clip(.image)], [Self.clip(.text, "  \n")], [Self.clip(.text, "one"), Self.clip(.text, "two")],
+                        [red, Self.clip(.text, "and this")], []] {
+            #expect(ClipboardRexSend(entries) == nil, "offered for \(entries.map(\.kind))")
+        }
+    }
+
+    @Test func aTextClipGoesFirstAndWhatWasTypedFollows() {
+        #expect(ClipboardRexSend.text("The log").message(typed: "") == "The log")
+        #expect(ClipboardRexSend.text("The log").message(typed: "Why does it fail?") == "The log\n\nWhy does it fail?")
+        #expect(ClipboardRexSend.pictures([]).message(typed: "Look at this.") == "Look at this.")
     }
 }

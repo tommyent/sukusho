@@ -130,7 +130,7 @@ struct RexOutboxCard: View {
     private var goingIn: Bool { outbox.goingIn.contains(send.id) }
 
     private var subtitle: String {
-        let what = send.prompt != nil ? "Agent Prompt"
+        let what = send.prompt != nil ? "Agent Prompt" : send.pictures.isEmpty ? "Text"
             : send.pictures.count == 1 ? "1 picture" : "\(send.pictures.count) pictures"
         // Where it runs only when that's another Mac, as the list says it with its headings.
         return "\(send.agent.appName)\(send.agent.host.map { " on \($0)" } ?? "") · \(what)"
