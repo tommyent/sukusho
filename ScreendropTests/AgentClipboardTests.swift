@@ -44,7 +44,7 @@ struct AgentClipboardTests {
 
     // MARK: Order and paging
 
-    @Test func historyIsNewestCopiedFirstAndSavedIsItsOwnList() async throws {
+    @Test func historyIsNewestCopiedFirstWithSavedClipsAmongItAndSavedIsItsOwnList() async throws {
         let harness = try clipHarness()
         let a = try await record(harness, text("a"), at: start)
         try await record(harness, text("b"), at: start + 1)
@@ -56,15 +56,16 @@ struct AgentClipboardTests {
         try await store.moveToSaved(ids: [c], at: start + 11)
         try await store.addSnippet(title: "Sig", text: "snippet", at: start + 20)
 
-        // The popup's list: copied again goes to the top, saved clips and snippets aren't in it.
+        // The popup's list: copied again goes to the top, saved clips stay among the copies (the owner, 2026-12-09),
+        // snippets aren't in it.
         let history = await harness.call("clipboard_list")
-        #expect(previews(history) == ["d", "b"])
-        #expect(history.object["total"] as? Int == 2)
+        #expect(previews(history) == ["d", "a", "c", "b"])
+        #expect(history.object["total"] as? Int == 4)
+        #expect(clips(history).map { $0["saved"] as? Bool } == [false, true, true, false])
         // Saved: newest saved first.
         let saved = await harness.call("clipboard_list", ["saved": true])
         #expect(previews(saved) == ["c", "a"])
         #expect(clips(saved).allSatisfy { $0["saved"] as? Bool == true && $0["saved_at"] is String })
-        #expect(clips(history).allSatisfy { $0["saved"] as? Bool == false && $0["saved_at"] == nil })
     }
 
     @Test func kindsFollowThePopupsTypeMenu() async throws {

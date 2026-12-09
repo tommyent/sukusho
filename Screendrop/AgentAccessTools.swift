@@ -1244,11 +1244,13 @@ nonisolated enum AgentClips {
         static func < (a: Cursor, b: Cursor) -> Bool { (a.time, a.id) < (b.time, b.id) }
     }
 
-    /// The popup's list, newest first: the history by last copy, or Saved by when each was saved. Never snippets.
+    /// The popup's list, newest first: the history by last copy, saved clips among the copies as the popup has them
+    /// (the owner, 2026-12-09), or Saved by when each was saved. Never snippets.
     /// The type menu sorts by the same slice the row shows (`shown`), so the filter can't tell what lies past it.
     static func page(_ entries: [ClipboardEntry], filter: ClipboardFilter, saved: Bool, before: Cursor?, limit: Int)
         -> (clips: [ClipboardEntry], total: Int, next: Cursor?) {
-        let listed = entries.filter { $0.isArchived == saved && ClipboardList.matches(shown($0), filter: filter) }
+        let pool = saved ? entries.filter(\.isArchived) : ClipboardList.onClipboardPage(entries)
+        let listed = pool.filter { ClipboardList.matches(shown($0), filter: filter) }
             .map { (cursor: Cursor($0, saved: saved), entry: $0) }
             .sorted { $0.cursor > $1.cursor }
         let rest = listed.filter { item in before.map { item.cursor < $0 } ?? true }

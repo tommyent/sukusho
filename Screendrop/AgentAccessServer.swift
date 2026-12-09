@@ -223,7 +223,7 @@ nonisolated enum AgentToolCatalog {
              "What the owner copied, newest first, as Sukusho’s clipboard popup lists it: each clip’s kind, a short preview, source app, size, times copied and dates. Never the full text or the picture; clipboard_get has those. Pass `next_before` back as `before` for the next page." + clipboardAsks + clipboardUntrusted,
              schema(["kind": ["type": "string", "enum": AgentClips.kinds.map(\.rawValue),
                               "description": "The popup’s type menu. `text` includes code. Default all."],
-                     "saved": ["type": "boolean", "description": "Only the Saved clips, newest saved first. Default: the history, without them."],
+                     "saved": ["type": "boolean", "description": "Only the Saved clips, newest saved first. Default: the history, Saved clips included among the copies."],
                      "limit": integer("Clips per page. Default 50.", 1...100),
                      "before": string("`next_before` from the previous page.")]), readOnly: true),
         tool("clipboard_get", "Read a clip",
