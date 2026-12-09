@@ -101,6 +101,9 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
     @ObservationIgnored private var turns: [RexAgent.ID: Turn] = [:]
     /// Agents something is being sent to now: one send at a time goes into a pane.
     @ObservationIgnored private var trying: Set<RexAgent.ID> = []
+    /// Sends whose message is being changed on their card: each waits for the change, and so do its agent's later
+    /// sends.
+    @ObservationIgnored var editing: Set<RexHeldSend.ID> = []
     @ObservationIgnored private var polling: Task<Void, Never>?
 
     private struct Turn {
@@ -183,8 +186,13 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
     func tick() -> [Task<Void, Never>] {
         guard let rex = rex() else { return [] }
         var tasks: [Task<Void, Never>] = []
-        for send in sends where !send.waitingFor.ended && !trying.contains(send.agent.id) {
+        var paused: Set<RexAgent.ID> = []
+        for send in sends where !send.waitingFor.ended && !trying.contains(send.agent.id) && !paused.contains(send.agent.id) {
             let agent = send.agent.id
+            if editing.contains(send.id) {
+                paused.insert(agent)
+                continue
+            }
             trying.insert(agent)
             tasks.append(Task {
                 defer { trying.remove(agent) }

@@ -50,10 +50,13 @@ struct RexOutboxCard: View {
                     Image(systemName: "paperplane").frame(width: 18, height: 18)
                 }
                 VStack(alignment: .leading, spacing: DS.Space.xxs) {
-                    Text(ended ? "Couldn’t send to \(send.agent.name)" : "Waiting for \(send.agent.name)")
-                        .font(DS.TypeScale.cardTitle)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    // Only a long name is shortened, in its middle as the list does it, never the words before it.
+                    HStack(spacing: 0) {
+                        Text(ended ? "Couldn’t send to " : "Waiting for ").layoutPriority(1)
+                        Text(send.agent.name).truncationMode(.middle)
+                    }
+                    .font(DS.TypeScale.cardTitle)
+                    .lineLimit(1)
                     Text(subtitle)
                         .font(DS.TypeScale.secondary)
                         .foregroundStyle(.secondary)
@@ -130,8 +133,13 @@ struct RexOutboxCard: View {
                 isEditing = false
             }
             .onChange(of: isEditing) { _, editing in
-                if !editing { commit() }
+                // The send waits while its message is being changed, so it never goes with half a change.
+                if editing { outbox.editing.insert(send.id) } else {
+                    commit()
+                    outbox.editing.remove(send.id)
+                }
             }
+            .onDisappear { outbox.editing.remove(send.id) }
             .padding(.horizontal, DS.Space.m)
             .padding(.vertical, DS.Space.s)
             .background(.primary.opacity(isEditing || editing ? 0.08 : 0.04), in: .rect(cornerRadius: DS.Radius.m))

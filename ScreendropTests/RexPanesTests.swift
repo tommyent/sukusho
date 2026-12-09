@@ -712,6 +712,21 @@ import Testing
             "sent(returnPressed: true) third", "sent(returnPressed: true) second, changed",
         ])
 
+        // One whose message is being changed on its card waits for the change, and the agent's later ones with it.
+        try Self.set(Self.ready, "working", at: "3", in: folder)
+        for message in ["fourth", "fifth"] { try await outbox.submit(RexHeldSend(agent: agent, message: message)) }
+        let changing = try #require(outbox.sends.first?.id)
+        outbox.editing.insert(changing)
+        try Self.set(Self.ready, "done", at: "4", in: folder)
+        await Self.tick(outbox)
+        #expect(outbox.sends.map(\.message) == ["fourth", "fifth"])
+        #expect(try Self.typed(try calls()).count == 4)
+        outbox.changeMessage(of: changing, to: "fourth, changed")
+        outbox.editing.remove(changing)
+        await Self.tick(outbox)
+        #expect(outbox.sends.map(\.message) == ["fifth"])
+        #expect(try Self.typed(try calls()).suffix(2) == [#"input paste "fourth, changed""#, #"input key "enter""#])
+
         // A send is kept as it is: pictures, an Agent Prompt, the message, and what it waits for.
         let kept = [
             RexHeldSend(agent: Self.agent(Self.ready, host: "mini"), pictures: [URL(fileURLWithPath: "/tmp/a b.png")],
