@@ -235,6 +235,43 @@ import Testing
         ])
     }
 
+    @Test func anAgentPromptsReadLineNamesTheFolderWhereTheAgentIs() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let prompt = folder.appendingPathComponent("Login fails_906A6C_agent-prompt", isDirectory: true)
+        try FileManager.default.createDirectory(at: prompt, withIntermediateDirectories: true)
+        let line = RecordingAgentPromptPlan.readLine(prompt)
+
+        // On this Mac nothing is copied: the line names the folder where it is, and the message follows it.
+        try await rex.send(prompt: prompt, message: "Fix the second step.", to: Self.agent(Self.codex))
+        try await rex.send(prompt: prompt, message: "", to: Self.agent(Self.codex))
+        #expect(try Self.steps(try calls()) == [
+            "program_status", "input paste \((line + " Fix the second step.").debugDescription)",
+            "program_status", #"input key "enter""#,
+            "program_status", "input paste \(line.debugDescription)", "program_status", #"input key "enter""#,
+        ])
+
+        // An agent on another Mac gets the folder first, and its line names the copy there.
+        try await rex.send(prompt: prompt, message: "", to: Self.agent(Self.codex, host: "mini"))
+        let made = try calls()
+        let copy = try #require(made.first { $0.contains("cp") })
+        let there = String(try #require(copy.last).dropFirst())
+        #expect(copy == ["--autostart=false", "-S", "mini", "cp", "-s", Self.session, "-r", prompt.path, ":" + there])
+        #expect(there.hasPrefix("/tmp/sukusho-") && there.hasSuffix("-Login fails_906A6C_agent-prompt"))
+        // The agent's state is read before the copy too.
+        #expect(try Self.steps(made.filter { $0.contains("-b") }).suffix(5) == [
+            "program_status", "program_status",
+            "input paste \(RecordingAgentPromptPlan.readLine(URL(fileURLWithPath: there)).debugDescription)",
+            "program_status", #"input key "enter""#,
+        ])
+
+        // Nothing is copied to a Mac whose agent can't take it.
+        await #expect(throws: Rex.Failure("It’s waiting for your answer in Rex.")) {
+            try await rex.send(prompt: prompt, message: "hello", to: Self.agent(Self.asking, host: "mini"))
+        }
+        #expect(try calls().filter { $0.contains("cp") }.count == 1)
+    }
+
     @Test func nothingIsSentToAnAgentThatWaitsForAnAnswer() async throws {
         let (rex, calls, folder) = try Self.standIn()
         defer { try? FileManager.default.removeItem(at: folder) }

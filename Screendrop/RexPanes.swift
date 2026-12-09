@@ -347,10 +347,19 @@ nonisolated struct Rex: Sendable {
     /// Where the agent can read `file`: where it is for an agent on this Mac, a copy under `/tmp` on another.
     func place(_ file: URL, for agent: RexAgent) async throws -> String {
         guard let host = agent.host else { return file.path }
+        // Nothing is copied to a Mac whose agent can't take it now.
+        if let refusal = try await refusal(now: agent) { throw Failure(refusal) }
         let destination = Self.destination(for: file)
         let isFolder = (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
         _ = try await run(Self.copy(file, isFolder: isFolder, to: destination, host: host, session: agent.session))
         return destination
+    }
+
+    /// Sends an Agent Prompt's Read line, and a message with it. An agent on another Mac gets a copy of the
+    /// prompt's folder first, and the line names that copy.
+    func send(prompt folder: URL, message: String, to agent: RexAgent) async throws {
+        let line = RecordingAgentPromptPlan.readLine(URL(fileURLWithPath: try await place(folder, for: agent)))
+        try await send(text: message.isEmpty ? line : line + " " + message, to: agent)
     }
 
     /// Sends the agent a picture, a message or both, as if pasted into its prompt, and presses Return.
