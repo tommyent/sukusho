@@ -486,28 +486,8 @@ final class CloudUploader: NSObject {
     }
 
     nonisolated private static func performDelete(uploadID: String, creds: CloudCredentials) async throws {
-        let workerBase = normalizeWorkerURL(creds.workerURL)
-        let token = creds.uploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard CloudPreviewCache.isSafeID(uploadID), let url = URL(string: "\(workerBase)/api/upload/\(uploadID)") else {
-            throw CloudUploadError.invalidURL
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
-        request.timeoutInterval = 30
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-
-        let (responseData, response) = try await CloudTransport.data(for: request)
-
-        guard let http = response as? HTTPURLResponse else {
-            throw CloudUploadError.invalidResponse
-        }
-
-        guard http.statusCode == 200 else {
-            let body = String(data: responseData, encoding: .utf8) ?? ""
-            throw CloudUploadError.serverError(http.statusCode, body)
-        }
+        try await CloudUploadList.delete(uploadID: uploadID, workerBase: normalizeWorkerURL(creds.workerURL),
+                                         token: creds.uploadToken.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     // MARK: - Streaming Upload

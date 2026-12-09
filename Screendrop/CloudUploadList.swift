@@ -204,6 +204,23 @@ nonisolated enum CloudUploadList {
         return try decodeUpdatedUpload(data, id: id, password: password)
     }
 
+    /// DELETE /api/upload/:id: the upload's files, its row, its comments, likes and views. One the Worker answers 404
+    /// for is already gone (expired, or deleted from the other Mac), so it counts as deleted, as a comment's does (bug 9).
+    static func delete(uploadID: String, workerBase: String, token: String, session: URLSession = .shared) async throws {
+        guard CloudPreviewCache.isSafeID(uploadID), let url = URL(string: "\(workerBase)/api/upload/\(uploadID)") else {
+            throw CloudUploadError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        request.timeoutInterval = 30
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await CloudTransport.data(for: request, session: session)
+        guard let http = response as? HTTPURLResponse else { throw CloudUploadError.invalidResponse }
+        guard http.statusCode == 200 || http.statusCode == 404 else {
+            throw CloudUploadError.serverError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        }
+    }
+
     static func shouldApplySettingsReply(from worker: String?, currentWorker: String?, password: String??) throws -> Bool {
         guard worker != currentWorker else { return true }
         if password != nil { throw CloudUploadError.passwordChangeWorkerChanged }
@@ -331,6 +348,7 @@ enum CloudUploadError: LocalizedError {
     case serverError(Int, String)
     case invalidResponse
     case listUnavailable
+    case otherWorker
     case shareSettingsUnavailable
     case passwordUnsupported
     case passwordChangeUnconfirmed
@@ -362,6 +380,8 @@ enum CloudUploadError: LocalizedError {
             "Invalid response from server."
         case .listUnavailable:
             "This Worker can't list uploads yet. Update it to manage every upload from the Library."
+        case .otherWorker:
+            "This capture was shared through a different Worker than the one in Settings › Cloud. To delete it, set Settings › Cloud to that Worker."
         case .commentsUnavailable:
             "This Worker can’t list comments yet. Update it to read your share pages’ comments in the Library."
         case .likesUnavailable:
