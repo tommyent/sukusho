@@ -85,8 +85,13 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// Waiting sends, oldest first, and those whose wait ended, kept for Take Back.
-    private(set) var sends: [RexHeldSend] = []
+    private(set) var sends: [RexHeldSend] = [] {
+        didSet { if sends != oldValue { keep(after: oldValue) } }
+    }
 
+    /// Where the sends are written down, each with a copy of its pictures, so they wait across a quit; nil keeps
+    /// them in memory only.
+    @ObservationIgnored private let folder: URL?
     @ObservationIgnored private let rex: () -> Rex?
     @ObservationIgnored private let interval: Duration
     @ObservationIgnored private let turnFallback: Duration
@@ -107,14 +112,26 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
 
     /// `interval`: how often waiting agents are read; zero for none (tests read with `tick`). `turnFallback`: how
     /// long after a Return an agent that never reports a change of state counts as done with its turn: each agent
-    /// read live reported working within 25 ms of Return.
+    /// read live reported working within 25 ms of Return. `folder`: where the sends wait across a quit; those
+    /// written there before are read back, and their waiting goes on.
     init(rex: @escaping () -> Rex? = { .installed }, interval: Duration = .seconds(2),
-         turnFallback: Duration = .seconds(10), tell: @escaping (RexHeldSend, News) -> Void = { _, _ in }) {
+         turnFallback: Duration = .seconds(10), folder: URL? = nil,
+         tell: @escaping (RexHeldSend, News) -> Void = { _, _ in }) {
         self.rex = rex
         self.interval = interval
         self.turnFallback = turnFallback
+        self.folder = folder
         self.tell = tell
+        if let list = folder.map({ $0.appendingPathComponent(Self.listName) }),
+           let data = try? Data(contentsOf: list) {
+            do { sends = try JSONDecoder().decode([RexHeldSend].self, from: data) } catch {
+                print("Rex outbox: couldn't read the waiting sends in \(list.path): \(error)")
+            }
+        }
+        startPolling()
     }
+
+    private static let listName = "sends.json"
 
     /// Sends it now to an agent that's ready, as Send did before; else holds it, saying what it waits for. Throws
     /// only when it went wrong at once (a closed pane too), and then nothing is kept.
@@ -190,15 +207,69 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
     private func hold(_ send: RexHeldSend) {
         // In the order they were made, for one agent: one sent while an older one was still being tried is held
         // first.
+        if !send.pictures.isEmpty, let kept = keptFolder(of: send.id) {
+            // Copies for after a quit: the pictures themselves are temporary files, which macOS clears after a
+            // few days unused. The paths that go stay the temporary ones, which outlive the send, as an agent
+            // that keeps a path as text reads the file later.
+            do {
+                try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
+                for (index, picture) in send.pictures.enumerated() {
+                    try FileManager.default.copyItem(at: picture, to: Self.copy(of: picture, at: index, in: kept))
+                }
+            } catch {
+                print("Rex outbox: couldn't keep the pictures of a waiting send: \(error)")
+            }
+        }
         sends.insert(send, at: sends.firstIndex { $0.agent.id == send.agent.id && $0.made > send.made } ?? sends.count)
         tell(send, .waiting)
-        guard polling == nil, interval > .zero else { return }
+        startPolling()
+    }
+
+    /// Reads waiting agents until none waits.
+    private func startPolling() {
+        guard polling == nil, interval > .zero, sends.contains(where: { !$0.waitingFor.ended }) else { return }
         polling = Task {
             while sends.contains(where: { !$0.waitingFor.ended }) {
                 try? await Task.sleep(for: interval)
                 tick()
             }
             polling = nil
+        }
+    }
+
+    /// Where a send's pictures are kept across a quit.
+    private func keptFolder(of id: RexHeldSend.ID) -> URL? {
+        folder?.appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+
+    private static func copy(of picture: URL, at index: Int, in folder: URL) -> URL {
+        folder.appendingPathComponent("\(index + 1)-\(picture.lastPathComponent)")
+    }
+
+    /// Writes the sends down, and deletes the copies kept for those that went or were taken back.
+    private func keep(after old: [RexHeldSend]) {
+        guard let folder else { return }
+        let files = FileManager.default
+        for gone in old where !sends.contains(where: { $0.id == gone.id }) {
+            if let kept = keptFolder(of: gone.id), files.fileExists(atPath: kept.path) { try? files.removeItem(at: kept) }
+        }
+        do {
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            try JSONEncoder().encode(sends).write(to: folder.appendingPathComponent(Self.listName), options: .atomic)
+        } catch {
+            print("Rex outbox: couldn't write the waiting sends down: \(error)")
+        }
+    }
+
+    /// A picture cleared from where it waited goes back there from its kept copy.
+    private func restorePictures(of send: RexHeldSend) {
+        guard let kept = keptFolder(of: send.id) else { return }
+        let files = FileManager.default
+        for (index, picture) in send.pictures.enumerated() where !files.fileExists(atPath: picture.path) {
+            let copy = Self.copy(of: picture, at: index, in: kept)
+            guard files.fileExists(atPath: copy.path) else { continue }
+            try? files.createDirectory(at: picture.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? files.copyItem(at: copy, to: picture)
         }
     }
 
@@ -238,7 +309,8 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
 
     private func deliver(_ send: RexHeldSend, with rex: Rex, hold: Bool) async throws -> Bool {
         // A file gone while the send waited (a recording moved to the Trash takes its Agent Prompt along) would
-        // reach the agent as a path to nothing.
+        // reach the agent as a path to nothing; a picture macOS cleared has its kept copy.
+        restorePictures(of: send)
         let files = FileManager.default
         if let folder = send.prompt, !files.fileExists(atPath: folder.path) { throw Rex.Failure("Its Agent Prompt is gone.") }
         if send.pictures.contains(where: { !files.fileExists(atPath: $0.path) }) { throw Rex.Failure("Its picture is gone.") }

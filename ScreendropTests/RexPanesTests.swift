@@ -525,10 +525,17 @@ import Testing
     }
 
     /// An outbox that reads its agents only when a test ticks it.
-    @MainActor private static func outbox(_ rex: Rex, _ told: Told, turnFallback: Duration = .seconds(60)) -> RexOutbox {
-        RexOutbox(rex: { rex }, interval: .zero, turnFallback: turnFallback) { send, news in
+    @MainActor private static func outbox(_ rex: Rex, _ told: Told, turnFallback: Duration = .seconds(60),
+                                          kept: URL? = nil) -> RexOutbox {
+        RexOutbox(rex: { rex }, interval: .zero, turnFallback: turnFallback, folder: kept) { send, news in
             told.news.append("\(news) \(send.message)")
         }
+    }
+
+    /// What a folder holds, as paths inside it.
+    private static func contents(of folder: URL) -> [String] {
+        let all = FileManager.default.enumerator(atPath: folder.path)?.allObjects as? [String] ?? []
+        return all.sorted()
     }
 
     @MainActor private static func tick(_ outbox: RexOutbox) async {
@@ -809,6 +816,62 @@ import Testing
         try Self.set(Self.ready, "done", at: "2", in: folder)
         await Self.tick(outbox)
         #expect(try Self.typed(try calls()) == [#"input paste "first""#, #"input key "enter""#])
+    }
+
+    @Test @MainActor func waitingSendsAndTheirPicturesAreKeptAcrossAQuit() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let kept = folder.appendingPathComponent("Rex Outbox", isDirectory: true)
+        let picture = folder.appendingPathComponent("snapshot/shot.png")
+        try FileManager.default.createDirectory(at: picture.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("PNG".utf8).write(to: picture)
+        let prompt = folder.appendingPathComponent("Login fails_agent-prompt", isDirectory: true)
+        try FileManager.default.createDirectory(at: prompt, withIntermediateDirectories: true)
+        try Data().write(to: prompt.appendingPathComponent("prompt.md"))
+        try Self.set(Self.ready, "working", at: "1", in: folder)
+
+        let before = Self.outbox(rex, Told(), kept: kept)
+        try await before.submit(RexHeldSend(agent: Self.agent(Self.ready), pictures: [picture], message: "look"))
+        try await before.submit(RexHeldSend(agent: Self.agent(Self.ready), prompt: prompt, message: "read"))
+        let picked = try #require(before.sends.first)
+        // Written down, the picture copied beside it; an Agent Prompt keeps only its folder's path.
+        #expect(Self.contents(of: kept) == [picked.id.uuidString, "\(picked.id.uuidString)/1-shot.png", "sends.json"])
+
+        // Sukusho quits; macOS clears the temporary picture; Sukusho opens again, and the sends are back.
+        try FileManager.default.removeItem(at: picture.deletingLastPathComponent())
+        let told = Told()
+        let after = Self.outbox(rex, told, kept: kept)
+        #expect(after.sends == before.sends)
+        // Its agent done, the picture goes from where it was, back from its copy, and the copies go.
+        try Self.set(Self.ready, "done", at: "2", in: folder)
+        await Self.tick(after)
+        #expect(told.news == ["sent(returnPressed: true) look"])
+        #expect(try Self.typed(try calls()).first == #"input paste "\#(picture.path)""#)
+        #expect(try Data(contentsOf: picture) == Data("PNG".utf8))
+        #expect(Self.contents(of: kept) == ["sends.json"])
+        #expect(Self.outbox(rex, Told(), kept: kept).sends.map(\.message) == ["read"])
+    }
+
+    @Test @MainActor func aSendTakenBackOrSentNowLeavesNothingKept() async throws {
+        let (rex, _, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let kept = folder.appendingPathComponent("Rex Outbox", isDirectory: true)
+        let picture = folder.appendingPathComponent("shot.png")
+        try Data("PNG".utf8).write(to: picture)
+        try Self.set(Self.ready, "working", at: "1", in: folder)
+        let outbox = Self.outbox(rex, Told(), kept: kept)
+        try await outbox.submit(RexHeldSend(agent: Self.agent(Self.ready), pictures: [picture], message: "back"))
+        try await outbox.submit(RexHeldSend(agent: Self.agent(Self.ready), pictures: [picture], message: "now"))
+        #expect(Self.contents(of: kept).count == 5)
+
+        let ids = outbox.sends.map(\.id)
+        outbox.takeBack(try #require(ids.first))
+        #expect(Self.contents(of: kept) == [ids[1].uuidString, "\(ids[1].uuidString)/1-shot.png", "sends.json"])
+        try await outbox.sendNow(ids[1])
+        #expect(Self.contents(of: kept) == ["sends.json"])
+        #expect(Self.outbox(rex, Told(), kept: kept).sends.isEmpty)
+        // The picture itself stays where the agent was told it is.
+        #expect(FileManager.default.fileExists(atPath: picture.path))
     }
 
     @Test @MainActor func anAgentWaitingForAnAnswerOrStoppedWithAnErrorCanBePicked() {

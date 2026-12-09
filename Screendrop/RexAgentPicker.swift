@@ -236,8 +236,10 @@ extension CaptureTextFeedbackPresenter {
 }
 
 extension RexOutbox {
-    /// Send to Rex's sends, told with a toast: held, gone in, or no longer waiting.
-    static let shared = RexOutbox(tell: { send, news in
+    /// Send to Rex's sends, told with a toast: held, gone in, or no longer waiting. They wait across a quit in the
+    /// app's own support folder, Sukusho Dev's for Sukusho Dev.
+    static let shared = RexOutbox(folder: ScreendropStorage.applicationSupportDirectory.appendingPathComponent(
+        "Rex Outbox", isDirectory: true), tell: { send, news in
         let toast = CaptureTextFeedbackPresenter.shared
         let reason = send.waitingFor.reason(for: send.agent)
         switch news {
