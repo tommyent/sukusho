@@ -67,6 +67,17 @@ struct CloudLinksTests {
         }
     }
 
+    /// A Worker address saved with its scheme's own port is the same Worker as the links it hands out, which leave
+    /// that port out; another port is another Worker.
+    @Test func aWorkerSavedWithItsDefaultPortOwnsItsLinks() {
+        #expect(CloudUploadList.replacementID(of: "https://share.example.com/shot1", workerBase: "https://share.example.com:443") == "shot1")
+        #expect(CloudUploadList.replacementID(of: "https://share.example.com:443/shot1", workerBase: "https://share.example.com") == "shot1")
+        #expect(CloudUploadList.replacementID(of: "http://localhost/shot1", workerBase: "http://localhost:80") == "shot1")
+        #expect(CloudUploadList.replacementID(of: "https://share.example.com/shot1", workerBase: "https://share.example.com:8443") == nil)
+        #expect(CloudUploadList.goneLinks(["https://share.example.com/shot1"], listed: [], workerBase: "https://share.example.com:443")
+                == ["https://share.example.com/shot1"])
+    }
+
     // MARK: Bug 10
 
     /// A screenshot's link and a clip's link whose uploads the complete list no longer has go; live ones, links on

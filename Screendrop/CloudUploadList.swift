@@ -333,9 +333,11 @@ nonisolated enum CloudUploadList {
 
     /// A saved link may belong to a previously configured Worker.
     static func replacementID(of link: String?, workerBase: String?) -> String? {
+        // The Worker's links leave out its scheme's own port, which an address in Settings may spell out.
+        func port(_ url: URL) -> Int? { url.port ?? ["https": 443, "http": 80][url.scheme?.lowercased() ?? ""] }
         guard let link, let workerBase, let url = URL(string: link), let base = URL(string: workerBase),
               url.scheme?.lowercased() == base.scheme?.lowercased(),
-              url.host?.lowercased() == base.host?.lowercased(), url.port == base.port,
+              url.host?.lowercased() == base.host?.lowercased(), port(url) == port(base),
               let id = uploadID(of: link), CloudPreviewCache.isSafeID(id), url.path == "/" + id else { return nil }
         return id
     }
