@@ -476,6 +476,9 @@ extension CaptureLibraryModel {
         }
     }
 
+    /// Why a Send to Rex can't start now: one thing at a time, and the Library is at work on another.
+    var rexBusy: String? { operationTitle.map { "The Library is busy: \($0)" } }
+
     /// The circle's list: sends the recording's Read line, and a message with it, to an agent in a Rex pane.
     /// `sent` runs once it is there, so the message stays for another try after a failure.
     func sendAgentPrompt(_ item: CaptureLibraryItem, message: String, to agent: RexAgent, sent: @escaping @MainActor () -> Void) {

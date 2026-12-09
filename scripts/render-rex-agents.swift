@@ -97,14 +97,16 @@ struct RenderRexAgents {
         NSApplication.shared.setActivationPolicy(.prohibited)
         NSApplication.shared.finishLaunching()
         let none: RexAgent.ID? = nil
-        let states: [(name: String, hosts: [RexAgentList.Host], picked: RexAgent.ID?, message: String)] = [
-            ("1-thirteen-agents", thirteen, none, ""),
+        let states: [(name: String, hosts: [RexAgentList.Host], picked: RexAgent.ID?, message: String, busy: String?)] = [
+            ("1-thirteen-agents", thirteen, none, "", nil),
             ("2-picked-with-message", thirteen, thirteen[0].agents[1].id,
-             "The arrow points at the button that does nothing. Find out why and fix it, then tell me what it was."),
-            ("3-no-agents", [.init(label: nil), .init(label: "mini")], none, ""),
+             "The arrow points at the button that does nothing. Find out why and fix it, then tell me what it was.", nil),
+            ("3-no-agents", [.init(label: nil), .init(label: "mini")], none, "", nil),
             ("4-a-mac-that-didnt-answer", [.init(label: nil, agents: Array(thirteen[0].agents.prefix(2))),
-                                           .init(label: "mini", failure: "Rex didn't answer.")], none, ""),
-            ("5-more-than-fit", twentyOne, none, ""),
+                                           .init(label: "mini", failure: "Rex didn't answer.")], none, "", nil),
+            ("5-more-than-fit", twentyOne, none, "", nil),
+            ("6-library-busy", thirteen, thirteen[0].agents[1].id, "Compare these.",
+             "The Library is busy: Uploading 2 of 3…"),
         ]
         var written = 0
         for dark in [false, true] {
@@ -112,7 +114,8 @@ struct RenderRexAgents {
             for state in states {
                 // No Rex is asked: the list stays as given.
                 let list = RexAgentList(rex: { nil }, hosts: state.hosts)
-                let view = RexAgentPicker(message: .constant(state.message), picked: state.picked, list: list) { _ in }
+                let view = RexAgentPicker(message: .constant(state.message), busy: state.busy, picked: state.picked,
+                                          list: list) { _ in }
                     .background(dark ? Color(white: 0.16) : Color(white: 0.96))
                     .padding(20)
                     .background(dark ? Color(white: 0.08) : Color(white: 0.80))

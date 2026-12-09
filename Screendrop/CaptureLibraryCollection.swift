@@ -1036,7 +1036,7 @@ struct AgentPromptCardMark: View {
                 .disabled(model.isBusy)
                 .help(state.help)
                 .popover(isPresented: $showsRexAgents, arrowEdge: .bottom) {
-                    RexAgentPicker(message: $rexMessage) { agent in
+                    RexAgentPicker(message: $rexMessage, busy: model.rexBusy) { agent in
                         showsRexAgents = false
                         model.sendAgentPrompt(item, message: rexMessage, to: agent) { rexMessage = "" }
                     }

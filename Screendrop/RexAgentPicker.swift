@@ -7,17 +7,21 @@ struct RexAgentPicker: View {
     /// Kept by the host, so a message survives a send that failed.
     @Binding var message: String
     let list: RexAgentList
+    /// Why nothing can be sent just now, such as the Library at work on something else: Send is off, the list
+    /// stays open, and this line says why.
+    let busy: String?
     let onSend: (RexAgent) -> Void
 
     @State private var pickedID: RexAgent.ID?
     @FocusState private var isMessageFocused: Bool
 
     /// `picked` and `list` are for drawings: in the app nothing is picked and the list is the shared one.
-    init(message: Binding<String>, picked: RexAgent.ID? = nil, list: RexAgentList? = nil,
+    init(message: Binding<String>, busy: String? = nil, picked: RexAgent.ID? = nil, list: RexAgentList? = nil,
          onSend: @escaping (RexAgent) -> Void) {
         _message = message
         _pickedID = State(initialValue: picked)
         self.list = list ?? .shared
+        self.busy = busy
         self.onSend = onSend
     }
 
@@ -85,12 +89,19 @@ struct RexAgentPicker: View {
                     .onSubmit(send)
                 Button("Send", action: send)
                     .buttonStyle(.borderedProminent)
-                    .disabled(picked == nil)
-                    .help(picked == nil
+                    .disabled(picked == nil || busy != nil)
+                    .help(busy ?? (picked == nil
                         ? "Pick an agent first"
-                        : "Put it in that agent’s prompt with your message and press Return there")
+                        : "Put it in that agent’s prompt with your message and press Return there"))
             }
             .padding(.horizontal, DS.Space.m)
+            if let busy {
+                Text(busy)
+                    .font(DS.TypeScale.secondary)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, DS.Space.m)
+            }
         }
         .padding(DS.Space.m)
         .frame(width: 340)
@@ -99,7 +110,7 @@ struct RexAgentPicker: View {
     }
 
     private func send() {
-        guard let picked else { return }
+        guard let picked, busy == nil else { return }
         onSend(picked)
     }
 }
