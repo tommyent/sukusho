@@ -681,9 +681,11 @@ private struct AnnotationEditorContent: View {
             defer { isSendingToRex = false }
             do {
                 let resultURL = try await model.commitEdits() ?? sourceURL
+                // What the owner copied to paste for the agent stays on the clipboard.
                 _ = await ScreenshotPreviewStack.shared.applyAnnotation(
                     originalURL: sourceURL,
-                    historyURL: resultURL
+                    historyURL: resultURL,
+                    updatesClipboard: false
                 )
                 // The agent gets a copy of its own, never the Library's file.
                 let copy = try ClipboardFiles.withClipboardSnapshots(of: [resultURL]) { $0[0] }
