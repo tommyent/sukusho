@@ -1,8 +1,8 @@
 import Foundation
 import Testing
 
-/// What the Library offers for a capture or a clip: the inspector's action at the end of the kind row (sd-k8xx), and
-/// Send to Rex… for clips (sd-h6o3).
+/// What the Library offers for a capture or a clip: the inspector's action at the end of the kind row (sd-k8xx), Send
+/// to Rex… for clips (sd-h6o3), and a recording's own menu items, Send to Rex… among them (sd-zgar).
 @MainActor struct CaptureLibraryMenusTests {
     @Test func theInspectorsKindRowEndsInTrashForASavedCaptureAndAStarForAnother() {
         let saved = LibraryInspectorShelfAction(isSaved: true, busy: false)
@@ -39,5 +39,23 @@ import Testing
         #expect(ClipboardRexSend.text("The log").message(typed: "") == "The log")
         #expect(ClipboardRexSend.text("The log").message(typed: "Why does it fail?") == "The log\n\nWhy does it fail?")
         #expect(ClipboardRexSend.pictures([]).message(typed: "Look at this.") == "Look at this.")
+    }
+
+    @Test func aRecordingsSendToRexComesRightAfterExportBugReport() {
+        #expect(RecordingMenuItem.menu(hasSession: true, hasBugReport: true, rexInstalled: true)
+            == [.exportGIF, .exportBugReport, .sendToRex, .exportGuide, .showBugReport])
+        #expect(RecordingMenuItem.menu(hasSession: true, hasBugReport: false, rexInstalled: true)
+            == [.exportGIF, .exportBugReport, .sendToRex, .exportGuide])
+        #expect(RecordingMenuItem.menu(hasSession: true, hasBugReport: true, rexInstalled: false)
+            == [.exportGIF, .exportBugReport, .exportGuide, .showBugReport])
+        // A bare movie, with no recording session, has no bug report to send.
+        #expect(RecordingMenuItem.menu(hasSession: false, hasBugReport: false, rexInstalled: true) == [.exportGIF])
+        #expect(RecordingMenuItem.sendToRex.rawValue == "Send to Rex…")
+    }
+
+    @Test func aMissingOrOutOfDateBugReportIsExportedBeforeItIsSent() {
+        #expect(RecordingMenuItem.exportsBeforeSending(hasBugReport: false, stale: false))
+        #expect(RecordingMenuItem.exportsBeforeSending(hasBugReport: true, stale: true))
+        #expect(!RecordingMenuItem.exportsBeforeSending(hasBugReport: true, stale: false))
     }
 }

@@ -23,3 +23,29 @@ nonisolated struct LibraryInspectorShelfAction: Equatable, Sendable {
                   isDestructive: isSaved, isEnabled: !busy)
     }
 }
+
+/// A recording's own items in its right-click menu, after Export…, in their order (sd-zgar).
+nonisolated enum RecordingMenuItem: String, CaseIterable, Sendable {
+    case exportGIF = "Export as GIF…"
+    case exportBugReport = "Export Bug Report"
+    /// Its bug report's Read line, as the Agent Prompt circle sends it.
+    case sendToRex = "Send to Rex…"
+    case exportGuide = "Export How-To Guide"
+    case showBugReport = "Show Bug Report in Finder"
+
+    /// `hasSession`: a recording package, not a bare movie, which has no bug report.
+    static func menu(hasSession: Bool, hasBugReport: Bool, rexInstalled: Bool) -> [Self] {
+        allCases.filter { item in
+            switch item {
+            case .exportGIF: true
+            case .exportBugReport, .exportGuide: hasSession
+            case .sendToRex: hasSession && rexInstalled
+            case .showBugReport: hasSession && hasBugReport
+            }
+        }
+    }
+
+    /// Whether Send to Rex… exports the bug report before it sends it: there's none yet, or the recording was edited
+    /// since.
+    static func exportsBeforeSending(hasBugReport: Bool, stale: Bool) -> Bool { !hasBugReport || stale }
+}
