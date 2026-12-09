@@ -163,11 +163,14 @@ enum RecordingAgentPromptExport {
     /// After a successful export: the Read line for an agent outside Rex (Rex's
     /// Insert Sukusho Prompt reads latest.json), the "ready to paste" chime
     /// (Sounds/AgentPromptReady.mp3), and the Library's card marks. With `reveals`,
-    /// Finder shows the bug report to send to a person; an agent's export leaves Finder alone.
-    static func finished(_ folder: URL, reveals: Bool = true) {
-        copyReadLine(folder)
-        if ScreendropPreferences.playSounds { NSSound(named: "AgentPromptReady")?.play() }
-        AccessibilityNotification.Announcement("Bug report saved, prompt copied").post()
+    /// Finder shows the bug report to send to a person; an agent's export leaves Finder alone. Without
+    /// `copiesReadLine`, as for Send to Rex, which sends the line itself, the clipboard and the chime are left alone.
+    static func finished(_ folder: URL, reveals: Bool = true, copiesReadLine: Bool = true) {
+        if copiesReadLine {
+            copyReadLine(folder)
+            if ScreendropPreferences.playSounds { NSSound(named: "AgentPromptReady")?.play() }
+        }
+        AccessibilityNotification.Announcement(copiesReadLine ? "Bug report saved, prompt copied" : "Bug report saved").post()
         AgentPromptIndex.shared.reload()
         let page = folder.appendingPathComponent(RecordingSteps.reportFolder, isDirectory: true)
             .appendingPathComponent(RecordingSteps.Format.bugReport.fileName + ".html")

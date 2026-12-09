@@ -457,7 +457,7 @@ extension CaptureLibraryModel {
         }
     }
 
-    private func writeAgentPrompt(_ session: RecordingSession, id: String, reveals: Bool = true,
+    private func writeAgentPrompt(_ session: RecordingSession, id: String, reveals: Bool = true, copiesReadLine: Bool = true,
                                   shouldPublish: @escaping @MainActor @Sendable () -> Bool = { true }) async throws -> URL {
         let document = try RecordingSessionRenderer.documentForDelivery(for: session)
         let export = AgentPromptExportProgress(id: id)
@@ -469,7 +469,7 @@ extension CaptureLibraryModel {
             Task { @MainActor in export.progress = progress }
         }
         guard shouldPublish() else { throw AgentApprovalEnded() }
-        RecordingAgentPromptExport.finished(folder, reveals: reveals)
+        RecordingAgentPromptExport.finished(folder, reveals: reveals, copiesReadLine: copiesReadLine)
         savedAgentPrompt = folder
         // Outside the operation, so the Library isn't busy while the mark shows.
         Task {
@@ -531,7 +531,7 @@ extension CaptureLibraryModel {
 
     /// A recording's right-click Send to Rex… (sd-zgar): its bug report's Read line, as the circle sends it, and the
     /// list's message. Where it has no bug report yet, or one older than its last edit, the report is exported first,
-    /// without Finder.
+    /// without Finder, and without the clipboard, which keeps what the owner copied (Sol's review).
     func sendBugReport(_ item: CaptureLibraryItem, to agent: RexAgent) {
         guard Rex.installed != nil, let session = item.session else { return }
         let message = rexMessage.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -539,7 +539,7 @@ extension CaptureLibraryModel {
         let exports = RecordingMenuItem.exportsBeforeSending(hasBugReport: current != nil,
                                                              stale: AgentPromptIndex.shared.state(for: item) == .stale)
         run(exports ? "Exporting bug report…" : "Sending to Rex…") {
-            let folder = exports ? try await self.writeAgentPrompt(session, id: item.id, reveals: false) : current
+            let folder = exports ? try await self.writeAgentPrompt(session, id: item.id, reveals: false, copiesReadLine: false) : current
             guard let folder else { return }
             self.operationTitle = "Sending to Rex…"
             do {
