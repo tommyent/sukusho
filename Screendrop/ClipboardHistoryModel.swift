@@ -406,7 +406,8 @@ final class ClipboardHistoryModel {
     /// capture stars the capture instead, never itself (`ClipboardList.starChange`). One Undo for all of it.
     func moveToSaved(_ entries: [ClipboardEntry]) {
         let change = ClipboardList.starChange(entries, saving: true)
-        let captureUndo = CaptureLibraryModel.shared.saveCaptures([], screenshots: Self.historyIDs(change.captures))
+        let targets = Self.libraryTargets(change.captures)
+        let captureUndo = CaptureLibraryModel.shared.saveCaptures(targets.items, screenshots: targets.screenshots)
         let ids = change.clips.map(\.id)
         guard !ids.isEmpty, let store else { return registerSavedUndo([captureUndo], saved: true) }
         let date = Date()
@@ -436,7 +437,8 @@ final class ClipboardHistoryModel {
     /// off, and its own too where it has one from before.
     func removeFromSaved(_ entries: [ClipboardEntry]) {
         let change = ClipboardList.starChange(entries, saving: false)
-        let captureUndo = CaptureLibraryModel.shared.unsaveCaptures([], screenshots: Self.historyIDs(change.captures))
+        let targets = Self.libraryTargets(change.captures)
+        let captureUndo = CaptureLibraryModel.shared.unsaveCaptures(targets.items, screenshots: targets.screenshots)
         let marks = Dictionary(grouping: change.clips) { $0.pinnedAt! }.mapValues { $0.map(\.id) }
         guard !marks.isEmpty, let store else { return registerSavedUndo([captureUndo], saved: false) }
         enqueueSavedChange { [weak self] in
@@ -468,11 +470,18 @@ final class ClipboardHistoryModel {
 
     /// The star on a clip's card, row or inspector.
     func toggleSaved(_ entry: ClipboardEntry) {
-        if entry.isSaved { removeFromSaved([entry]) } else { moveToSaved([entry]) }
+        switch ClipboardList.starToggle(of: entry) {
+        case true?: moveToSaved([entry])
+        case false?: removeFromSaved([entry])
+        case nil: break
+        }
     }
 
-    private static func historyIDs(_ captures: [LinkedCapture]) -> Set<UUID> {
-        Set(captures.compactMap { UUID(uuidString: $0.id) })
+    /// The Library's own form of these captures: a screenshot by its History row, a recording as the Library lists it.
+    private static func libraryTargets(_ captures: [LinkedCapture]) -> (items: [CaptureLibraryItem], screenshots: Set<UUID>) {
+        let screenshots = Set(captures.compactMap { UUID(uuidString: $0.id) })
+        let others = Set(captures.map(\.id)).subtracting(screenshots.map(\.uuidString))
+        return (CaptureLibraryModel.shared.items.filter { others.contains($0.id) }, screenshots)
     }
 
     /// One Undo step for every part a star change reached, registered once the last part is done.

@@ -188,6 +188,21 @@ nonisolated enum ClipboardList {
         entry.isCaptureRow ? entry.capture : nil
     }
 
+    /// What ⌘., the ⌘K menu's star item and a clip's star do to the star it shows: add it (true) or take it off
+    /// (false); nil for a snippet, which has none.
+    static func starToggle(of entry: ClipboardEntry) -> Bool? {
+        entry.kind == .snippet ? nil : !entry.isSaved
+    }
+
+    /// What the popup's list says when it has no rows.
+    static func emptyMessage(filter: ClipboardFilter, query: String, hasLoaded: Bool, historyOn: Bool) -> String {
+        if !hasLoaded { return "Loading…" }
+        if !historyOn { return "Clipboard history is off. Turn it on in Settings › Clipboard." }
+        if !query.isEmpty { return "No matches." }
+        return filter == .saved ? "Nothing saved yet. Press ⌘. on an entry, or star a capture in the Library, to keep it here."
+            : "Nothing here yet. Copy something."
+    }
+
     /// What Add to Saved (`saving`) or Remove from Saved changes for these clips. A copy of a Library capture stars the
     /// capture and never itself: one star, kept by the capture (the owner, 2026-12-09). Any other clip keeps its own.
     /// Taking the star off a linked clip saved before then clears both.

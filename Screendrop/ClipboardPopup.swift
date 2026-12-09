@@ -329,7 +329,8 @@ final class ClipboardPopupPresenter {
         // ⇧⌘C: the clip as it was first copied, before it was optimized.
         case (kVK_ANSI_C, [.command, .shift]): deliver(state.selected.map(ClipboardHistoryModel.shared.original), as: .copy)
         case (kVK_Return, [.control, .command]): deliver(state.selected, as: .pastePlain)
-        case (kVK_ANSI_Period, [.command]): if let entry = state.selected { ClipboardHistoryModel.shared.moveToSaved([entry]) }
+        // ⌘. adds the star the row shows or takes it off: a capture's, for a capture or a copy of one.
+        case (kVK_ANSI_Period, [.command]): if let entry = state.selected { ClipboardHistoryModel.shared.toggleSaved(entry) }
         // A ★ Saved capture is deleted in the Library, not here.
         case (kVK_ANSI_X, [.control]), (kVK_Delete, [.command]): if let entry = state.selected, !entry.isCaptureRow { confirmDelete(entry) }
         case (kVK_ANSI_K, [.command]): showActions()
@@ -372,8 +373,8 @@ final class ClipboardPopupPresenter {
             addMenuItem(to: menu, "Paste as Plain Text", "\r", [.control, .command]) { [weak self] in self?.deliver(entry, as: .pastePlain) }
         }
         menu.addItem(.separator())
-        if entry.canMoveToSaved {
-            addMenuItem(to: menu, LibrarySaveStar.title(isSaved: false), ".", .command) { model.moveToSaved([entry]) }
+        if let saving = ClipboardList.starToggle(of: entry) {
+            addMenuItem(to: menu, LibrarySaveStar.title(isSaved: !saving), ".", .command) { model.toggleSaved(entry) }
         }
         if entry.kind == .image, entry.capture?.isVideo != true {
             addMenuItem(to: menu, "Open in Editor") { [weak self] in self?.close(); model.openInEditor(entry) }
@@ -629,9 +630,8 @@ struct ClipboardPopupView: View {
     }
 
     private var emptyList: some View {
-        Text(!model.hasLoaded ? "Loading…" : !ScreendropPreferences.clipboardHistoryEnabled
-             ? "Clipboard history is off. Turn it on in Settings › Clipboard."
-             : state.query.isEmpty ? "Nothing here yet. Copy something." : "No matches.")
+        Text(ClipboardList.emptyMessage(filter: state.filter, query: state.query, hasLoaded: model.hasLoaded,
+                                        historyOn: ScreendropPreferences.clipboardHistoryEnabled))
             .font(DS.TypeScale.body).foregroundStyle(.secondary)
             .padding(DS.Space.ml)
     }

@@ -118,6 +118,36 @@ struct OneStarTests {
         #expect(ClipboardList.numberedEntries(sections).map(\.id) == [captureRow.id])
     }
 
+    /// ⌘. and the ⌘K menu take a star off as well as add one: a capture row's and a copy's from the capture, a clip's
+    /// own from the clip.
+    @Test func commandPeriodTakesTheStarOffToo() {
+        let starred = capture("/History/starred.png", saved: now)
+        let captureRow = row(starred, name: "Login bug")
+        let copy = ClipboardList.linked([clip(library: starred.path)], to: [starred])[0]
+        let savedNote = clip(.text, "note", pinned: now)
+        let note = clip(.text, "plain")
+        let snippet = clip(.snippet, "signature")
+        #expect(ClipboardList.starToggle(of: captureRow) == false)
+        #expect(ClipboardList.starToggle(of: copy) == false)
+        #expect(ClipboardList.starToggle(of: savedNote) == false)
+        #expect(ClipboardList.starToggle(of: note) == true)
+        #expect(ClipboardList.starToggle(of: snippet) == nil)
+        // Taking a capture row's star off changes the capture alone: the row is no clip.
+        let change = ClipboardList.starChange([captureRow], saving: false)
+        #expect(change.captures.map(\.id) == [starred.id])
+        #expect(change.clips.isEmpty)
+        #expect(ClipboardList.starChange([savedNote], saving: false) == .init(captures: [], clips: [savedNote]))
+    }
+
+    @Test func anEmptyStarSavedSaysHowToSaveSomething() {
+        let saved = ClipboardList.emptyMessage(filter: .saved, query: "", hasLoaded: true, historyOn: true)
+        #expect(saved.hasPrefix("Nothing saved yet."))
+        #expect(saved.contains("⌘."))
+        #expect(!saved.contains("Copy something"))
+        #expect(ClipboardList.emptyMessage(filter: .all, query: "", hasLoaded: true, historyOn: true) == "Nothing here yet. Copy something.")
+        #expect(ClipboardList.emptyMessage(filter: .saved, query: "zzz", hasLoaded: true, historyOn: true) == "No matches.")
+    }
+
     /// The sweep stays on the clip's own mark: a copy of a starred screenshot still ages out, as it did.
     @Test func theSweepStillRemovesALinkedClipOfAStarredCapture() async throws {
         let store = try ClipboardHistoryStore(directory: directory, deviceID: "test-mac")
