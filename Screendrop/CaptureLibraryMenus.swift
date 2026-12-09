@@ -2,8 +2,8 @@ import Foundation
 
 // What the Library offers for a capture, as values the tests read: the views and menus draw from these.
 
-/// The action at the end of a capture's kind row in the Library inspector (sd-k8xx): the trash can for a saved
-/// capture, a star for one that isn't saved, off while the Library is at work on something else.
+/// The actions at the end of a capture's kind row in the Library inspector (sd-k8xx): the star, as on its card, then the
+/// trash can, for every capture (the owner, 2026-12-09); both off while the Library is at work on something else.
 nonisolated struct LibraryInspectorShelfAction: Equatable, Sendable {
     let symbol: String
     /// Its help text and its accessibility name.
@@ -18,9 +18,13 @@ nonisolated struct LibraryInspectorShelfAction: Equatable, Sendable {
         self.isEnabled = isEnabled
     }
 
-    init(isSaved: Bool, busy: Bool) {
-        self.init(symbol: isSaved ? "trash" : "star", help: isSaved ? "Move to Trash…" : "Move to Saved",
-                  isDestructive: isSaved, isEnabled: !busy)
+    static func star(isSaved: Bool, busy: Bool) -> Self {
+        Self(symbol: LibrarySaveStar.symbol(isSaved: isSaved), help: LibrarySaveStar.title(isSaved: isSaved),
+             isDestructive: false, isEnabled: !busy)
+    }
+
+    static func trash(busy: Bool) -> Self {
+        Self(symbol: "trash", help: "Move to Trash…", isDestructive: true, isEnabled: !busy)
     }
 }
 

@@ -1,6 +1,25 @@
 import AppKit
 import SwiftUI
 
+/// The star, as on the card, then the trash can, at the end of an inspector's kind row.
+struct InspectorShelfButtons: View {
+    let isSaved: Bool
+    let busy: Bool
+    let star: () -> Void
+    let trash: () -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach([LibraryInspectorShelfAction.star(isSaved: isSaved, busy: busy), .trash(busy: busy)], id: \.symbol) { action in
+                InspectorIconButton(systemName: action.symbol, help: action.help, role: action.isDestructive ? .destructive : nil) {
+                    if action.isDestructive { trash() } else { star() }
+                }
+                .disabled(!action.isEnabled)
+            }
+        }
+    }
+}
+
 struct CaptureLibraryInspector: View {
     let model: CaptureLibraryModel
     /// What the empty inspector asks for: Saved holds clips as well as captures (Fable 15).
@@ -105,11 +124,11 @@ struct CaptureLibraryInspector: View {
                     }
                     Spacer(minLength: 0)
                     // The owner, 2026-12-09: the trash belongs at the end of this row, as an icon.
-                    let shelf = LibraryInspectorShelfAction(isSaved: item.isSaved, busy: model.isBusy)
-                    InspectorIconButton(systemName: shelf.symbol, help: shelf.help, role: shelf.isDestructive ? .destructive : nil) {
-                        if item.isSaved { model.deleteSelection([.capture(item)]) } else { model.moveToSaved() }
+                    InspectorShelfButtons(isSaved: item.isSaved, busy: model.isBusy) {
+                        model.toggleSaved(item)
+                    } trash: {
+                        model.deleteSelection([.capture(item)])
                     }
-                    .disabled(!shelf.isEnabled)
                 }
             }
         }

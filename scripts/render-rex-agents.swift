@@ -264,9 +264,8 @@ struct RenderRexAgents {
     /// The Library inspector's top, mocked at its ideal 280 pt: the real hide button and the real Send to Rex button,
     /// placed as CaptureLibraryView places them with the floating chrome's fallback metrics, above a stand-in for the
     /// selected picture's thumbnail (the real inspector needs the Library's data, and its glass doesn't draw here).
-    /// The kind row ends in the real icon button for `shelf`, as CaptureLibraryInspector's header draws it (sd-k8xx).
-    @MainActor static func inspectorMock(dark: Bool, shelf: LibraryInspectorShelfAction = .init(isSaved: true, busy: false))
-        -> some View {
+    /// The kind row ends in the real star and trash, as CaptureLibraryInspector's header draws them (sd-k8xx).
+    @MainActor static func inspectorMock(dark: Bool, isSaved: Bool = true, busy: Bool = false) -> some View {
         let metrics = GlassWindowButtonMetrics.fallback
         return VStack(alignment: .leading, spacing: 14) {
             RoundedRectangle(cornerRadius: 11)
@@ -278,9 +277,7 @@ struct RenderRexAgents {
                 HStack(spacing: 8) {
                     Text("Screenshot").font(.caption).foregroundStyle(.secondary)
                     Spacer(minLength: 0)
-                    InspectorIconButton(systemName: shelf.symbol, help: shelf.help,
-                                        role: shelf.isDestructive ? .destructive : nil) {}
-                        .disabled(!shelf.isEnabled)
+                    InspectorShelfButtons(isSaved: isSaved, busy: busy) {} trash: {}
                 }
             }
             Text("The next section (stand-in) starts here.").font(.caption).foregroundStyle(.tertiary)
@@ -302,13 +299,13 @@ struct RenderRexAgents {
         }
     }
 
-    /// The inspector for a saved capture (the trash can), one that isn't saved (a star), and a saved one while the
-    /// Library is busy (the trash, off), side by side.
+    /// The inspector for a saved capture (filled star, trash), one that isn't saved (star, trash), and a saved one
+    /// while the Library is busy (both off), side by side.
     @MainActor static func inspector(dark: Bool, out: URL) -> Bool {
         let view = HStack(alignment: .top, spacing: 20) {
-            inspectorMock(dark: dark, shelf: .init(isSaved: true, busy: false))
-            inspectorMock(dark: dark, shelf: .init(isSaved: false, busy: false))
-            inspectorMock(dark: dark, shelf: .init(isSaved: true, busy: true))
+            inspectorMock(dark: dark, isSaved: true)
+            inspectorMock(dark: dark, isSaved: false)
+            inspectorMock(dark: dark, isSaved: true, busy: true)
         }
         .padding(20)
         .background(dark ? Color(white: 0.08) : Color(white: 0.80))

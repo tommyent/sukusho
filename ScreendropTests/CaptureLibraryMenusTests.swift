@@ -4,14 +4,17 @@ import Testing
 /// What the Library offers for a capture or a clip: the inspector's action at the end of the kind row (sd-k8xx), Send
 /// to Rex… for clips (sd-h6o3), and a recording's own menu items, Send to Rex… among them (sd-zgar).
 @MainActor struct CaptureLibraryMenusTests {
-    @Test func theInspectorsKindRowEndsInTrashForASavedCaptureAndAStarForAnother() {
-        let saved = LibraryInspectorShelfAction(isSaved: true, busy: false)
-        #expect(saved == LibraryInspectorShelfAction(symbol: "trash", help: "Move to Trash…", isDestructive: true, isEnabled: true))
-        let unsaved = LibraryInspectorShelfAction(isSaved: false, busy: false)
-        #expect(unsaved == LibraryInspectorShelfAction(symbol: "star", help: "Move to Saved", isDestructive: false, isEnabled: true))
+    @Test func theInspectorsKindRowEndsInTheCardsStarThenTheTrashForEveryCapture() {
+        let trash = LibraryInspectorShelfAction(symbol: "trash", help: "Move to Trash…", isDestructive: true, isEnabled: true)
+        #expect(LibraryInspectorShelfAction.trash(busy: false) == trash)
+        #expect(LibraryInspectorShelfAction.star(isSaved: true, busy: false)
+            == LibraryInspectorShelfAction(symbol: "star.fill", help: "Remove from Saved", isDestructive: false, isEnabled: true))
+        #expect(LibraryInspectorShelfAction.star(isSaved: false, busy: false)
+            == LibraryInspectorShelfAction(symbol: "star", help: "Add to Saved", isDestructive: false, isEnabled: true))
         // Off while the Library is at work on something else, as the row's buttons were.
-        #expect(!LibraryInspectorShelfAction(isSaved: true, busy: true).isEnabled)
-        #expect(!LibraryInspectorShelfAction(isSaved: false, busy: true).isEnabled)
+        #expect(!LibraryInspectorShelfAction.trash(busy: true).isEnabled)
+        #expect(!LibraryInspectorShelfAction.star(isSaved: true, busy: true).isEnabled)
+        #expect(!LibraryInspectorShelfAction.star(isSaved: false, busy: true).isEnabled)
     }
 
     private static func clip(_ kind: ClipboardEntryKind, _ text: String? = nil, image: String? = nil) -> ClipboardEntry {
