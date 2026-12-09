@@ -63,6 +63,10 @@ private struct AnnotationEditorContent: View {
     @State private var isFinishing = false
     @State private var isSaving = false
     @State private var isUploading = false
+    @State private var isSendingToRex = false
+    @State private var showsRexAgents = false
+    /// The message to go with the screenshot; it stays after a send that failed.
+    @State private var rexMessage = ""
     /// No close-button dot: Apple's HIG says that with autosave on, a dot
     /// implies people must act to keep their work. The subtitle says it instead.
     @State private var closeGuard = EditorCloseGuard()
@@ -83,7 +87,7 @@ private struct AnnotationEditorContent: View {
 
     private static let minimumWidth: CGFloat = AnnotationEditorWindow.minimumWidth
 
-    private var isBusy: Bool { isSaving || isFinishing || isUploading || model.isBlockingCommit }
+    private var isBusy: Bool { isSaving || isFinishing || isUploading || isSendingToRex || model.isBlockingCommit }
 
     var body: some View {
         mainContent
@@ -341,6 +345,33 @@ private struct AnnotationEditorContent: View {
             .tint(.accentColor)
             .help("Upload to the cloud and copy the link")
             .disabled(isUploading)
+        }
+
+        if Rex.installed != nil {
+            Button {
+                showsRexAgents = true
+            } label: {
+                if isSendingToRex {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Sending…")
+                    }
+                    .padding(.horizontal, 6)
+                } else {
+                    Label("Send to Rex", systemImage: "paperplane")
+                        .labelStyle(.titleAndIcon)
+                        .padding(.horizontal, 6)
+                }
+            }
+            .help("Send the screenshot to an agent in Rex, with a message")
+            .disabled(isSendingToRex)
+            .popover(isPresented: $showsRexAgents, arrowEdge: .bottom) {
+                RexAgentPicker(message: $rexMessage) { agent in
+                    showsRexAgents = false
+                    sendToRex(agent)
+                }
+            }
         }
 
         if !floatingChrome || !isInspectorPresented {
@@ -635,6 +666,41 @@ private struct AnnotationEditorContent: View {
             }
         }
     }
+
+    /// Saves the edits as Upload does, then puts a copy of the marked-up screenshot in the agent's prompt with
+    /// the message and presses Return there. The editor stays open.
+    private func sendToRex(_ agent: RexAgent) {
+        clearInspectorFocus()
+        guard let rex = Rex.installed, let sourceURL = model.sourceURL, !isBusy else { return }
+
+        isSendingToRex = true
+        let message = rexMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An earlier send's failure doesn't stay up beside this one's result.
+        if model.errorMessage?.hasPrefix(Self.rexFailure) == true { model.errorMessage = nil }
+        Task {
+            defer { isSendingToRex = false }
+            do {
+                let resultURL = try await model.commitEdits() ?? sourceURL
+                _ = await ScreenshotPreviewStack.shared.applyAnnotation(
+                    originalURL: sourceURL,
+                    historyURL: resultURL
+                )
+                // The agent gets a copy of its own, never the Library's file.
+                let copy = try ClipboardFiles.withClipboardSnapshots(of: [resultURL]) { $0[0] }
+                try await rex.send(picture: try await rex.place(copy, for: agent), text: message, to: agent)
+                rexMessage = ""
+                CaptureTextFeedbackPresenter.shared.showDone(
+                    "Sent to Rex",
+                    detail: "\(agent.title.isEmpty ? agent.appName : agent.title) on \(agent.place)",
+                    displayID: ActiveDisplayResolver.activeDisplayID()
+                )
+            } catch {
+                model.errorMessage = "\(Self.rexFailure) \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private static let rexFailure = "Couldn’t send to Rex:"
 
     /// ⌘S and File › Save: saves now rather than at the next pause.
     private func saveEdits() {
