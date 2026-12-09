@@ -405,9 +405,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// temporary directory, so quitting discards them. Warn before that
     /// happens.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // ⌘Q pressed on the keyboard quits only when held (sd-22ud); the checks below come after the hold.
+        if let press = NSApp.currentEvent, QuitHold.isHeld(press), !quitKeysHeld(since: press) { return .terminateCancel }
         let reply = quitReply(sender)
         if reply == .terminateCancel { AppRelaunch.cancel() }
         return reply
+    }
+
+    /// Shows "Hold ⌘Q to Quit" and waits for the keys, as Chrome does: true once they were held past
+    /// `QuitHold.threshold` and then let go, false at a release before it or another key. The keys' repeats are
+    /// taken here, so none reaches the Quit menu item again.
+    private func quitKeysHeld(since press: NSEvent) -> Bool {
+        let toast = CaptureTextFeedbackPresenter.shared
+        toast.showDone("Hold ⌘Q to Quit", detail: "Sukusho stays open unless you keep holding.", symbol: "power",
+                       displayID: ActiveDisplayResolver.activeDisplayID())
+        let start = ContinuousClock.now
+        while true {
+            let event = NSApp.nextEvent(matching: [.keyDown, .keyUp, .flagsChanged],
+                                        until: Date(timeIntervalSinceNow: 0.05), inMode: .eventTracking, dequeue: true)
+            let input: QuitHold.Input
+            switch event?.type {
+            case .keyDown?: input = event?.keyCode == press.keyCode ? .held : .otherKey
+            case .keyUp?: input = event?.keyCode == press.keyCode ? .released : .held
+            // ⌘ let go, or a key let go where Sukusho doesn't hear it (another app came to the front), leaves ⌘ up.
+            default: input = NSEvent.modifierFlags.contains(.command) ? .held : .released
+            }
+            if let quit = QuitHold.outcome(heldFor: ContinuousClock.now - start, input) {
+                if quit { toast.dismissWorking() }
+                return quit
+            }
+        }
     }
 
     private func quitReply(_ sender: NSApplication) -> NSApplication.TerminateReply {
