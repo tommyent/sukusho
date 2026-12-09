@@ -183,6 +183,38 @@ extension CaptureLibraryModel {
         } catch { errorMessage = error.localizedDescription }
     }
 
+    func removeFromSaved(_ items: [CaptureLibraryItem]) {
+        guard !isBusy else { return }
+        let store = ScreenshotHistoryStore.shared
+        let saved = items.filter(\.isSaved)
+        // A recording's own mark is its project's when it has one: then it's the item's date.
+        let projects = saved.reduce(into: [URL: Date]()) { projects, item in
+            if let project = item.session?.projectMetadataURL, let date = item.savedAt { projects[project] = date }
+        }
+        var changed: [Date: CaptureSavedTargets] = [:]
+        for (date, targets) in CaptureSavedTargets.byDate(rows: store.items, ids: Set(saved.flatMap(\.historyIDs)), projects: projects) {
+            do {
+                let done = try store.changeSaved(targets, from: date, to: nil)
+                if !done.isEmpty { changed[date] = done }
+            } catch { errorMessage = error.localizedDescription }
+        }
+        if !changed.isEmpty {
+            registerSavedUndo(saved: false) { [weak self] saved in
+                for (date, targets) in changed {
+                    do { _ = try store.changeSaved(targets, from: saved ? nil : date, to: saved ? date : nil) }
+                    catch { self?.errorMessage = error.localizedDescription }
+                }
+                self?.refresh()
+            }
+        }
+        refresh()
+    }
+
+    /// The star on a card or in the inspector.
+    func toggleSaved(_ item: CaptureLibraryItem) {
+        if item.isSaved { removeFromSaved([item]) } else { moveToSaved([item]) }
+    }
+
     /// The captures' right-click menu: the shared actions, then the
     /// selected capture's cloud actions, which moved here from the
     /// inspector's bar, then Move to Trash.
@@ -226,8 +258,15 @@ extension CaptureLibraryModel {
         }
         let trash = items.removeLast()
         items += optimizeMenuItems()
-        if selectedItems.contains(where: { !$0.isSaved }) {
-            items.append(LibraryMenuItem(title: "Move to Saved", isEnabled: !isBusy, startsGroup: true) { self.moveToSaved() })
+        let selected = selectedItems
+        if selected.contains(where: { !$0.isSaved }) {
+            items.append(LibraryMenuItem(title: LibrarySaveStar.title(isSaved: false), isEnabled: !isBusy, startsGroup: true) {
+                self.moveToSaved()
+            })
+        }
+        if selected.contains(where: \.isSaved) {
+            items.append(LibraryMenuItem(title: LibrarySaveStar.title(isSaved: true), isEnabled: !isBusy,
+                                         startsGroup: !selected.contains { !$0.isSaved }) { self.removeFromSaved(selected) })
         }
         items += cloudMenuItems()
         items.append(trash)

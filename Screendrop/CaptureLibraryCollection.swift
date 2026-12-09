@@ -805,7 +805,7 @@ struct LibraryCellContent: View {
                             CaptureLibraryThumbnail(item: item, showsTopOfTall: true)
                         } caption: {
                             LibraryGridCaption(date: item.createdAt, sourceIcon: ClipboardHistoryModel.shared.libraryCardIcon(item.source?.bundleIdentifier),
-                                               saveAction: item.isSaved ? nil : { CaptureLibraryModel.shared.moveToSaved([item]) },
+                                               saveAction: { CaptureLibraryModel.shared.toggleSaved(item) }, isSaved: item.isSaved,
                                                saveDisabled: CaptureLibraryModel.shared.isBusy, capture: item) {
                                 if isRenaming(item) {
                                     CaptureNameField(id: item.id, location: .card, font: DS.TypeScale.cardTitle,
@@ -831,8 +831,8 @@ struct LibraryCellContent: View {
                 .accessibilityActions {
                     Button("Open") { act(.edit, on: item) }
                     Button("Quick Look") { act(.preview, on: item) }
-                    if !item.isSaved, !CaptureLibraryModel.shared.isBusy {
-                        Button("Move to Saved") { CaptureLibraryModel.shared.moveToSaved([item]) }
+                    if !CaptureLibraryModel.shared.isBusy {
+                        Button(LibrarySaveStar.title(isSaved: item.isSaved)) { CaptureLibraryModel.shared.toggleSaved(item) }
                     }
                     Button("Rename") { CaptureLibraryModel.shared.beginRename(item, at: .card) }
                     if item.cloudURL != nil {
@@ -865,7 +865,8 @@ struct LibraryCellContent: View {
             cardMarks: cardMarks,
             hasDraft: item.hasDraft,
             hasEdits: item.hasEdits,
-            canMoveToSaved: !item.isSaved && !inSavedPage && !CaptureLibraryModel.shared.isBusy,
+            canMoveToSaved: !item.isSaved && !CaptureLibraryModel.shared.isBusy,
+            isSaved: item.isSaved,
             canShareToCloud: item.cloudURL == nil && CloudUploader.shared.isConfigured,
             tags: item.tags,
             density: density
@@ -916,8 +917,7 @@ struct LibraryCellContent: View {
                 density: density,
                 hovering: isHovering,
                 dateText: dateText,
-                onMoveToSaved: (!item.isSaved && !inSavedPage && !CaptureLibraryModel.shared.isBusy)
-                    ? { CaptureLibraryModel.shared.moveToSaved([item]) } : nil,
+                onMoveToSaved: !CaptureLibraryModel.shared.isBusy ? { CaptureLibraryModel.shared.toggleSaved(item) } : nil,
                 onCloudAction: (item.cloudURL != nil || CloudUploader.shared.isConfigured)
                     ? { cloudAction(for: item) } : nil
             )

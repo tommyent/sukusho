@@ -24,7 +24,7 @@ struct ScreenshotHistoryItem: Identifiable, Codable, Equatable, SavedMarkRow {
     /// The app and window it was taken from. Nil for older rows, and when
     /// no window could be named. Stays on this Mac.
     var source: CaptureSource?
-    /// When it was saved (★) to Library › Saved, by the Move to Saved command. Kept in
+    /// When it was saved (★) to Library › Saved, by the Add to Saved command. Kept in
     /// `CaptureSavedMarks`' file, not in history.json, which older builds rewrite without it; read from a row only to
     /// move it there.
     var librarySavedAt: Date?

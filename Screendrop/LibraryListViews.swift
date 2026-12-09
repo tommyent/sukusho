@@ -529,6 +529,7 @@ struct LibraryListRightRail: View {
     let hovering: Bool
     let dateText: String
     var isDownloadingReceived: Bool = false
+    /// The star: adds to Saved, or takes a saved row out.
     var onMoveToSaved: (() -> Void)? = nil
     var onCloudAction: (() -> Void)? = nil
 
@@ -560,9 +561,9 @@ struct LibraryListRightRail: View {
                     .help("Download received file")
                     .accessibilityLabel("Download received file")
                 } else {
-                    if hovering && marks.showsHoverSave, let onMoveToSaved {
+                    if (hovering && marks.showsHoverSave) || marks.showsSavedStar, let onMoveToSaved {
                         Button(action: onMoveToSaved) {
-                            Image(systemName: "star")
+                            Image(systemName: LibrarySaveStar.symbol(isSaved: marks.showsSavedStar))
                                 .font(.system(size: 12, weight: hoveringStar ? .semibold : .regular))
                                 .foregroundStyle(hoveringStar ? Color.primary : Color.secondary)
                                 .frame(width: 20, height: 20)
@@ -570,8 +571,8 @@ struct LibraryListRightRail: View {
                         }
                         .buttonStyle(.plain)
                         .onHover { hoveringStar = $0 }
-                        .help("Move to Saved")
-                        .accessibilityLabel("Move to Saved")
+                        .help(LibrarySaveStar.title(isSaved: marks.showsSavedStar))
+                        .accessibilityLabel(LibrarySaveStar.title(isSaved: marks.showsSavedStar))
                     }
                     if marks.showsSharedCloud {
                         Button { onCloudAction?() } label: {

@@ -286,7 +286,9 @@ struct LibraryGridCaption<Title: View>: View {
     @Environment(\.libraryCardDensity) private var density
     let date: Date
     var sourceIcon: (image: NSImage, ringed: Bool)?
+    /// The star: adds to Saved, or with `isSaved` (filled) takes the card out of Saved.
     var saveAction: (() -> Void)?
+    var isSaved = false
     var saveDisabled = false
     @State private var hoveringStar = false
     var capture: CaptureLibraryItem?
@@ -317,7 +319,7 @@ struct LibraryGridCaption<Title: View>: View {
                 Spacer(minLength: 0)
                 if let saveAction {
                     Button(action: saveAction) {
-                        Image(systemName: "star")
+                        Image(systemName: LibrarySaveStar.symbol(isSaved: isSaved))
                             .font(.system(size: 11, weight: hoveringStar ? .semibold : .regular))
                             .foregroundStyle(hoveringStar ? Color.primary : Color.secondary)
                             .libraryRaisedIcon()
@@ -327,8 +329,8 @@ struct LibraryGridCaption<Title: View>: View {
                     .buttonStyle(.plain)
                     .disabled(saveDisabled)
                     .onHover { hoveringStar = $0 }
-                    .help("Move to Saved")
-                    .accessibilityLabel("Move to Saved")
+                    .help(LibrarySaveStar.title(isSaved: isSaved))
+                    .accessibilityLabel(LibrarySaveStar.title(isSaved: isSaved))
                 }
             }
             .font(DS.TypeScale.label).foregroundStyle(.secondary)

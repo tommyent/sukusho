@@ -156,7 +156,7 @@ final class CaptureLibraryModel {
     private(set) var searchHits: [String: CaptureSearchHit] = [:]
     @ObservationIgnored private var itemsByID: [String: CaptureLibraryItem] = [:]
     private(set) var contentRevision = 0
-    private(set) var everydayCount = 0
+    private(set) var allCount = 0
     private(set) var screenshotCount = 0
     private(set) var isLoading = false
     /// The first scan has finished; later refreshes show only the status bar's spinner.
@@ -198,16 +198,19 @@ final class CaptureLibraryModel {
     @ObservationIgnored weak var savedUndoManager: UndoManager? {
         didSet {
             guard let savedUndoManager else { return }
-            for action in pendingSavedUndo { savedUndoManager.registerMoveToSaved(apply: action) }
+            for register in pendingSavedUndo { register(savedUndoManager) }
             pendingSavedUndo.removeAll()
         }
     }
     // The popup can save a clip before the Library window first opens.
-    @ObservationIgnored private var pendingSavedUndo: [@MainActor (Bool) -> Void] = []
+    @ObservationIgnored private var pendingSavedUndo: [@MainActor (UndoManager) -> Void] = []
 
-    func registerSavedUndo(_ action: @escaping @MainActor (Bool) -> Void) {
-        if let savedUndoManager { savedUndoManager.registerMoveToSaved(apply: action) }
-        else { pendingSavedUndo.append(action) }
+    /// `saved`: what the change just did, added to Saved or removed. `action(saved)` sets that state again.
+    func registerSavedUndo(saved: Bool = true, _ action: @escaping @MainActor (Bool) -> Void) {
+        let register: @MainActor (UndoManager) -> Void = {
+            $0.registerSavedChange(LibrarySaveStar.title(isSaved: !saved), nextSaved: !saved, apply: action)
+        }
+        if let savedUndoManager { register(savedUndoManager) } else { pendingSavedUndo.append(register) }
     }
 
     @ObservationIgnored var openWindow: (() -> Void)?
@@ -244,9 +247,9 @@ final class CaptureLibraryModel {
 
     func count(for filter: CaptureLibraryFilter) -> Int {
         switch filter {
-        case .all: everydayCount
+        case .all: allCount
         case .screenshots: screenshotCount
-        case .recordings: everydayCount - screenshotCount
+        case .recordings: allCount - screenshotCount
         }
     }
 
@@ -272,10 +275,10 @@ final class CaptureLibraryModel {
             AgentPromptIndex.shared.reload(recordings: result.compactMap(\.session))
             items = Self.titled(result)
             savedNames.removeAll()
-            let everyday = result.filter { !$0.isSaved }
-            everydayCount = everyday.count
-            screenshotCount = everyday.lazy.filter { !$0.isVideo }.count
-            tagCounts = everyday.reduce(into: [:]) { counts, item in
+            // Saved captures count too: they stay in view (`LibraryArchive`).
+            allCount = result.count
+            screenshotCount = result.lazy.filter { !$0.isVideo }.count
+            tagCounts = result.reduce(into: [:]) { counts, item in
                 for tag in item.tags { counts[tag, default: 0] += 1 }
             }
             tags = tagCounts.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }

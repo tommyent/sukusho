@@ -286,16 +286,30 @@ struct CaptureSavedTargets {
     var isEmpty: Bool { ids.isEmpty && projects.isEmpty }
 }
 
+extension CaptureSavedTargets {
+    /// Saved marks under their own dates, which `changeSaved(from:)` checks before it clears them and Undo puts back:
+    /// each History row's, and each recording's project.json mark, which can differ from its rows'.
+    static func byDate(rows: [ScreenshotHistoryItem], ids: Set<UUID>, projects: [URL: Date]) -> [Date: Self] {
+        var marks: [Date: Self] = [:]
+        for row in rows where ids.contains(row.id) {
+            if let date = row.librarySavedAt { marks[date, default: Self()].ids.insert(row.id) }
+        }
+        for (project, date) in projects { marks[date, default: Self()].projects.insert(project) }
+        return marks
+    }
+}
+
 extension UndoManager {
+    /// `name`: Add to Saved or Remove from Saved, for Undo and Redo alike. `apply(nextSaved)` runs on Undo.
     @MainActor
-    func registerMoveToSaved(nextSaved: Bool = false, apply: @escaping @MainActor (Bool) -> Void) {
+    func registerSavedChange(_ name: String, nextSaved: Bool, apply: @escaping @MainActor (Bool) -> Void) {
         registerUndo(withTarget: self) { manager in
             MainActor.assumeIsolated {
                 apply(nextSaved)
-                manager.registerMoveToSaved(nextSaved: !nextSaved, apply: apply)
+                manager.registerSavedChange(name, nextSaved: !nextSaved, apply: apply)
             }
         }
-        setActionName("Move to Saved")
+        setActionName(name)
     }
 }
 
