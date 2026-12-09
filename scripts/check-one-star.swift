@@ -202,11 +202,11 @@ struct CheckOneStar {
             .windowAppearance(.app)
     }
 
-    static func popup(filter: ClipboardFilter) -> some View {
+    static func popup(filter: ClipboardFilter, selecting pick: (ClipboardEntry) -> Bool = { _ in true }) -> some View {
         let presenter = ClipboardPopupPresenter.shared
         presenter.state.filter = filter
         presenter.state.query = ""
-        presenter.state.selection = presenter.state.sections.first?.entries.first?.id
+        presenter.state.selection = presenter.state.sections.flatMap(\.entries).first(where: pick)?.id
         return ClipboardPopupView(state: presenter.state, presenter: presenter).windowAppearance(.app)
     }
 
@@ -326,6 +326,8 @@ struct CheckOneStar {
             apply(theme)
             try png(popup(filter: .saved), size: ClipboardPopupPresenter.size, dark: theme.dark,
                     to: output.appendingPathComponent("popup-saved-\(theme.name).png"))
+            try png(popup(filter: .saved) { $0.capture?.isVideo == true }, size: ClipboardPopupPresenter.size,
+                    dark: theme.dark, to: output.appendingPathComponent("popup-saved-recording-\(theme.name).png"))
             // The Clipboard page with the copy of the starred screenshot selected: in the smallest Library window
             // (620 × 480, the inspector folded, a 210 pt sidebar) and a large one (1710 × 1040, its inspector open).
             clipboard.librarySelectionIDs = [ids.checkoutCopy]
