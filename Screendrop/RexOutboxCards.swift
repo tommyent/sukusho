@@ -88,7 +88,7 @@ struct RexOutboxCard: View {
                 }
             }
             Label {
-                Text(send.waitingFor.reason(for: send.agent))
+                Text(goingIn ? "It’s going in now." : send.waitingFor.reason(for: send.agent))
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: ended ? "exclamationmark.triangle.fill" : "clock")
@@ -101,9 +101,10 @@ struct RexOutboxCard: View {
             HStack(spacing: DS.Space.s) {
                 Spacer(minLength: 0)
                 GlassCapsuleButton(title: "Take Back", height: 24) { outbox.takeBack(send.id) }
-                    .help(ended ? "Close this; nothing is sent" : "Don’t send it")
+                    .disabled(goingIn)
+                    .help(goingIn ? "It’s going in now" : ended ? "Close this; nothing is sent" : "Don’t send it")
                 GlassCapsuleButton(title: ended ? "Try Again" : "Send Now", height: 24, action: sendNow)
-                    .disabled(sendNowOff != nil || isSending)
+                    .disabled(sendNowOff != nil || isSending || goingIn)
                     .help(sendNowOff ?? (ended
                         ? "Try sending it again"
                         : "Put it in now: an agent at work takes it into what it’s doing"))
@@ -125,6 +126,8 @@ struct RexOutboxCard: View {
             if !isEditing { draft = message }
         }
     }
+
+    private var goingIn: Bool { outbox.goingIn.contains(send.id) }
 
     private var subtitle: String {
         let what = send.prompt != nil ? "Agent Prompt"

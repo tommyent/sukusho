@@ -97,21 +97,29 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
     @ObservationIgnored private let interval: Duration
     @ObservationIgnored private let turnFallback: Duration
     @ObservationIgnored private let tell: (RexHeldSend, News) -> Void
-    /// The send each agent took last, until its turn is seen over.
-    @ObservationIgnored private var turns: [RexAgent.ID: Turn] = [:]
+    /// The send each agent took last, until its turn is seen over. Kept across a quit with the sends: where Return
+    /// was left to the owner, the next send waits for it, however long.
+    @ObservationIgnored private var turns: [RexAgent.ID: Turn] = [:] {
+        didSet { if turns != oldValue { write(turns, to: Self.turnsName) } }
+    }
     /// Agents something is being sent to now: one send at a time goes into a pane.
     @ObservationIgnored private var trying: Set<RexAgent.ID> = []
     /// Sends whose message is being changed on their card: each waits for the change, and so do its agent's later
     /// sends.
     @ObservationIgnored var editing: Set<RexHeldSend.ID> = []
+    /// Sends being put into their agent's prompt now, which can't be taken back any more.
+    private(set) var goingIn: Set<RexHeldSend.ID> = []
     @ObservationIgnored private var polling: Task<Void, Never>?
 
-    private struct Turn {
+    private struct Turn: Codable, Equatable {
         /// When Rex last saw the agent's state change, as read before the send went in.
         var before: String?
+        /// When it went in; read back after a quit, the time the outbox started, so the fallback starts over.
         var at = ContinuousClock.now
         var returnPressed: Bool
         var seenWorking = false
+
+        private enum CodingKeys: CodingKey { case before, returnPressed, seenWorking }
     }
 
     /// `interval`: how often waiting agents are read; zero for none (tests read with `tick`). `turnFallback`: how
@@ -126,16 +134,31 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
         self.turnFallback = turnFallback
         self.folder = folder
         self.tell = tell
-        if let list = folder.map({ $0.appendingPathComponent(Self.listName) }),
-           let data = try? Data(contentsOf: list) {
-            do { sends = try JSONDecoder().decode([RexHeldSend].self, from: data) } catch {
-                print("Rex outbox: couldn't read the waiting sends in \(list.path): \(error)")
-            }
-        }
+        if let kept: [RexHeldSend] = Self.read(Self.listName, in: folder) { sends = kept }
+        if let kept: [RexAgent.ID: Turn] = Self.read(Self.turnsName, in: folder) { turns = kept }
         startPolling()
     }
 
     private static let listName = "sends.json"
+    private static let turnsName = "turns.json"
+
+    private static func read<Kept: Decodable>(_ name: String, in folder: URL?) -> Kept? {
+        guard let file = folder?.appendingPathComponent(name), let data = try? Data(contentsOf: file) else { return nil }
+        do { return try JSONDecoder().decode(Kept.self, from: data) } catch {
+            print("Rex outbox: couldn't read \(file.path): \(error)")
+            return nil
+        }
+    }
+
+    private func write(_ kept: some Encodable, to name: String) {
+        guard let folder else { return }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try JSONEncoder().encode(kept).write(to: folder.appendingPathComponent(name), options: .atomic)
+        } catch {
+            print("Rex outbox: couldn't write \(name) down: \(error)")
+        }
+    }
 
     /// Sends it now to an agent that's ready, as Send did before; else holds it, saying what it waits for. Throws
     /// only when it went wrong at once (a closed pane too), and then nothing is kept.
@@ -155,8 +178,10 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
-    /// Takes a send back, waiting or ended. One going in already goes.
+    /// Takes a send back, waiting or ended, or while its files are copied to the agent's Mac. Not once it's going
+    /// into the prompt: it goes whole.
     func takeBack(_ id: RexHeldSend.ID) {
+        guard !goingIn.contains(id) else { return }
         sends.removeAll { $0.id == id }
     }
 
@@ -174,7 +199,8 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
         trying.insert(agent)
         defer { trying.remove(agent) }
         let before = try? await rex.status(of: send.agent)
-        let returnPressed = try await deliver(send, with: rex, hold: false)
+        guard let returnPressed = try await deliver(send, with: rex, hold: false,
+                                                    current: { self.sends.first { $0.id == id } }) else { return }
         sends.removeAll { $0.id == id }
         turns[agent] = Turn(before: before?.updated, returnPressed: returnPressed)
         tell(send, .sent(returnPressed: returnPressed))
@@ -262,12 +288,7 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
         for gone in old where !sends.contains(where: { $0.id == gone.id }) {
             if let kept = keptFolder(of: gone.id), files.fileExists(atPath: kept.path) { try? files.removeItem(at: kept) }
         }
-        do {
-            try files.createDirectory(at: folder, withIntermediateDirectories: true)
-            try JSONEncoder().encode(sends).write(to: folder.appendingPathComponent(Self.listName), options: .atomic)
-        } catch {
-            print("Rex outbox: couldn't write the waiting sends down: \(error)")
-        }
+        write(sends, to: Self.listName)
     }
 
     /// A picture cleared from where it waited goes back there from its kept copy.
@@ -309,25 +330,36 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
         // Read before anything is copied to another Mac for it.
         if await rex.prompt(of: send.agent).draft { return .draft }
         guard let send = current() else { return nil }
-        let returnPressed: Bool
-        do { returnPressed = try await deliver(send, with: rex, hold: true) } catch let wait as RexWait { return wait }
+        let pressed: Bool?
+        do { pressed = try await deliver(send, with: rex, hold: true, current: current) } catch let wait as RexWait { return wait }
+        guard let returnPressed = pressed else { return nil }
         turns[agent] = Turn(before: status?.updated, returnPressed: returnPressed)
         tell(send, .sent(returnPressed: returnPressed))
         return nil
     }
 
-    private func deliver(_ send: RexHeldSend, with rex: Rex, hold: Bool) async throws -> Bool {
+    /// Whether Return was pressed; nil when the send was taken back while its files were copied to the agent's
+    /// Mac, before anything went into its prompt. `current` is the send as it is then.
+    private func deliver(_ send: RexHeldSend, with rex: Rex, hold: Bool,
+                         current: () -> RexHeldSend?) async throws -> Bool? {
         // A file gone while the send waited (a recording moved to the Trash takes its Agent Prompt along) would
         // reach the agent as a path to nothing; a picture macOS cleared has its kept copy.
         restorePictures(of: send)
         let files = FileManager.default
         if let folder = send.prompt, !files.fileExists(atPath: folder.path) { throw Rex.Failure("Its Agent Prompt is gone.") }
         if send.pictures.contains(where: { !files.fileExists(atPath: $0.path) }) { throw Rex.Failure("Its picture is gone.") }
-        if let folder = send.prompt {
-            return try await rex.send(prompt: folder, message: send.message, to: send.agent, hold: hold)
-        }
         var places: [String] = []
-        for picture in send.pictures { places.append(try await rex.place(picture, for: send.agent, hold: hold)) }
+        for file in send.prompt.map({ [$0] }) ?? send.pictures {
+            places.append(try await rex.place(file, for: send.agent, hold: hold))
+        }
+        // A copy to a Mac far away can take a while, and Take Back works until the first paste; from there on
+        // the send goes whole, as a half-pasted one would leave the agent's prompt in a mess.
+        guard let send = current() else { return nil }
+        goingIn.insert(send.id)
+        defer { goingIn.remove(send.id) }
+        if send.prompt != nil {
+            return try await rex.send(text: Rex.promptText(placed: places[0], message: send.message), to: send.agent, hold: hold)
+        }
         return try await rex.send(pictures: places, text: send.message, to: send.agent, hold: hold)
     }
 }

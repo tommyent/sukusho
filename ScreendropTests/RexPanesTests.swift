@@ -90,7 +90,8 @@ import Testing
         *"\(old) input "*) echo 'Error: block 00000e has no method "input"; methods: blob_read, clear, title, write' >&2; exit 1;;
         *" input "*) echo '{"bytes_written":80}';;
         *" write "*) echo '{"bytes_written":66}';;
-        *" cp "*) ;;
+        # A file named slow-cp makes the next copy to another Mac take a second, as a big picture may.
+        *" cp "*) if [ -e "$here/slow-cp" ]; then mv "$here/slow-cp" "$here/slowed-cp"; sleep 1; fi;;
         *) echo "Error: unknown command" >&2; exit 2;;
         esac
 
@@ -833,6 +834,75 @@ import Testing
         #expect(try Self.typed(try calls()) == [#"input paste "first""#, #"input key "enter""#])
     }
 
+    @Test @MainActor func aReturnLeftToTheOwnerIsWaitedForAcrossAQuit() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let kept = folder.appendingPathComponent("Rex Outbox", isDirectory: true)
+        let agent = Self.agent(Self.old, host: "mini")
+        let writes = { try Self.typed(try calls()).filter { $0.hasPrefix("write") } }
+
+        // Rex 1.0.1: the first is typed with Return left to the owner, and the second waits for that.
+        try Self.set(Self.old, "idle", at: "1", in: folder)
+        let before = Self.outbox(rex, Told(), kept: kept)
+        try await before.submit(RexHeldSend(agent: agent, message: "first"))
+        try await before.submit(RexHeldSend(agent: agent, message: "second"))
+        #expect(before.sends.map(\.waitingFor) == [.turn])
+
+        // Sukusho quits before the owner presses Return in Rex, and opens again: the second still waits.
+        let after = Self.outbox(rex, Told(), kept: kept)
+        await Self.tick(after)
+        #expect(after.sends.map(\.waitingFor) == [.turn])
+        #expect(try writes() == [#"write "\u{1B}[200~first\u{1B}[201~""#])
+        // The owner sends the first; the second goes after that turn.
+        try Self.set(Self.old, "working", at: "2", in: folder)
+        await Self.tick(after)
+        try Self.set(Self.old, "idle", at: "3", in: folder)
+        await Self.tick(after)
+        #expect(after.sends.isEmpty)
+        #expect(try writes() == [#"write "\u{1B}[200~first\u{1B}[201~""#, #"write "\u{1B}[200~second\u{1B}[201~""#])
+    }
+
+    @Test @MainActor func aSendTakenBackWhileItsPictureIsCopiedNeverGoesIn() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let told = Told()
+        let outbox = Self.outbox(rex, told)
+        let agent = Self.agent(Self.ready, host: "mini")
+        let picture = folder.appendingPathComponent("shot.png")
+        try Data("PNG".utf8).write(to: picture)
+        try Self.set(Self.ready, "working", at: "1", in: folder)
+        for message in ["first", "second"] {
+            try await outbox.submit(RexHeldSend(agent: agent, pictures: [picture], message: message))
+        }
+        let ids = outbox.sends.map(\.id)
+        try #require(ids.count == 2)
+
+        // Taken back while its picture is copied to the mini: nothing goes into the prompt.
+        try Self.set(Self.ready, "done", at: "2", in: folder)
+        try Data().write(to: folder.appendingPathComponent("slow-cp"))
+        var tasks = outbox.tick()
+        try await Task.sleep(for: .milliseconds(400))
+        outbox.takeBack(ids[0])
+        for task in tasks { await task.value }
+        #expect(outbox.sends.map(\.message) == ["second"])
+        #expect(try Self.typed(try calls()) == [])
+        #expect(told.news.filter { $0.hasPrefix("sent") } == [])
+
+        // Once its paste has started it can't be taken back: it goes whole.
+        try Data().write(to: folder.appendingPathComponent("slow-cp"))
+        tasks = outbox.tick()
+        try await Task.sleep(for: .milliseconds(400))
+        // The copy takes a second; the first call to the pane after it, the paste's, another.
+        try Data().write(to: folder.appendingPathComponent("slow-000000000014"))
+        try await Task.sleep(for: .milliseconds(1100))
+        #expect(outbox.goingIn == [ids[1]])
+        outbox.takeBack(ids[1])
+        #expect(outbox.sends.map(\.id) == [ids[1]])
+        for task in tasks { await task.value }
+        #expect(outbox.sends.isEmpty && outbox.goingIn.isEmpty)
+        #expect(told.news.filter { $0.hasPrefix("sent") } == ["sent(returnPressed: true) second"])
+    }
+
     @Test @MainActor func waitingSendsAndTheirPicturesAreKeptAcrossAQuit() async throws {
         let (rex, calls, folder) = try Self.standIn()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -863,7 +933,8 @@ import Testing
         #expect(told.news == ["sent(returnPressed: true) look"])
         #expect(try Self.typed(try calls()).first == #"input paste "\#(picture.path)""#)
         #expect(try Data(contentsOf: picture) == Data("PNG".utf8))
-        #expect(Self.contents(of: kept) == ["sends.json"])
+        // The agent's turn is written down beside the sends: the next waits for it after a quit too.
+        #expect(Self.contents(of: kept) == ["sends.json", "turns.json"])
         #expect(Self.outbox(rex, Told(), kept: kept).sends.map(\.message) == ["read"])
     }
 
@@ -883,7 +954,7 @@ import Testing
         outbox.takeBack(try #require(ids.first))
         #expect(Self.contents(of: kept) == [ids[1].uuidString, "\(ids[1].uuidString)/1-shot.png", "sends.json"])
         try await outbox.sendNow(ids[1])
-        #expect(Self.contents(of: kept) == ["sends.json"])
+        #expect(Self.contents(of: kept) == ["sends.json", "turns.json"])
         #expect(Self.outbox(rex, Told(), kept: kept).sends.isEmpty)
         // The picture itself stays where the agent was told it is.
         #expect(FileManager.default.fileExists(atPath: picture.path))

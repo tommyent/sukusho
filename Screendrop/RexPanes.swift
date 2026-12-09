@@ -444,8 +444,14 @@ nonisolated struct Rex: Sendable {
     /// prompt's folder first, and the line names that copy.
     @discardableResult
     func send(prompt folder: URL, message: String, to agent: RexAgent, hold: Bool = false) async throws -> Bool {
-        let line = RecordingAgentPromptPlan.readLine(URL(fileURLWithPath: try await place(folder, for: agent, hold: hold)))
-        return try await send(text: message.isEmpty ? line : line + " " + message, to: agent, hold: hold)
+        try await send(text: Self.promptText(placed: try await place(folder, for: agent, hold: hold), message: message),
+                       to: agent, hold: hold)
+    }
+
+    /// What goes for an Agent Prompt whose folder the agent reads at `placed`: its Read line, and the message.
+    static func promptText(placed: String, message: String) -> String {
+        let line = RecordingAgentPromptPlan.readLine(URL(fileURLWithPath: placed))
+        return message.isEmpty ? line : line + " " + message
     }
 
     /// Sends the agent pictures, a message or both, as if pasted into its prompt, and presses Return: true.
