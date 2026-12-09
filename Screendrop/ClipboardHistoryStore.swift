@@ -375,7 +375,8 @@ actor ClipboardHistoryStore {
 
     /// Takes the clips saved at `date` out of Saved: Remove from Saved, and Undo of Add to Saved. A clip copied again
     /// while saved, before 2026-12-09, has an unsaved twin, which the Clipboard page hides: the twin is deleted, as
-    /// Delete does, and the clip keeps its own details with the later copy time. Returns the clips it changed.
+    /// Delete does, once its earlier versions and Cloud links are the clip's, and the clip keeps its own details with
+    /// the later copy time. Returns the clips it changed.
     @discardableResult
     func removeFromSaved(ids: [String], savedAt date: Date) throws -> [String] {
         var changed: [String] = []
@@ -388,6 +389,15 @@ actor ClipboardHistoryStore {
                     """, [id, date.timeIntervalSince1970], { ($0.text(0) ?? "", $0.text(1) ?? "", $0.double(2)) }).first else { continue }
                 let twins = try query("SELECT id, last_copied_at FROM entries WHERE kind = ? AND hash = ? AND pinned_at IS NULL",
                                       [saved.0, saved.1]) { ($0.text(0) ?? "", $0.double(1)) }
+                for (twin, _) in twins {
+                    // The twin's earlier versions and Cloud links move to the clip first, so nothing of it is lost.
+                    try run("UPDATE OR IGNORE versions SET entry_id = ? WHERE entry_id = ?", [id, twin])
+                    try run("""
+                        INSERT INTO clip_cloud_links (entry_id, position, url)
+                        SELECT ?, position + (SELECT COALESCE(MAX(position) + 1, 0) FROM clip_cloud_links WHERE entry_id = ?), url
+                        FROM clip_cloud_links WHERE entry_id = ? AND url NOT IN (SELECT url FROM clip_cloud_links WHERE entry_id = ?)
+                        """, [id, id, twin, id])
+                }
                 files.formUnion(try deleteRows(twins.map(\.0)))
                 folded += twins.map(\.0)
                 try run("UPDATE entries SET pinned_at = NULL, last_copied_at = ?, change_seq = ? WHERE id = ?",
