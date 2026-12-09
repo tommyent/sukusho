@@ -165,26 +165,39 @@ extension CaptureLibraryModel {
     func moveToSaved() { moveToSaved(selectedItems) }
 
     func moveToSaved(_ items: [CaptureLibraryItem]) {
-        guard !isBusy else { return }
+        if let undo = saveCaptures(items) { registerSavedUndo(undo) }
+    }
+
+    func removeFromSaved(_ items: [CaptureLibraryItem]) {
+        if let undo = unsaveCaptures(items) { registerSavedUndo(saved: false, undo) }
+    }
+
+    /// Stars captures, and screenshots by their History rows (`screenshots`: a clip's capture, which the Library may not
+    /// have scanned yet). Returns what Undo and Redo apply, nil when nothing changed, for the caller to register: a star
+    /// change that reaches clips too is one Undo.
+    func saveCaptures(_ items: [CaptureLibraryItem], screenshots: Set<UUID> = []) -> (@MainActor (Bool) -> Void)? {
+        guard !isBusy else { return nil }
         let targets = items.filter { !$0.isSaved }
-        let requested = CaptureSavedTargets(ids: Set(targets.flatMap(\.historyIDs)),
+        let requested = CaptureSavedTargets(ids: Set(targets.flatMap(\.historyIDs)).union(screenshots),
                                             projects: Set(targets.compactMap { $0.session?.projectMetadataURL }))
         let date = Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.down))
         do {
             let changed = try ScreenshotHistoryStore.shared.changeSaved(requested, from: nil, to: date)
-            guard !changed.isEmpty else { return }
-            registerSavedUndo { [weak self] saved in
+            guard !changed.isEmpty else { return nil }
+            refresh()
+            return { [weak self] saved in
                 do {
                     _ = try ScreenshotHistoryStore.shared.changeSaved(changed, from: saved ? nil : date, to: saved ? date : nil)
                 } catch { self?.errorMessage = error.localizedDescription }
                 self?.refresh()
             }
-            refresh()
         } catch { errorMessage = error.localizedDescription }
+        return nil
     }
 
-    func removeFromSaved(_ items: [CaptureLibraryItem]) {
-        guard !isBusy else { return }
+    /// Takes the star off captures, and off screenshots by their History rows, as `saveCaptures` puts it on.
+    func unsaveCaptures(_ items: [CaptureLibraryItem], screenshots: Set<UUID> = []) -> (@MainActor (Bool) -> Void)? {
+        guard !isBusy else { return nil }
         let store = ScreenshotHistoryStore.shared
         let saved = items.filter(\.isSaved)
         // A recording's own mark is its project's when it has one: then it's the item's date.
@@ -192,22 +205,22 @@ extension CaptureLibraryModel {
             if let project = item.session?.projectMetadataURL, let date = item.savedAt { projects[project] = date }
         }
         var changed: [Date: CaptureSavedTargets] = [:]
-        for (date, targets) in CaptureSavedTargets.byDate(rows: store.items, ids: Set(saved.flatMap(\.historyIDs)), projects: projects) {
+        let ids = Set(saved.flatMap(\.historyIDs)).union(screenshots)
+        for (date, targets) in CaptureSavedTargets.byDate(rows: store.items, ids: ids, projects: projects) {
             do {
                 let done = try store.changeSaved(targets, from: date, to: nil)
                 if !done.isEmpty { changed[date] = done }
             } catch { errorMessage = error.localizedDescription }
         }
-        if !changed.isEmpty {
-            registerSavedUndo(saved: false) { [weak self] saved in
-                for (date, targets) in changed {
-                    do { _ = try store.changeSaved(targets, from: saved ? nil : date, to: saved ? date : nil) }
-                    catch { self?.errorMessage = error.localizedDescription }
-                }
-                self?.refresh()
-            }
-        }
         refresh()
+        guard !changed.isEmpty else { return nil }
+        return { [weak self] saved in
+            for (date, targets) in changed {
+                do { _ = try store.changeSaved(targets, from: saved ? nil : date, to: saved ? date : nil) }
+                catch { self?.errorMessage = error.localizedDescription }
+            }
+            self?.refresh()
+        }
     }
 
     /// The star on a card or in the inspector.

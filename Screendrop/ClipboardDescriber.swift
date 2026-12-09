@@ -26,10 +26,8 @@ final class ClipboardDescriber {
         let reads = ScreendropPreferences.libraryReadsText
         let describes = CaptureInsightRules.runs(modelAvailable: CaptureIntelligence.isModelAvailable,
                                                  enabled: ScreendropPreferences.libraryUsesIntelligence, readsText: reads)
-        guard let entry = entries.first(where: { entry in
-            entry.kind == .image && entry.imageURL != nil && !skipped.contains(entry.hash)
-                && ((reads && entry.readText == nil) || (describes && !entry.isDescribed))
-        }), let url = entry.imageURL else { return }
+        guard let entry = ClipboardList.nextToDescribe(entries, reads: reads, describes: describes, skipping: skipped),
+              let url = entry.imageURL else { return }
         let source = ClipboardHistoryModel.shared.appName(entry.sourceBundleID)
             .map { CaptureSource(bundleIdentifier: entry.sourceBundleID, appName: $0) }
         running = Task {
@@ -52,7 +50,8 @@ final class ClipboardDescriber {
                 text = read
                 try? await store.setReadText(entry.id, read, forHash: entry.hash)
             }
-            guard describes, !entry.isDescribed else { return }
+            // A copy of a capture keeps the capture's name: its text is read, for search, but the model isn't asked.
+            guard describes, entry.capture == nil, !entry.isDescribed else { return }
             let paragraphs = (text ?? "").split(separator: "\n").map(String.init)
             let image = await Self.decode(url, maxSize: 1280)
             let outcome = await Task.detached(priority: .background) {

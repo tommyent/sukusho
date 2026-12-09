@@ -18,6 +18,8 @@ struct ClipboardThumbnail: View {
     let url: URL
     var maxPixelSize = 128
     var contentMode: ContentMode = .fill
+    /// A ★ Saved recording's frame.
+    var isVideo = false
     @State private var image: CGImage?
 
     var body: some View {
@@ -28,7 +30,7 @@ struct ClipboardThumbnail: View {
                 Rectangle().fill(.quaternary)
             }
         }
-        .task(id: url) { image = await CaptureLibraryThumbnails.shared.image(at: url, maxPixelSize: maxPixelSize) }
+        .task(id: url) { image = await CaptureLibraryThumbnails.shared.image(at: url, isVideo: isVideo, maxPixelSize: maxPixelSize) }
     }
 }
 
@@ -41,7 +43,7 @@ struct ClipboardRowTile: View {
     var body: some View {
         Group {
             if entry.kind == .image, let url = imageURL ?? entry.imageURL {
-                ClipboardThumbnail(url: url, maxPixelSize: Int(size * 2))
+                ClipboardThumbnail(url: url, maxPixelSize: Int(size * 2), isVideo: entry.capture?.isVideo == true)
             } else if case .color(let hex) = ClipboardList.textForm(of: entry), let color = Color(clipboardHex: hex) {
                 color.overlay(RoundedRectangle(cornerRadius: DS.Radius.s).strokeBorder(.black.opacity(0.15), lineWidth: 0.5))
             } else if entry.kind == .files, let path = entry.filePaths.first {
@@ -76,7 +78,7 @@ struct ClipboardPreview: View {
         switch entry.kind {
         case .image:
             if let url = imageURL ?? entry.imageURL {
-                ClipboardThumbnail(url: url, maxPixelSize: 1080, contentMode: .fit)
+                ClipboardThumbnail(url: url, maxPixelSize: 1080, contentMode: .fit, isVideo: entry.capture?.isVideo == true)
                     .clipShape(RoundedRectangle(cornerRadius: DS.Radius.l))
                     .shadow(color: .black.opacity(0.18), radius: 9, y: 4)
                     .padding(DS.Space.xl)
@@ -168,10 +170,16 @@ struct ClipboardInfo: View {
                 case .plain: textRows
                 case nil: EmptyView()
                 }
-                row("Size") { Text(ByteCountFormatter.string(fromByteCount: Int64(entry.byteSize), countStyle: .file)) }
-                row("Times copied") { Text(entry.timesCopied, format: .number) }
-                row("First copied") { Text(Self.when(entry.firstCopiedAt)) }
-                if entry.lastCopiedAt != entry.firstCopiedAt { row("Last copied") { Text(Self.when(entry.lastCopiedAt)) } }
+                if entry.isCaptureRow {
+                    // A ★ Saved capture: never copied as a clip, so when it was taken and saved.
+                    row("Created") { Text(Self.when(entry.firstCopiedAt)) }
+                    if let saved = entry.capture?.savedAt { row("Saved") { Text(Self.when(saved)) } }
+                } else {
+                    row("Size") { Text(ByteCountFormatter.string(fromByteCount: Int64(entry.byteSize), countStyle: .file)) }
+                    row("Times copied") { Text(entry.timesCopied, format: .number) }
+                    row("First copied") { Text(Self.when(entry.firstCopiedAt)) }
+                    if entry.lastCopiedAt != entry.firstCopiedAt { row("Last copied") { Text(Self.when(entry.lastCopiedAt)) } }
+                }
             }
         }
         .font(DS.TypeScale.secondary)

@@ -49,6 +49,14 @@ final class ClipboardMonitor {
         enabled ? start() : stop()
     }
 
+    #if DEBUG
+    /// For a check run without the app (scripts/check-one-star.swift): the store alone, in the check's own home, with
+    /// no polling of the pasteboard and no hotkeys.
+    func openStoreForChecks() throws {
+        store = try ClipboardHistoryStore(directory: Self.directory, deviceID: "check")
+    }
+    #endif
+
     private func start() {
         guard !isRunning else { return }
         isRunning = true

@@ -11,7 +11,11 @@ import SwiftUI
 final class ClipboardHistoryModel {
     static let shared = ClipboardHistoryModel()
 
+    /// History as loaded, each clip with the Library capture it's a copy of (`ClipboardEntry.capture`).
     private(set) var entries: [ClipboardEntry] = []
+    /// ★ Saved's captures (`ClipboardEntry.captureRow`): starred screenshots from History, as soon as they're starred,
+    /// and starred recordings from the Library's last scan, which opening the popup starts (`popupWillOpen`).
+    private(set) var savedCaptures: [ClipboardEntry] = []
     private(set) var hasLoaded = false
     /// The Library shows its Clipboard page; `showsSnippets` picks Snippets over History.
     var isShown = false
@@ -32,6 +36,9 @@ final class ClipboardHistoryModel {
     private(set) var popupOpenings = 0
     let feedback = ActionFeedback(duration: ActionFeedback.textDuration)
 
+    @ObservationIgnored private var loaded: [ClipboardEntry] = []
+    @ObservationIgnored private var captures: [LinkedCapture] = []
+    @ObservationIgnored private var watchesCaptures = false
     @ObservationIgnored private var appNames: [String: String] = [:]
     @ObservationIgnored private var appIcons: [String: NSImage] = [:]
     @ObservationIgnored private var appIconLightness: [String: Bool] = [:]
@@ -44,7 +51,12 @@ final class ClipboardHistoryModel {
     private var store: ClipboardHistoryStore? { ClipboardMonitor.shared.store }
 
     func refresh() {
+        if !watchesCaptures {
+            watchesCaptures = true
+            watchCaptures()
+        }
         guard let store else {
+            loaded = []
             entries = []
             hasLoaded = true
             return
@@ -54,12 +66,10 @@ final class ClipboardHistoryModel {
             do {
                 let loaded = try await store.entries(limit: 3000, includeArchive: true)
                 guard !Task.isCancelled else { return }
-                let updated = presented(loaded)
-                if updated != entries {
-                    entries = updated
-                    contentRevision &+= 1
-                }
-                ClipboardDescriber.shared.update(loaded, store: store)
+                self.loaded = presented(loaded)
+                relink()
+                // Linked, so it leaves copies of Library captures alone.
+                ClipboardDescriber.shared.update(ClipboardList.linked(loaded, to: captures), store: store)
             } catch {
                 logger.error("Clipboard history can't be read: \(String(describing: error), privacy: .public)")
             }
@@ -81,9 +91,70 @@ final class ClipboardHistoryModel {
         }
     }
 
+    /// The Library's screenshots, as their clips link to them. Read from History, which changes as soon as one is taken,
+    /// starred, renamed or trashed, so a clip shows its capture's star at once, without waiting for a Library scan.
+    private func libraryCaptures() -> [LinkedCapture] {
+        ScreenshotHistoryStore.shared.items.compactMap { row in
+            guard row.recordingSessionPath == nil, !row.isVideo else { return nil }
+            // Only a name the user gave it: a copy keeps its own title otherwise (bug 13).
+            let name = row.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return LinkedCapture(id: row.id.uuidString, path: row.url.standardizedFileURL.path, savedAt: row.librarySavedAt,
+                                 name: name?.isEmpty == false ? name : nil)
+        }
+    }
+
+    /// What ★ Saved lists of the Library: what Library › Saved lists of it (`LibrarySavedCard.cards`), each called as
+    /// the Library calls it.
+    private func savedCaptureRows() -> [ClipboardEntry] {
+        let library = CaptureLibraryModel.shared.items.filter(\.isSaved)
+        let titles = Dictionary(library.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        var seen: Set<UUID> = []
+        let shots = ScreenshotHistoryStore.shared.items.compactMap { row -> ClipboardEntry? in
+            // As the Library's scan lists them: once, and only while the file is there.
+            guard row.recordingSessionPath == nil, let saved = row.librarySavedAt, seen.insert(row.id).inserted,
+                  ScreendropStorage.fileMetadata(at: row.url, requireTarget: true) != nil else { return nil }
+            let id = row.id.uuidString
+            let name = titles[id] ?? row.displayName ?? CaptureInsightRules.title(
+                customName: nil, modelTitle: nil,
+                sourceTitle: CaptureInsightRules.sourceTitle(appName: row.source?.appName, windowTitle: row.source?.windowTitle),
+                dateTitle: CaptureLibraryItem.dateTitle(row.createdAt))
+            return .captureRow(LinkedCapture(id: id, path: row.url.standardizedFileURL.path, savedAt: saved, name: name, isVideo: row.isVideo),
+                               createdAt: row.createdAt, pixelWidth: row.pixelWidth, pixelHeight: row.pixelHeight,
+                               sourceBundleID: row.source?.bundleIdentifier)
+        }
+        let recordings = library.filter { $0.session != nil }.map { item in
+            ClipboardEntry.captureRow(LinkedCapture(id: item.id, path: item.fileURL.standardizedFileURL.path, savedAt: item.savedAt,
+                                                    name: item.title, isVideo: true),
+                                      createdAt: item.createdAt, pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight,
+                                      sourceBundleID: item.source?.bundleIdentifier)
+        }
+        return shots + recordings
+    }
+
+    /// Reads the captures, and again each time they change; one watch at a time.
+    private func watchCaptures() {
+        let (links, saved) = withObservationTracking { (libraryCaptures(), savedCaptureRows()) } onChange: {
+            Task { @MainActor in ClipboardHistoryModel.shared.watchCaptures() }
+        }
+        captures = links
+        if saved != savedCaptures { savedCaptures = saved }
+        relink()
+    }
+
+    private func relink() {
+        let updated = ClipboardList.linked(loaded, to: captures)
+        if updated != entries {
+            entries = updated
+            contentRevision &+= 1
+        }
+    }
+
     func popupWillOpen() {
         popupOpenings += 1
         refresh()
+        // ★ Saved's starred recordings come from the Library's scan: one starts now unless one is under way, and the
+        // list fills in when it returns. Nothing waits for it.
+        if !CaptureLibraryModel.shared.isLoading { CaptureLibraryModel.shared.refresh() }
     }
 
     func sections(filter: ClipboardFilter, query: String, includesSnippets: Bool = false,
@@ -94,7 +165,7 @@ final class ClipboardHistoryModel {
 
     /// The ⌃⌘V popup's list (`ClipboardList.popupSections`).
     func popupSections(filter: ClipboardFilter, query: String) -> [ClipboardList.Section] {
-        ClipboardList.popupSections(entries, filter: filter, query: CaptureLibraryQuery(query),
+        ClipboardList.popupSections(entries, filter: filter, query: CaptureLibraryQuery(query), savedCaptures: savedCaptures,
                                     readsText: CaptureLibraryIndex.shared.readsText, appName: appName)
     }
 
@@ -170,14 +241,18 @@ final class ClipboardHistoryModel {
 
     /// Puts `entry` on the clipboard and, for a paste, types ⌘V into `target`.
     /// `beforePaste` hides the popup first, so the target gets the keystroke.
+    /// `isWanted` is false once the popup that asked was dismissed: a recording can take a render to copy, and its
+    /// paste then stays on the clipboard rather than land in an app the user has moved on from.
     func deliver(_ entry: ClipboardEntry, as delivery: Delivery, to target: NSRunningApplication?,
-                 beforePaste: @escaping () -> Void = {}) {
+                 isWanted: @escaping () -> Bool = { true }, beforePaste: @escaping () -> Void = {}) {
         Task {
-            guard await restore(entry, plain: delivery.isPlain) else {
+            let copied = if let capture = ClipboardList.captureToCopy(entry) { await copyCapture(capture) }
+                         else { await restore(entry, plain: delivery.isPlain) }
+            guard copied else {
                 feedback.show("This entry's file is gone")
                 return
             }
-            guard !delivery.isCopy else {
+            guard !delivery.isCopy, isWanted() else {
                 feedback.show("Copied")
                 return
             }
@@ -202,6 +277,23 @@ final class ClipboardHistoryModel {
                                             shouldWrite: shouldWrite) else { return false }
         refresh()
         return true
+    }
+
+    /// A ★ Saved capture onto the clipboard as the Library's Copy puts it there, which history files as it files the
+    /// Library's. False when its file is gone, or something newer was copied meanwhile.
+    private func copyCapture(_ capture: LinkedCapture) async -> Bool {
+        let turn = OptimizedImageCopy.shared.takeTurn()
+        defer { OptimizedImageCopy.shared.finish(turn) }
+        do {
+            if !capture.isVideo {
+                return try await ScreenshotFileActions.copyImageToClipboard(from: URL(fileURLWithPath: capture.path), turn: turn)
+            }
+            guard let item = CaptureLibraryModel.shared.items.first(where: { $0.id == capture.id }) else { return false }
+            return try await CaptureLibraryModel.shared.copy([.capture(item)], turn: turn)
+        } catch {
+            logger.error("A saved capture can't be copied: \(String(describing: error), privacy: .public)")
+            return false
+        }
     }
 
     /// The whole kept history for the agent tools, read afresh rather than from `entries`, which loads only when shown
@@ -316,34 +408,47 @@ final class ClipboardHistoryModel {
     }
 
     /// Save (★) keeps a copy in Library › Saved, never aged out or swept, and out of Delete History. It's the
-    /// store's pinned flag, so clips pinned before option A are saved (sd-ogtp.1.1).
-    func moveToSaved(_ entries: [ClipboardEntry]) {
-        let ids = entries.filter(\.canMoveToSaved).map(\.id)
-        guard !ids.isEmpty, let store else { return }
+    /// store's pinned flag, so clips pinned before option A are saved (sd-ogtp.1.1). A clip that's a copy of a Library
+    /// capture stars the capture instead, never itself (`ClipboardList.starChange`). One Undo for all of it.
+    func moveToSaved(_ entries: [ClipboardEntry], captures: [LinkedCapture] = []) {
+        let change = ClipboardList.starChange(entries, captures: captures, saving: true)
+        guard libraryTakesStars(change) else { return }
+        let targets = Self.libraryTargets(change.captures)
+        let captureUndo = CaptureLibraryModel.shared.saveCaptures(targets.items, screenshots: targets.screenshots)
+        let ids = change.clips.map(\.id)
+        guard !ids.isEmpty, let store else { return registerSavedUndo([captureUndo], saved: true) }
         let date = Date()
         enqueueSavedChange { [weak self] in
             guard let self else { return }
+            var clipUndo: (@MainActor (Bool) -> Void)?
             do {
                 let changed = try await store.moveToSaved(ids: ids, at: date)
-                guard !changed.isEmpty else { return }
-                CaptureLibraryModel.shared.registerSavedUndo { [weak self] saved in
-                    self?.enqueueSavedChange {
-                        do {
-                            if saved { try await store.moveToSaved(ids: changed, at: date) }
-                            else { try await store.removeFromSaved(ids: changed, savedAt: date) }
-                        } catch { self?.feedback.show(error.localizedDescription) }
-                        self?.refresh()
+                if !changed.isEmpty {
+                    clipUndo = { [weak self] saved in
+                        self?.enqueueSavedChange {
+                            do {
+                                if saved { try await store.moveToSaved(ids: changed, at: date) }
+                                else { try await store.removeFromSaved(ids: changed, savedAt: date) }
+                            } catch { self?.feedback.show(error.localizedDescription) }
+                            self?.refresh()
+                        }
                     }
                 }
             } catch { self.feedback.show(error.localizedDescription) }
+            self.registerSavedUndo([captureUndo, clipUndo], saved: true)
             self.refresh()
         }
     }
 
-    /// Each clip from the date it was saved, which Undo saves it at again.
-    func removeFromSaved(_ entries: [ClipboardEntry]) {
-        let marks = Dictionary(grouping: entries.filter(\.isArchived)) { $0.pinnedAt! }.mapValues { $0.map(\.id) }
-        guard !marks.isEmpty, let store else { return }
+    /// Each clip from the date it was saved, which Undo saves it at again; a copy of a capture takes the capture's star
+    /// off, and its own too where it has one from before.
+    func removeFromSaved(_ entries: [ClipboardEntry], captures: [LinkedCapture] = []) {
+        let change = ClipboardList.starChange(entries, captures: captures, saving: false)
+        guard libraryTakesStars(change) else { return }
+        let targets = Self.libraryTargets(change.captures)
+        let captureUndo = CaptureLibraryModel.shared.unsaveCaptures(targets.items, screenshots: targets.screenshots)
+        let marks = Dictionary(grouping: change.clips) { $0.pinnedAt! }.mapValues { $0.map(\.id) }
+        guard !marks.isEmpty, let store else { return registerSavedUndo([captureUndo], saved: false) }
         enqueueSavedChange { [weak self] in
             guard let self else { return }
             var changed: [Date: [String]] = [:]
@@ -352,8 +457,9 @@ final class ClipboardHistoryModel {
             } catch { self.feedback.show(error.localizedDescription) }
             // It leaves the Saved page.
             if LibrarySavedModel.shared.isShown { self.librarySelectionIDs.subtract(changed.values.joined()) }
+            var clipUndo: (@MainActor (Bool) -> Void)?
             if changed.values.contains(where: { !$0.isEmpty }) {
-                CaptureLibraryModel.shared.registerSavedUndo(saved: false) { [weak self] saved in
+                clipUndo = { [weak self] saved in
                     self?.enqueueSavedChange {
                         do {
                             for (date, ids) in changed {
@@ -365,13 +471,40 @@ final class ClipboardHistoryModel {
                     }
                 }
             }
+            self.registerSavedUndo([captureUndo, clipUndo], saved: false)
             self.refresh()
         }
     }
 
     /// The star on a clip's card, row or inspector.
+    /// The Library refuses star changes during an export or upload, as its own menu greys them: say so, rather than
+    /// change only the clips of a change that reaches captures.
+    private func libraryTakesStars(_ change: ClipboardList.StarChange) -> Bool {
+        guard !change.captures.isEmpty, CaptureLibraryModel.shared.isBusy else { return true }
+        feedback.show("Wait for the Library to finish, then try again.")
+        return false
+    }
+
     func toggleSaved(_ entry: ClipboardEntry) {
-        if entry.isArchived { removeFromSaved([entry]) } else { moveToSaved([entry]) }
+        switch ClipboardList.starToggle(of: entry) {
+        case true?: moveToSaved([entry])
+        case false?: removeFromSaved([entry])
+        case nil: break
+        }
+    }
+
+    /// The Library's own form of these captures: a screenshot by its History row, a recording as the Library lists it.
+    private static func libraryTargets(_ captures: [LinkedCapture]) -> (items: [CaptureLibraryItem], screenshots: Set<UUID>) {
+        let screenshots = Set(captures.compactMap { UUID(uuidString: $0.id) })
+        let others = Set(captures.map(\.id)).subtracting(screenshots.map(\.uuidString))
+        return (CaptureLibraryModel.shared.items.filter { others.contains($0.id) }, screenshots)
+    }
+
+    /// One Undo step for every part a star change reached, registered once the last part is done.
+    private func registerSavedUndo(_ parts: [(@MainActor (Bool) -> Void)?], saved: Bool) {
+        let parts = parts.compactMap { $0 }
+        guard !parts.isEmpty else { return }
+        CaptureLibraryModel.shared.registerSavedUndo(saved: saved) { state in parts.forEach { $0(state) } }
     }
 
     /// Keep rapid Undo/Redo commands in menu order across the store actor hop.

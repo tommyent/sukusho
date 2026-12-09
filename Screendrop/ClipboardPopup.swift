@@ -241,7 +241,9 @@ final class ClipboardPopupPresenter {
     func deliver(_ entry: ClipboardEntry?, as delivery: ClipboardHistoryModel.Delivery) {
         guard let entry else { return }
         if delivery == .pastePlain, entry.kind == .image { return deliver(entry, as: .copy) }
-        ClipboardHistoryModel.shared.deliver(entry, as: delivery, to: target) { [weak self] in self?.close() }
+        let session = openGeneration
+        ClipboardHistoryModel.shared.deliver(entry, as: delivery, to: target,
+                                             isWanted: { [weak self] in self?.openGeneration == session }) { [weak self] in self?.close() }
     }
 
     private func confirmDelete(_ entry: ClipboardEntry) {
@@ -329,8 +331,10 @@ final class ClipboardPopupPresenter {
         // ⇧⌘C: the clip as it was first copied, before it was optimized.
         case (kVK_ANSI_C, [.command, .shift]): deliver(state.selected.map(ClipboardHistoryModel.shared.original), as: .copy)
         case (kVK_Return, [.control, .command]): deliver(state.selected, as: .pastePlain)
-        case (kVK_ANSI_Period, [.command]): if let entry = state.selected { ClipboardHistoryModel.shared.moveToSaved([entry]) }
-        case (kVK_ANSI_X, [.control]), (kVK_Delete, [.command]): if let entry = state.selected { confirmDelete(entry) }
+        // ⌘. adds the star the row shows or takes it off: a capture's, for a capture or a copy of one.
+        case (kVK_ANSI_Period, [.command]): if let entry = state.selected { ClipboardHistoryModel.shared.toggleSaved(entry) }
+        // A ★ Saved capture is deleted in the Library, not here.
+        case (kVK_ANSI_X, [.control]), (kVK_Delete, [.command]): if let entry = state.selected, !entry.isCaptureRow { confirmDelete(entry) }
         case (kVK_ANSI_K, [.command]): showActions()
         default:
             let digits = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
@@ -364,20 +368,24 @@ final class ClipboardPopupPresenter {
         let menu = NSMenu()
         addMenuItem(to: menu, "Paste to \(target?.localizedName ?? "App")", "\r") { [weak self] in self?.deliver(entry, as: .paste) }
         addMenuItem(to: menu, "Copy to Clipboard", "\r", .command) { [weak self] in self?.deliver(entry, as: .copy) }
-        if entry.kind == .image {
+        if entry.kind == .image, !entry.isCaptureRow {
             addMenuItem(to: menu, "Copy Original", "c", [.command, .shift]) { [weak self] in self?.deliver(model.original(entry), as: .copy) }
         }
         if entry.kind != .image {
             addMenuItem(to: menu, "Paste as Plain Text", "\r", [.control, .command]) { [weak self] in self?.deliver(entry, as: .pastePlain) }
         }
         menu.addItem(.separator())
-        if entry.canMoveToSaved {
-            addMenuItem(to: menu, LibrarySaveStar.title(isSaved: false), ".", .command) { model.moveToSaved([entry]) }
+        if let saving = ClipboardList.starToggle(of: entry) {
+            addMenuItem(to: menu, LibrarySaveStar.title(isSaved: !saving), ".", .command) { model.toggleSaved(entry) }
         }
-        if entry.kind == .image { addMenuItem(to: menu, "Open in Editor") { [weak self] in self?.close(); model.openInEditor(entry) } }
+        if entry.kind == .image, entry.capture?.isVideo != true {
+            addMenuItem(to: menu, "Open in Editor") { [weak self] in self?.close(); model.openInEditor(entry) }
+        }
         if entry.kind == .text { addMenuItem(to: menu, "Save as Snippet") { model.saveAsSnippet(entry) } }
-        menu.addItem(.separator())
-        addMenuItem(to: menu, "Delete Entry…", "x", .control) { [weak self] in self?.confirmDelete(entry) }
+        if !entry.isCaptureRow {
+            menu.addItem(.separator())
+            addMenuItem(to: menu, "Delete Entry…", "x", .control) { [weak self] in self?.confirmDelete(entry) }
+        }
         popUpFooterMenu(menu, in: view)
     }
 
@@ -624,9 +632,8 @@ struct ClipboardPopupView: View {
     }
 
     private var emptyList: some View {
-        Text(!model.hasLoaded ? "Loading…" : !ScreendropPreferences.clipboardHistoryEnabled
-             ? "Clipboard history is off. Turn it on in Settings › Clipboard."
-             : state.query.isEmpty ? "Nothing here yet. Copy something." : "No matches.")
+        Text(ClipboardList.emptyMessage(filter: state.filter, query: state.query, hasLoaded: model.hasLoaded,
+                                        historyOn: ScreendropPreferences.clipboardHistoryEnabled))
             .font(DS.TypeScale.body).foregroundStyle(.secondary)
             .padding(DS.Space.ml)
     }
@@ -639,7 +646,7 @@ struct ClipboardPopupView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 0)
-            if entry.isArchived {
+            if entry.isSaved {
                 Image(systemName: "star.fill").foregroundStyle(LibrarySaveStar.tint(isSaved: true) ?? .secondary).accessibilityLabel("Saved")
             }
             if let pinNumber { Text("⌘\(pinNumber)").font(DS.TypeScale.label).foregroundStyle(.tertiary) }
