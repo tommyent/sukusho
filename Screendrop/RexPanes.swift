@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// An agent in a Rex pane: a program that reports its status to Rex, such as Claude Code, Codex or Grok.
 nonisolated struct RexAgent: Sendable, Equatable, Identifiable {
@@ -14,12 +15,83 @@ nonisolated struct RexAgent: Sendable, Equatable, Identifiable {
     var state: String
 
     var id: String { "\(host ?? "")/\(block)" }
+
+    /// The agent's name for a person; one Sukusho doesn't know keeps its own.
+    var appName: String {
+        ["claude-code": "Claude Code", "codex": "Codex", "grok": "Grok"][app] ?? app
+    }
+
+    var stateName: String {
+        state == "blocked" ? "Waiting for You" : state.capitalized
+    }
+
+    /// Where it runs, for a sentence: "this Mac" or the host's label.
+    var place: String { host ?? "this Mac" }
+
+    /// Why nothing can be sent to it, nil when it can: Return in a pane that waits for an answer gives that
+    /// answer, to a permission prompt as much as to a question.
+    var refusal: String? {
+        switch state {
+        case "blocked": "It’s waiting for your answer in Rex."
+        case "error": "It stopped with an error."
+        default: nil
+        }
+    }
 }
 
-/// Rex's command-line tool: lists the agents in Rex's panes, here and on the hosts Rex knows, and puts a
-/// file's path or a line of text into one's prompt. Nothing is submitted: no Return follows the paste.
+/// The agents Rex last listed, kept between openings so the list is there at once.
+@MainActor @Observable final class RexAgentList {
+    static let shared = RexAgentList()
+
+    nonisolated struct Host: Sendable, Equatable, Identifiable {
+        /// Nil for this Mac.
+        var label: String?
+        var agents: [RexAgent] = []
+        /// Why this host's agents couldn't be listed.
+        var failure: String?
+
+        var id: String { label ?? "" }
+        var name: String { label ?? "This Mac" }
+    }
+
+    private(set) var hosts: [Host]
+    private(set) var isRefreshing = false
+    @ObservationIgnored private let rex: () -> Rex?
+
+    /// The app's list asks the installed Rex and starts empty; a test or a drawing gives its own.
+    init(rex: @escaping () -> Rex? = { .installed }, hosts: [Host] = []) {
+        self.rex = rex
+        self.hosts = hosts
+    }
+
+    /// Asks Rex again. Each host answers for itself, so a slow one doesn't hold the others back, and one that
+    /// doesn't answer loses the agents it had.
+    func refresh() async {
+        guard let rex = rex(), !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        let labels: [String?] = [nil] + ((try? await rex.hosts()) ?? hosts.compactMap(\.label))
+        hosts = labels.map { label in hosts.first { $0.label == label } ?? Host(label: label) }
+        await withTaskGroup(of: Host.self) { group in
+            for label in labels {
+                group.addTask {
+                    do { return Host(label: label, agents: try await rex.agents(on: label)) }
+                    catch { return Host(label: label, failure: error.localizedDescription) }
+                }
+            }
+            for await host in group {
+                if let index = hosts.firstIndex(where: { $0.label == host.label }) { hosts[index] = host }
+            }
+        }
+    }
+}
+
+/// Rex's command-line tool: lists the agents in Rex's panes, here and on the hosts Rex knows, and sends one a
+/// picture and a message as if they were pasted into its prompt and Return pressed there.
 nonisolated struct Rex: Sendable {
     let command: URL
+    /// How long a pasted picture gets to show as an attachment before the message follows it anyway.
+    var pictureWait: Duration = .seconds(5)
 
     /// Where Rex installs its command. `/Applications/Rex.app/Contents/MacOS/rex` is the app itself.
     static let installedCommand = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
@@ -49,20 +121,60 @@ nonisolated struct Rex: Sendable {
         return arguments(host: host, ["block", "call", "-s", session, "-b", block, method] + (input.map { [$0] } ?? []))
     }
 
-    /// Rex replaces a paste's control characters with spaces, so `text` can't press a key.
-    static func paste(_ text: String, to agent: RexAgent) throws -> [String] {
-        let input = String(decoding: try JSONEncoder().encode(["parts": [["paste": text]]]), as: UTF8.self)
-        return try call("input", input, host: agent.host, session: agent.session, block: agent.block)
+    private static func call(_ method: String, _ input: some Encodable, to agent: RexAgent) throws -> [String] {
+        try call(method, String(decoding: try JSONEncoder().encode(input), as: UTF8.self),
+                 host: agent.host, session: agent.session, block: agent.block)
     }
 
-    /// The same paste for a Rex without the `input` call (1.0.1): typed between the markers a terminal puts
-    /// around a paste, the control characters replaced here, so the text can't press a key or end the paste.
-    static func typedPaste(_ text: String, to agent: RexAgent) throws -> [String] {
+    /// One part of input: a paste, whose control characters Rex replaces with spaces so that the text can't
+    /// press a key, or a key.
+    static func input(_ part: [String: String], to agent: RexAgent) throws -> [String] {
+        try call("input", ["parts": [part]], to: agent)
+    }
+
+    /// For a Rex without the `input` call (1.0.1): the same, typed.
+    static func write(_ data: String, to agent: RexAgent) throws -> [String] {
+        try call("write", ["data": data], to: agent)
+    }
+
+    /// A paste as a terminal types one, between its two markers, the control characters replaced here as Rex's
+    /// own paste replaces them: one left in could press a key or end the paste early.
+    /// shortcut: a new line in the message becomes a space on a Rex without `input`, until that Rex is updated.
+    static func typedPaste(_ text: String) -> String {
         let safe = String(String.UnicodeScalarView(text.unicodeScalars.map {
             $0.properties.generalCategory == .control ? " " : $0
         }))
-        let input = String(decoding: try JSONEncoder().encode(["data": "\u{1B}[200~\(safe)\u{1B}[201~"]), as: UTF8.self)
-        return try call("write", input, host: agent.host, session: agent.session, block: agent.block)
+        return "\u{1B}[200~\(safe)\u{1B}[201~"
+    }
+
+    /// The text on the pane's screen, without its scrollback where Rex can leave that out.
+    static func screen(of agent: RexAgent) throws -> [String] {
+        try call("format", #"{"format":"text","trim":true,"area":{"from":{"tag":"active","x":0,"y":0}}}"#,
+                 host: agent.host, session: agent.session, block: agent.block)
+    }
+
+    /// The pictures a screen shows as attachments, by their numbers: Claude Code, Codex and Grok each write a
+    /// pasted picture as "[Image #n]".
+    static func pictures(onScreen json: Data) -> [Int] {
+        let text = (try? JSONDecoder().decode(Screen.self, from: json))?.content ?? ""
+        return text.matches(of: #/\[Image #(\d+)\]/#).compactMap { Int($0.1) }
+    }
+
+    /// Whether a screen shows a picture it didn't show before: one more of them, or a higher number where
+    /// older ones have scrolled away meanwhile.
+    static func showsNewPicture(_ now: [Int], since before: [Int]) -> Bool {
+        now.count > before.count || (now.max() ?? 0) > (before.max() ?? 0)
+    }
+
+    /// A path as a terminal types a dropped file, a backslash before each character a shell would read: Codex
+    /// takes a pasted picture's path with a space in it only in this form, and Claude Code and Grok take it too.
+    static func dropped(_ path: String) -> String {
+        path.unicodeScalars.reduce(into: "") { text, scalar in
+            let plain = !scalar.isASCII || scalar.properties.isAlphabetic || scalar.properties.numericType != nil
+                || "/._-+@%:,=".unicodeScalars.contains(scalar)
+            if !plain { text += "\\" }
+            text.unicodeScalars.append(scalar)
+        }
     }
 
     /// `rex cp` replaces a file of the same name without asking, so each copy gets a name of its own.
@@ -107,6 +219,8 @@ nonisolated struct Rex: Sendable {
     }
 
     private nonisolated struct Title: Decodable { let title: String }
+
+    private nonisolated struct Screen: Decodable { let content: String }
 
     static func hostLabels(_ json: Data) throws -> [String] {
         try JSONDecoder().decode(Hosts.self, from: json).hosts.map(\.host.label).filter { !$0.isEmpty }
@@ -176,11 +290,54 @@ nonisolated struct Rex: Sendable {
         return destination
     }
 
-    func paste(_ text: String, to agent: RexAgent) async throws {
+    /// Sends the agent a picture, a message or both, as if pasted into its prompt, and presses Return.
+    /// `picture` is where the agent reads the file, as `place` gave it.
+    func send(picture: String? = nil, text: String, to agent: RexAgent) async throws {
+        // Read again, right before typing: a pane listed as working may be waiting for an answer by now.
+        if let refusal = try await refusal(now: agent) { throw Failure(refusal) }
+
+        if let picture {
+            // The agent reads the file when its path is pasted, a 40 MB picture in a second. A message or a
+            // Return that arrives sooner is sent without the picture, so both wait for it to show.
+            let before = await pictures(in: agent)
+            try await input(["paste": Self.dropped(picture)], typed: Self.typedPaste(Self.dropped(picture)), to: agent)
+            let limit = ContinuousClock.now + pictureWait
+            while !Self.showsNewPicture(await pictures(in: agent), since: before), ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        if !text.isEmpty {
+            let text = picture == nil ? text : " " + text
+            try await input(["paste": text], typed: Self.typedPaste(text), to: agent)
+        }
+        // Return as a keystroke of its own, later, so an agent doesn't read it as the end of the paste. An agent
+        // at work may have started asking meanwhile, so its state is read once more.
+        try await Task.sleep(for: .milliseconds(300))
+        if let refusal = try await refusal(now: agent) { throw Failure("\(refusal) Return wasn’t pressed.") }
+        try await input(["key": "enter"], typed: "\r", to: agent)
+    }
+
+    /// Why nothing can be sent to the agent as Rex reports it now, nil when it can take a message.
+    private func refusal(now agent: RexAgent) async throws -> String? {
+        guard let status = try Self.agentStatus(try await run(
+            Self.call("program_status", host: agent.host, session: agent.session, block: agent.block))) else {
+            return "No agent is running in that pane anymore."
+        }
+        var now = agent
+        now.state = status.state
+        return now.refusal
+    }
+
+    private func pictures(in agent: RexAgent) async -> [Int] {
+        guard let arguments = try? Self.screen(of: agent), let screen = try? await run(arguments) else { return [] }
+        return Self.pictures(onScreen: screen)
+    }
+
+    private func input(_ part: [String: String], typed: String, to agent: RexAgent) async throws {
         do {
-            _ = try await run(Self.paste(text, to: agent))
+            _ = try await run(Self.input(part, to: agent))
         } catch let failure as Failure where failure.message.contains("has no method") {
-            _ = try await run(Self.typedPaste(text, to: agent))
+            _ = try await run(Self.write(typed, to: agent))
         }
     }
 

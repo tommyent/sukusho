@@ -11,27 +11,48 @@ import Testing
     private static let closed = "block:01a00000-0000-7000-8000-00000000000d"
     /// A pane of Rex 1.0.1, which has no `input` call.
     private static let old = "block:01a00000-0000-7000-8000-00000000000e"
+    private static let asking = "block:01a00000-0000-7000-8000-000000000010"
+    private static let failed = "block:01a00000-0000-7000-8000-000000000011"
+    /// At work when first asked, waiting for an answer from then on.
+    private static let turning = "block:01a00000-0000-7000-8000-000000000012"
 
     /// A folder with the stand-in `rex`; `calls` in it gets one line per call, the arguments joined by tabs.
+    /// The Claude pane's screen shows a second picture from the third time it is read.
     private static func standIn() throws -> (rex: Rex, calls: () throws -> [[String]], folder: URL) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rex-panes-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let script = folder.appendingPathComponent("rex")
         try """
         #!/bin/sh
+        here=$(dirname "$0")
         # One write a call: panes are asked at the same time, and two writes would mix their lines.
         line=$(printf '%s\\t' "$@")
-        printf '%s\\n' "$line" >> "$(dirname "$0")/calls"
+        printf '%s\\n' "$line" >> "$here/calls"
+        # A file named mini-down beside the script: the host has stopped answering.
+        if [ -e "$here/mini-down" ]; then case "$*" in *"-S mini "*)
+            echo 'Error: connecting to Rex server: probing https://mini: connecting to API control: failed' >&2; exit 4;;
+        esac; fi
         case "$*" in
         *"hosts --json") echo '{"home":{"label":"","this_machine":true},"hosts":[{"host":{"id":"host:01","label":"mini","endpoints":["https://mini.example.ts.net"]},"from":"home","held":false}],"warnings":[]}';;
         *"ls --json") echo '{"sessions":[{"session_id":"\(session)","label":"quiet-harbor"}]}';;
         *"block ls -s "*) echo '{"blocks":[{"block_id":"\(claude)","label":"shell","flavor":"com.superlogical.terminal.shell"},{"block_id":"block:01a00000-0000-7000-8000-00000000000f","label":"files","flavor":"com.superlogical.fs"},{"block_id":"\(shell)","label":"shell","flavor":"com.superlogical.terminal.shell"},{"block_id":"\(closed)","label":"shell","flavor":"com.superlogical.terminal.shell"},{"block_id":"\(codex)","label":"reviewer","flavor":"com.superlogical.terminal.shell"}]}';;
         *"\(claude) program_status") echo '{"records":[{"state":"working","app":"claude-code","effective_app":"claude-code","msg":"1 shell still running","updated_at":"2026-12-08T20:44:03.006111-05:00","owner":{"pid":4242,"name":"2.1.339"}},{"id":"bo3lsm9o1","state":"done","app":"claude-code","title":"Run the full check script","updated_at":"2026-12-08T20:42:31.707156-05:00"}]}';;
         *"\(claude) title") echo '{"title":"site-lead","owner":{"pid":4242,"name":"2.1.339"}}';;
+        *"\(claude) format "*)
+            read=$(( $(cat "$here/reads" 2>/dev/null || echo 0) + 1 )); echo "$read" > "$here/reads"
+            if [ "$read" -ge 3 ]; then echo '{"content":"❯ [Image #1] before ❯ [Image #2]","eof":true}'
+            else echo '{"content":"❯ [Image #1] before ❯ ","eof":true}'; fi;;
         *"\(codex) program_status") echo '{"records":[{"state":"thinking","app":"codex","updated_at":"2026-12-08T20:44:03-05:00"}]}';;
         *"\(codex) title") echo '{"title":"⠴ Read brief and write report | r12-fix-bugs"}';;
+        *"\(codex) format "*) echo '{"content":"› shot.png","eof":true}';;
         *"\(shell) program_status") echo '{"records":[]}';;
+        *"\(asking) program_status") echo '{"records":[{"state":"blocked","kind":"permission","app":"claude-code","updated_at":"2026-12-08T20:44:03-05:00"}]}';;
+        *"\(failed) program_status") echo '{"records":[{"state":"error","app":"grok","updated_at":"2026-12-08T20:44:03-05:00"}]}';;
+        *"\(turning) program_status")
+            if [ -e "$here/turned" ]; then echo '{"records":[{"state":"blocked","kind":"permission","app":"codex"}]}'
+            else : > "$here/turned"; echo '{"records":[{"state":"working","app":"codex"}]}'; fi;;
         *"\(closed) "*) echo 'Error: block target "\(closed)" not found' >&2; exit 3;;
+        *"\(old) program_status") echo '{"records":[{"state":"idle","app":"claude-code","updated_at":"2026-12-08T20:44:03-05:00"}]}';;
         *"\(old) input "*) echo 'Error: block 00000e has no method "input"; methods: blob_read, clear, title, write' >&2; exit 1;;
         *" input "*) echo '{"bytes_written":80}';;
         *" write "*) echo '{"bytes_written":66}';;
@@ -45,7 +66,23 @@ import Testing
             try String(contentsOf: folder.appendingPathComponent("calls"), encoding: .utf8)
                 .split(whereSeparator: \.isNewline).map { $0.split(separator: "\t").map(String.init) }
         }
-        return (Rex(command: script), calls, folder)
+        return (Rex(command: script, pictureWait: .milliseconds(400)), calls, folder)
+    }
+
+    private static func agent(_ block: String, host: String? = nil, state: String = "idle") -> RexAgent {
+        RexAgent(host: host, session: session, block: block, title: "", app: "claude-code", state: state)
+    }
+
+    /// What each call to a pane was: its method and, for input and write, what it carried.
+    private static func steps(_ calls: [[String]]) throws -> [String] {
+        try calls.map { call in
+            let method = call[call.firstIndex(of: "-b")! + 2]
+            guard method == "input" || method == "write" else { return method }
+            let json = try #require(try JSONSerialization.jsonObject(with: Data(call.last!.utf8)) as? [String: Any])
+            if let data = json["data"] as? String { return "write \(data.debugDescription)" }
+            let parts = try #require(json["parts"] as? [[String: String]])
+            return "input " + parts.map { "\($0.keys.first!) \($0.values.first!.debugDescription)" }.joined(separator: ", ")
+        }
     }
 
     @Test func listsTheAgentsOfAHostInRexsOrder() async throws {
@@ -71,41 +108,122 @@ import Testing
         #expect(!made.contains { $0.contains(Self.shell) && $0.last == "title" })
     }
 
-    @Test func pastesAPathAndNeverPressesReturn() async throws {
-        let (rex, calls, folder) = try Self.standIn()
+    @Test @MainActor func theListKeepsEachHostsAgentsAndSaysWhichDidntAnswer() async throws {
+        let (rex, _, folder) = try Self.standIn()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let here = RexAgent(host: nil, session: Self.session, block: Self.claude, title: "", app: "claude-code", state: "idle")
-        let file = URL(fileURLWithPath: "/tmp/Sukusho Dev/shot \"1\".png")
+        let list = RexAgentList(rex: { rex })
 
-        let path = try await rex.place(file, for: here)
-        #expect(path == file.path)
-        try await rex.paste(path, to: here)
-        let made = try calls()
-        // On this Mac nothing is copied: one call, to that pane of that session, with the path as one paste.
-        #expect(made == [["--autostart=false", "block", "call", "-s", Self.session, "-b", Self.claude, "input",
-                          #"{"parts":[{"paste":"\/tmp\/Sukusho Dev\/shot \"1\".png"}]}"#]])
-        let parts = try #require(JSONSerialization.jsonObject(with: Data(made[0].last!.utf8)) as? [String: [[String: String]]])
-        #expect(parts == ["parts": [["paste": file.path]]])
+        await list.refresh()
+        #expect(list.hosts.map(\.name) == ["This Mac", "mini"])
+        #expect(list.hosts.map { $0.agents.map(\.appName) } == [["Claude Code", "Codex"], ["Claude Code", "Codex"]])
+        #expect(list.hosts.map { $0.agents.map(\.stateName) } == [["Working", "Idle"], ["Working", "Idle"]])
+        #expect(list.hosts.allSatisfy { $0.failure == nil } && !list.isRefreshing)
+
+        // A host that stops answering says so and loses the agents it had; this Mac keeps its own.
+        try Data().write(to: folder.appendingPathComponent("mini-down"))
+        await list.refresh()
+        #expect(list.hosts.map(\.agents.count) == [2, 0])
+        #expect(list.hosts.map(\.failure) == [nil, "Rex didn't answer."])
+        // Without Rex there is nothing to ask, and a list stays as it is.
+        let kept = RexAgentList(rex: { nil }, hosts: list.hosts)
+        await kept.refresh()
+        #expect(kept.hosts == list.hosts)
     }
 
-    @Test func anOlderRexGetsThePasteTypedBetweenPasteMarkers() async throws {
+    @Test func sendsThePictureThenTheMessageThenReturn() async throws {
         let (rex, calls, folder) = try Self.standIn()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let there = RexAgent(host: "mini", session: Self.session, block: Self.old, title: "", app: "claude-code", state: "idle")
+        let here = Self.agent(Self.claude)
+        let file = URL(fileURLWithPath: "/tmp/Sukusho Dev/shot \"1\".png")
+
+        // On this Mac nothing is copied.
+        let path = try await rex.place(file, for: here)
+        #expect(path == file.path)
+        try await rex.send(picture: path, text: "What is wrong here?\nLook at the arrow.", to: here)
+        let made = try calls()
+        #expect(made.allSatisfy { Array($0.prefix(7)) == ["--autostart=false", "block", "call", "-s", Self.session, "-b", Self.claude] })
+        // The state is read again first. The path goes as a terminal types a dropped file (Codex reads one with
+        // a space only that way); the message waits until the screen shows one more picture, and Return is a
+        // call of its own after it.
+        let steps = try Self.steps(made)
+        #expect(steps == [
+            "program_status", "format",
+            #"input paste "/tmp/Sukusho\\ Dev/shot\\ \\\"1\\\".png""#,
+            "format", "format",
+            #"input paste " What is wrong here?\nLook at the arrow.""#,
+            "program_status", #"input key "enter""#,
+        ])
+        #expect(Rex.dropped("/tmp/a-b_c.d+e@f%g:h,i=j/Füße 1 (2)'s $x;&.png") == #"/tmp/a-b_c.d+e@f%g:h,i=j/Füße\ 1\ \(2\)\'s\ \$x\;\&.png"#)
+        #expect(Rex.pictures(onScreen: Data(#"{"content":"[Image #9] [Image #12]\n❯ [Image #3]"}"#.utf8)) == [9, 12, 3])
+        #expect(Rex.pictures(onScreen: Data("not json".utf8)) == [])
+        // Codex numbers each message's pictures from 1, so one more counts; so does a higher number alone.
+        #expect(Rex.showsNewPicture([1, 1], since: [1]) && Rex.showsNewPicture([2], since: [1, 1]))
+        #expect(!Rex.showsNewPicture([1], since: [1]) && !Rex.showsNewPicture([1], since: [1, 2]))
+    }
+
+    @Test func aPictureThatNeverShowsStillGetsItsMessageAndReturn() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        // An agent that keeps the path as text: after the wait the rest follows, and the path is still readable.
+        let start = ContinuousClock.now
+        try await rex.send(picture: "/tmp/shot.png", text: "", to: Self.agent(Self.codex))
+        #expect(ContinuousClock.now - start >= .milliseconds(400))
+        let steps = try Self.steps(try calls())
+        #expect(steps.prefix(3) == ["program_status", "format", #"input paste "/tmp/shot.png""#])
+        // With no message the picture goes alone, and Return is still pressed.
+        #expect(steps.last == #"input key "enter""# && steps.filter { $0.hasPrefix("input") }.count == 2)
+    }
+
+    @Test func aReadLineGoesWithItsMessageAndNoWait() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try await rex.send(text: "Read the evidence at \"/tmp/p/prompt.md\". Find the problem.", to: Self.agent(Self.claude, host: "mini"))
+        #expect(try Self.steps(try calls()) == [
+            "program_status", #"input paste "Read the evidence at \"/tmp/p/prompt.md\". Find the problem.""#,
+            "program_status", #"input key "enter""#,
+        ])
+    }
+
+    @Test func nothingIsSentToAnAgentThatWaitsForAnAnswer() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // Listed as idle a moment ago; Return now would answer its permission prompt.
+        await #expect(throws: Rex.Failure("It’s waiting for your answer in Rex.")) {
+            try await rex.send(picture: "/tmp/shot.png", text: "hello", to: Self.agent(Self.asking))
+        }
+        await #expect(throws: Rex.Failure("It stopped with an error.")) { try await rex.send(text: "hello", to: Self.agent(Self.failed)) }
+        await #expect(throws: Rex.Failure("No agent is running in that pane anymore.")) {
+            try await rex.send(text: "hello", to: Self.agent(Self.shell))
+        }
+        #expect(try Self.steps(try calls()) == ["program_status", "program_status", "program_status"])
+
+        // One that starts asking while the message is on its way keeps the message, and Return isn't pressed.
+        await #expect(throws: Rex.Failure("It’s waiting for your answer in Rex. Return wasn’t pressed.")) {
+            try await rex.send(text: "hello", to: Self.agent(Self.turning))
+        }
+        #expect(try Self.steps(try calls()).suffix(3) == ["program_status", #"input paste "hello""#, "program_status"])
+        #expect(Self.agent(Self.asking, state: "blocked").refusal != nil && Self.agent(Self.asking, state: "error").refusal != nil)
+        #expect(["idle", "working", "done"].allSatisfy { Self.agent(Self.claude, state: $0).refusal == nil })
+    }
+
+    @Test func anOlderRexGetsThePasteAndReturnTyped() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
 
         // A Return, an Escape or the end-of-paste marker inside the text would press a key in the pane.
-        try await rex.paste("/tmp/a b.png\r\u{1B}[201~\u{03}", to: there)
+        try await rex.send(text: "/tmp/a b.png\r\u{1B}[201~\u{03}", to: Self.agent(Self.old, host: "mini"))
         let made = try calls()
-        #expect(made.count == 2 && made[0].contains("input"))
-        #expect(Array(made[1].dropLast()) == ["--autostart=false", "-S", "mini", "block", "call", "-s", Self.session, "-b", Self.old, "write"])
-        let typed = try #require(try JSONSerialization.jsonObject(with: Data(made[1].last!.utf8)) as? [String: String])
-        #expect(typed == ["data": "\u{1B}[200~/tmp/a b.png  [201~ \u{1B}[201~"])
+        #expect(made.allSatisfy { Array($0.prefix(9)) == ["--autostart=false", "-S", "mini", "block", "call", "-s", Self.session, "-b", Self.old] })
+        #expect(try Self.steps(made).filter { !$0.hasPrefix("input") } == [
+            "program_status", #"write "\u{1B}[200~/tmp/a b.png  [201~ \u{1B}[201~""#, "program_status", #"write "\r""#,
+        ])
     }
 
     @Test func copiesToAnotherMacUnderANameOfItsOwn() async throws {
         let (rex, calls, folder) = try Self.standIn()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let there = RexAgent(host: "mini", session: Self.session, block: Self.codex, title: "", app: "codex", state: "done")
+        let there = Self.agent(Self.codex, host: "mini")
         let file = folder.appendingPathComponent("shot.png")
         try Data().write(to: file)
 
@@ -126,7 +244,7 @@ import Testing
         // With an empty -b or -s, rex acts on another pane.
         for (session, block) in [(Self.session, ""), ("", Self.claude)] {
             let agent = RexAgent(host: nil, session: session, block: block, title: "", app: "codex", state: "idle")
-            await #expect(throws: Rex.Failure("That pane is gone.")) { try await rex.paste("/tmp/shot.png", to: agent) }
+            await #expect(throws: Rex.Failure("That pane is gone.")) { try await rex.send(text: "/tmp/shot.png", to: agent) }
         }
         #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("calls").path))
     }
@@ -134,8 +252,7 @@ import Testing
     @Test func aFailureSaysWhy() async throws {
         let (rex, _, folder) = try Self.standIn()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let gone = RexAgent(host: nil, session: Self.session, block: Self.closed, title: "", app: "codex", state: "idle")
-        await #expect(throws: Rex.Failure("That pane is closed.")) { try await rex.paste("/tmp/shot.png", to: gone) }
+        await #expect(throws: Rex.Failure("That pane is closed.")) { try await rex.send(text: "/tmp/shot.png", to: Self.agent(Self.closed)) }
         // Anything else is rex's own first line.
         #expect(Rex.failure("Error: unknown command\nUsage: rex", status: 2) == Rex.Failure("unknown command"))
 
