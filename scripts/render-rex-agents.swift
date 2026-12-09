@@ -190,6 +190,95 @@ struct RenderRexAgents {
         ]),
     ]
 
+    /// A waiting send's card in each of its states, over a desktop-like backdrop. The cards' glass, a compositor
+    /// effect, doesn't show in a drawing made this way (seen 2026-12-09: the card drew bare, and in dark its text
+    /// black), so a plain plate stands in for it.
+    @MainActor static func cards(dark: Bool, out: URL) -> Int {
+        let here = agent(nil, 1, "site-lead", "claude-code", "working")
+        let codex = agent(nil, 2, "⠴ Read brief and write report | r12-fix-bugs", "codex", "working")
+        let mini = agent("mini", 3, "screen-tester", "codex", "blocked")
+        let shot = URL(fileURLWithPath: "/tmp/sukusho-shot.png")
+        func held(_ agent: RexAgent, _ wait: RexWait, pictures: Int = 1, prompt: Bool = false, _ message: String) -> RexHeldSend {
+            RexHeldSend(agent: agent, pictures: prompt ? [] : Array(repeating: shot, count: pictures),
+                        prompt: prompt ? URL(fileURLWithPath: "/tmp/Login fails_agent-prompt") : nil,
+                        message: message, waitingFor: wait)
+        }
+        let states: [(name: String, sends: [RexHeldSend], editing: Bool)] = [
+            ("8-card-at-work", [held(here, .work, "The arrow points at the button that does nothing. Find out why.")], false),
+            ("8-card-draft-long-message", [held(codex, .draft, pictures: 3,
+                "Compare these three screenshots of the export sheet and list every difference in a table, then fix the ones that are bugs.")], false),
+            ("8-card-waiting-for-answer", [held(mini, .answer, "Look at this.")], false),
+            ("8-card-agent-prompt-no-message", [held(here, .turn, prompt: true, "")], false),
+            ("8-card-ended-picture-gone", [held(here, .failed("Its picture is gone."), "Look at this.")], false),
+            ("8-card-ended-pane-closed", [held(codex, .closed, "Look at this.")], false),
+            ("8-card-changing-message", [held(here, .work, "The arrow points at the button")], true),
+            ("8-cards-three-waiting", [held(here, .work, "First."), held(here, .turn, "Second, after the first."),
+                                       held(mini, .reach, pictures: 2, "On the mini.")], false),
+        ]
+        let outbox = RexOutbox(rex: { nil }, interval: .zero)
+        var written = 0
+        for state in states {
+            let view = VStack(alignment: .trailing, spacing: DS.Space.m) {
+                ForEach(state.sends) {
+                    RexOutboxCard(send: $0, outbox: outbox, editing: state.editing,
+                                  standInForGlass: (dark ? Color(white: 0.17) : Color(white: 0.97)).opacity(0.92))
+                }
+            }
+            .padding(EdgeInsets(top: 40, leading: 90, bottom: 32, trailing: 28))
+            .background {
+                // A desktop: a picture's colours and some window edges, for the glass to show over.
+                ZStack(alignment: .topLeading) {
+                    LinearGradient(colors: dark ? [Color(red: 0.10, green: 0.14, blue: 0.30), Color(red: 0.35, green: 0.12, blue: 0.30)]
+                                                : [Color(red: 0.55, green: 0.75, blue: 0.95), Color(red: 0.98, green: 0.80, blue: 0.62)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    RoundedRectangle(cornerRadius: 10).fill(dark ? Color(white: 0.18) : .white)
+                        .frame(width: 220, height: 140).offset(x: -20, y: 18)
+                    Text("Desktop window behind the card").font(.system(size: 12)).foregroundStyle(dark ? .white : .black)
+                        .offset(x: 10, y: 40)
+                }
+            }
+            guard let png = png(view, dark: dark) else { print("could not render \(state.name)"); continue }
+            try? png.write(to: out.appendingPathComponent("\(state.name)-\(dark ? "dark" : "light").png"))
+            written += 1
+        }
+        return written
+    }
+
+    /// The Library inspector's top, mocked at its ideal 280 pt: the real hide button and the real Send to Rex button,
+    /// placed as CaptureLibraryView places them with the floating chrome's fallback metrics, above a stand-in for the
+    /// selected picture's thumbnail (the real inspector needs the Library's data, and its glass doesn't draw here).
+    @MainActor static func inspector(dark: Bool, out: URL) -> Bool {
+        let metrics = GlassWindowButtonMetrics.fallback
+        let view = VStack(alignment: .leading, spacing: 14) {
+            RoundedRectangle(cornerRadius: 11)
+                .fill(LinearGradient(colors: [.teal, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .aspectRatio(1.45, contentMode: .fit)
+                .overlay { Text("Selected picture (stand-in)").font(.system(size: 12)).foregroundStyle(.white) }
+            Text("Screenshot 2026-12-09 at 5.31 AM").font(DS.TypeScale.inspectorTitle)
+            Text("PNG Image").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 52)
+        .padding(.bottom, 16)
+        .frame(width: 280, alignment: .top)
+        .background(dark ? Color(white: 0.17) : Color(white: 0.95))
+        .overlay(alignment: .topLeading) {
+            GlassPaneToggleButton(title: "Hide Inspector", symbol: "sidebar.right", diameter: metrics.diameter, inPane: true) {}
+                .padding(.top, metrics.topInsideFloatingPane)
+                .padding(.leading, metrics.paneTrailingInset)
+        }
+        .overlay(alignment: .topTrailing) {
+            LibraryRexButton(pictures: [], diameter: metrics.diameter)
+                .padding(.top, metrics.topInsideFloatingPane)
+                .padding(.trailing, metrics.paneTrailingInset)
+        }
+        .padding(20)
+        .background(dark ? Color(white: 0.08) : Color(white: 0.80))
+        guard let png = png(view, dark: dark) else { return false }
+        try? png.write(to: out.appendingPathComponent("9-inspector-send-to-rex-\(dark ? "dark" : "light").png"))
+        return true
+    }
+
     /// More than the list shows at once: it ends halfway down an agent.
     static let twentyOne = thirteen + [.init(label: "studio", agents: (1...8).map {
         agent("studio", $0, "batch-\($0)", "claude-code", $0.isMultiple(of: 2) ? "working" : "idle")
@@ -232,6 +321,16 @@ struct RenderRexAgents {
             }
         }
         print("Wrote \(written) renders to \(out.path)")
+        if CommandLine.arguments.contains("--cards") {
+            var cards = 0
+            for dark in [false, true] {
+                WindowAppearanceStore.shared.preferences.app.theme.mode = dark ? .dark : .light
+                cards += self.cards(dark: dark, out: out)
+                if inspector(dark: dark, out: out) { cards += 1 }
+            }
+            print("Wrote \(cards) card and inspector renders")
+            return
+        }
         // The editor's toolbar at its narrowest (712 pt, inspector closed) and its default width (992 pt): with
         // the Rex app's icon read from this Mac's Rex app, and without one; with Upload, and the wider Link Copied.
         if Rex.appIcon == nil { print("no Rex app here: the rex-icon toolbars show the paper plane") }
