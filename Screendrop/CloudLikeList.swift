@@ -16,6 +16,8 @@ nonisolated struct CloudLike: CloudFeedItem, Hashable, Decodable {
         return title
     }
     var isVideo: Bool { upload.mediaType == "video" }
+    /// The row's second line: what was liked, and where.
+    var kindLine: String { isVideo ? "Recording · Share page" : "Screenshot · Share page" }
 }
 
 /// The owner's like feed, apart from the app so it can be checked without a

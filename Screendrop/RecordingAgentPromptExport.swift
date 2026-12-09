@@ -264,7 +264,7 @@ final class AgentPromptIndex {
         let directory = RecordingAgentPromptWriter.directoryURL()
         guard let name = folders[recordingID]?.name else { return }
         let folder = directory.appendingPathComponent(name, isDirectory: true)
-        RecordingAgentPromptWriter.retire(folder, for: recordingID)
+        RecordingAgentPromptWriter.retire(folder, for: recordingID) { _ = try CaptureLibraryFiles.moveToTrash($0) }
         // Without latest.json, Rex says there's no prompt yet rather than typing a path that's gone.
         if RecordingAgentPromptWriter.latest(in: directory)?.path == folder.path,
            !FileManager.default.fileExists(atPath: folder.path) {

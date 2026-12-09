@@ -251,7 +251,7 @@ struct LikesLibraryPage: View {
 
 /// A like as a Glass Sheet inbox row: unread dot, upload thumbnail, "Someone liked <name>",
 /// kind sub-line, and relative time (sd-an2y).
-private struct LikeRow: View {
+struct LikeRow: View {
     let like: CloudLike
     let upload: CloudUpload?
     let local: CaptureLibraryItem?
@@ -285,7 +285,7 @@ private struct LikeRow: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if density.showsLine2Specs {
-                    Text(like.isVideo ? "Recording · Share page" : "Screenshot · Share page")
+                    Text(like.kindLine)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

@@ -924,7 +924,7 @@ final class ScreenshotPreviewStack {
             deleteFile(at: url)
         } else {
             do {
-                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                _ = try CaptureLibraryFiles.moveToTrash(url)
             } catch {
                 print("Failed to move screenshot to the Trash: \(error)")
             }

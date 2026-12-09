@@ -405,7 +405,7 @@ final class ScreenshotHistoryStore {
         // preview card can be put back (design pass).
         for url in auxiliaryURLs where FileManager.default.fileExists(atPath: url.path) {
             do {
-                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                _ = try CaptureLibraryFiles.moveToTrash(url)
             } catch {
                 print("Failed to move history file to the Trash: \(error)")
             }

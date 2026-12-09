@@ -113,7 +113,8 @@ extension CaptureLibraryModel {
         }
     }
 
-    private func deleteConfirmed(_ cards: [LibrarySavedCard]) {
+    /// After the prompt; internal for the checks, which can't answer a sheet.
+    func deleteConfirmed(_ cards: [LibrarySavedCard]) {
         guard !isBusy else {
             errorMessage = "Wait for the current Library operation to finish, then try deleting again."
             return
@@ -659,15 +660,21 @@ nonisolated enum CaptureLibraryFiles {
 
     @MainActor private(set) static var movingToTrash: Set<URL> = []
 
-    @MainActor static func trash(_ item: CaptureLibraryItem, moveToTrash: @escaping @Sendable (URL) throws -> URL? = { url in
+    /// Moves one file or folder to the Trash and returns where it went. Every Trash of a capture, from the Library or
+    /// a preview card, and of its bug report goes through this. Checks point it at a folder of their own, as they swap
+    /// `FailureAlert.presenter`.
+    @MainActor static var moveToTrash: @Sendable (URL) throws -> URL? = { url in
         var destination: NSURL?
         try FileManager.default.trashItem(at: url, resultingItemURL: &destination)
         return destination.map { $0 as URL }
-    }) async throws {
+    }
+
+    @MainActor static func trash(_ item: CaptureLibraryItem, moveToTrash: (@Sendable (URL) throws -> URL?)? = nil) async throws {
         let key = item.fileURL.standardizedFileURL
         guard movingToTrash.insert(key).inserted else { throw POSIXError(.EBUSY) }
         defer { movingToTrash.remove(key) }
-        try await Task.detached(priority: .userInitiated) { try moveFiles(item, moveToTrash: moveToTrash) }.value
+        let move = moveToTrash ?? Self.moveToTrash
+        try await Task.detached(priority: .userInitiated) { try moveFiles(item, moveToTrash: move) }.value
     }
 
     private static func moveFiles(_ item: CaptureLibraryItem, moveToTrash: (URL) throws -> URL?) throws {
