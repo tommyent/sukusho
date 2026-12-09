@@ -209,10 +209,16 @@ nonisolated enum ClipboardList {
     struct StarChange: Equatable {
         var captures: [LinkedCapture] = []
         var clips: [ClipboardEntry] = []
+        var isEmpty: Bool { captures.isEmpty && clips.isEmpty }
     }
 
-    static func starChange(_ entries: [ClipboardEntry], saving: Bool) -> StarChange {
+    /// `captures` are a selection's own captures (Library › Saved, a mixed selection): their stars change with the
+    /// clips', in one Undo step.
+    static func starChange(_ entries: [ClipboardEntry], captures: [LinkedCapture] = [], saving: Bool) -> StarChange {
         var change = StarChange()
+        for capture in captures where (capture.savedAt == nil) == saving && !change.captures.contains(where: { $0.id == capture.id }) {
+            change.captures.append(capture)
+        }
         for entry in entries where entry.kind != .snippet {
             if let capture = entry.capture, (capture.savedAt == nil) == saving,
                !change.captures.contains(where: { $0.id == capture.id }) {

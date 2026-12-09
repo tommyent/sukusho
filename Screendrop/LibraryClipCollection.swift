@@ -133,13 +133,21 @@ struct LibraryClipCollection: View {
                 items.append(LibraryMenuItem(title: "Save as Snippet") { clipboard.saveAsSnippet(entry) })
             }
         }
+        // A mixed selection's captures change with its clips (bug 14), in one Undo step.
         let clips = selected.compactMap(\.clipEntry)
-        let adds = clips.contains(where: \.canMoveToSaved)
-        if adds {
-            items.append(LibraryMenuItem(title: LibrarySaveStar.title(isSaved: false), startsGroup: true) { clipboard.moveToSaved(clips) })
+        let captures = selected.compactMap(\.captureItem).map {
+            LinkedCapture(id: $0.id, path: $0.fileURL.standardizedFileURL.path, savedAt: $0.savedAt)
         }
-        if clips.contains(where: \.isSaved) {
-            items.append(LibraryMenuItem(title: LibrarySaveStar.title(isSaved: true), startsGroup: !adds) { clipboard.removeFromSaved(clips) })
+        let adds = !ClipboardList.starChange(clips, captures: captures, saving: true).isEmpty
+        if adds {
+            items.append(LibraryMenuItem(title: LibrarySaveStar.title(isSaved: false), startsGroup: true) {
+                clipboard.moveToSaved(clips, captures: captures)
+            })
+        }
+        if !ClipboardList.starChange(clips, captures: captures, saving: false).isEmpty {
+            items.append(LibraryMenuItem(title: LibrarySaveStar.title(isSaved: true), startsGroup: !adds) {
+                clipboard.removeFromSaved(clips, captures: captures)
+            })
         }
         if CloudUploader.shared.isConfigured {
             items.append(LibraryMenuItem(title: "Share to Cloud…", isEnabled: CloudLibraryModel.shared.fileUploads == nil) {

@@ -404,8 +404,8 @@ final class ClipboardHistoryModel {
     /// Save (★) keeps a copy in Library › Saved, never aged out or swept, and out of Delete History. It's the
     /// store's pinned flag, so clips pinned before option A are saved (sd-ogtp.1.1). A clip that's a copy of a Library
     /// capture stars the capture instead, never itself (`ClipboardList.starChange`). One Undo for all of it.
-    func moveToSaved(_ entries: [ClipboardEntry]) {
-        let change = ClipboardList.starChange(entries, saving: true)
+    func moveToSaved(_ entries: [ClipboardEntry], captures: [LinkedCapture] = []) {
+        let change = ClipboardList.starChange(entries, captures: captures, saving: true)
         let targets = Self.libraryTargets(change.captures)
         let captureUndo = CaptureLibraryModel.shared.saveCaptures(targets.items, screenshots: targets.screenshots)
         let ids = change.clips.map(\.id)
@@ -435,8 +435,8 @@ final class ClipboardHistoryModel {
 
     /// Each clip from the date it was saved, which Undo saves it at again; a copy of a capture takes the capture's star
     /// off, and its own too where it has one from before.
-    func removeFromSaved(_ entries: [ClipboardEntry]) {
-        let change = ClipboardList.starChange(entries, saving: false)
+    func removeFromSaved(_ entries: [ClipboardEntry], captures: [LinkedCapture] = []) {
+        let change = ClipboardList.starChange(entries, captures: captures, saving: false)
         let targets = Self.libraryTargets(change.captures)
         let captureUndo = CaptureLibraryModel.shared.unsaveCaptures(targets.items, screenshots: targets.screenshots)
         let marks = Dictionary(grouping: change.clips) { $0.pinnedAt! }.mapValues { $0.map(\.id) }

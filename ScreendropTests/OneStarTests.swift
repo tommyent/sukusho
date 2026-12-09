@@ -148,6 +148,26 @@ struct OneStarTests {
         #expect(ClipboardList.emptyMessage(filter: .saved, query: "zzz", hasLoaded: true, historyOn: true) == "No matches.")
     }
 
+    /// Bug 14: Remove from Saved on a selection of captures and clips takes the star off both, and Add to Saved stars
+    /// both; neither touches what is already as asked.
+    @Test func aMixedSelectionsStarChangeReachesCapturesAndClips() {
+        let starredShot = capture("/History/starred.png", saved: now - 60)
+        let recording = LinkedCapture(id: "recording:/Recordings/Demo.sukushorec", path: "/Recordings/Demo.mov", savedAt: now - 30)
+        let plainShot = capture("/History/plain.png")
+        let savedNote = clip(.text, "note", pinned: now)
+        let note = clip(.text, "plain")
+        let selection = [starredShot, recording, plainShot]
+        let removing = ClipboardList.starChange([savedNote, note], captures: selection, saving: false)
+        #expect(removing.captures.map(\.id) == [starredShot.id, recording.id])
+        #expect(removing.clips == [savedNote])
+        let adding = ClipboardList.starChange([savedNote, note], captures: selection, saving: true)
+        #expect(adding.captures.map(\.id) == [plainShot.id])
+        #expect(adding.clips == [note])
+        // Captures alone, as the menu's Remove from Saved sees them when no clip has a star.
+        #expect(!ClipboardList.starChange([note], captures: [starredShot], saving: false).isEmpty)
+        #expect(ClipboardList.starChange([note], captures: [plainShot], saving: false).isEmpty)
+    }
+
     /// The sweep stays on the clip's own mark: a copy of a starred screenshot still ages out, as it did.
     @Test func theSweepStillRemovesALinkedClipOfAStarredCapture() async throws {
         let store = try ClipboardHistoryStore(directory: directory, deviceID: "test-mac")
