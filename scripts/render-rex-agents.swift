@@ -216,14 +216,16 @@ struct RenderRexAgents {
                                        held(mini, .reach, pictures: 2, "On the mini.")], false),
         ]
         let outbox = RexOutbox(rex: { nil }, interval: .zero)
+        let plate = (dark ? Color(white: 0.17) : Color(white: 0.97)).opacity(0.92)
         var written = 0
-        for state in states {
-            let view = VStack(alignment: .trailing, spacing: DS.Space.m) {
-                ForEach(state.sends) {
-                    RexOutboxCard(send: $0, outbox: outbox, editing: state.editing,
-                                  standInForGlass: (dark ? Color(white: 0.17) : Color(white: 0.97)).opacity(0.92))
-                }
-            }
+        func write(_ name: String, _ cards: some View) {
+            let view = scene(cards)
+            guard let png = png(view, dark: dark) else { print("could not render \(name)"); return }
+            try? png.write(to: out.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
+            written += 1
+        }
+        func scene(_ cards: some View) -> some View {
+            cards
             .padding(EdgeInsets(top: 40, leading: 90, bottom: 32, trailing: 28))
             .background {
                 // A desktop: a picture's colours and some window edges, for the glass to show over.
@@ -237,9 +239,22 @@ struct RenderRexAgents {
                         .offset(x: 10, y: 40)
                 }
             }
-            guard let png = png(view, dark: dark) else { print("could not render \(state.name)"); continue }
-            try? png.write(to: out.appendingPathComponent("\(state.name)-\(dark ? "dark" : "light").png"))
-            written += 1
+        }
+        for state in states {
+            write(state.name, VStack(alignment: .trailing, spacing: DS.Space.m) {
+                ForEach(state.sends) { RexOutboxCard(send: $0, outbox: outbox, editing: state.editing, standInForGlass: plate) }
+            })
+        }
+        // More than fit in 60% of a 933 pt screen, as the previews' overlay allows them: the column scrolls, newest
+        // at the bottom. The sends come in as the app reads them back after a quit, from a throwaway folder.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("render-rex-outbox-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let many = (1...7).map { held($0.isMultiple(of: 3) ? mini : here, $0 == 1 ? .work : .turn, "Send \($0) of 7.") }
+        if (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
+           let data = try? JSONEncoder().encode(many),
+           (try? data.write(to: folder.appendingPathComponent("sends.json"))) != nil {
+            let kept = RexOutbox(rex: { nil }, interval: .zero, folder: folder)
+            write("8-cards-seven-waiting-scroll", RexOutboxColumn(outbox: kept, maxHeight: 560, standInForGlass: plate).frame(height: 560))
         }
         return written
     }

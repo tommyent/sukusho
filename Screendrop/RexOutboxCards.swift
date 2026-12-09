@@ -5,15 +5,38 @@ import SwiftUI
 /// card stays until its send goes or is taken back; one whose wait ended stays with the reason.
 struct RexOutboxColumn: View {
     let outbox: RexOutbox
+    /// The most height the cards take: more of them scroll, so they never run off the screen or push the previews
+    /// out.
+    var maxHeight: CGFloat = .infinity
+    var standInForGlass: Color?
 
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            cards
+            ScrollView {
+                // Room for the cards' shadows to fade out before the scroll view's edges, which would cut them
+                // into a grey box (seen in a drawing, 2026-12-09); only the sides reach past the column, where
+                // nothing else is.
+                cards
+                    .padding(.horizontal, Self.shadowRoom)
+                    .padding(.vertical, DS.Space.xl)
+            }
+            .defaultScrollAnchor(.bottom)
+            .padding(.horizontal, -Self.shadowRoom)
+        }
+        .frame(maxHeight: maxHeight, alignment: .bottom)
+        .animation(previewStackAnimation, value: outbox.sends.map(\.id))
+    }
+
+    private static let shadowRoom = DS.Space.xxl + DS.Space.m
+
+    private var cards: some View {
         VStack(alignment: .trailing, spacing: DS.Space.m) {
             ForEach(outbox.sends) { send in
-                RexOutboxCard(send: send, outbox: outbox)
+                RexOutboxCard(send: send, outbox: outbox, standInForGlass: standInForGlass)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
-        .animation(previewStackAnimation, value: outbox.sends.map(\.id))
     }
 }
 

@@ -121,7 +121,8 @@ struct PreviewWindowView: View {
                     .offset(y: peekIsVisible ? 0 : peekHiddenOffset)
 
                 // Not folded away for an editor, as the screenshots are: a send from the editor shows its card.
-                RexOutboxColumn(outbox: outbox)
+                // At most 60% of the screen's height, so the screenshots keep room under the cards.
+                RexOutboxColumn(outbox: outbox, maxHeight: proxy.size.height * 0.6)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { outboxHeight = $0 }
                     .reportsInteractiveRect(active: !outbox.sends.isEmpty)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: stackAlignment)
