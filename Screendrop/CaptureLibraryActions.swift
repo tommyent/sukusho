@@ -488,40 +488,36 @@ extension CaptureLibraryModel {
     var rexBusy: String? { operationTitle.map { "The Library is busy: \($0)" } }
 
     /// The right-click menu's Send to Rex…: a copy of each picture, in the Library's order, and the message
-    /// into the agent's prompt, then Return there.
+    /// into the agent's prompt, then Return there, or once the agent is ready.
     func sendToRex(_ pictures: [CaptureLibraryItem], to agent: RexAgent) {
-        guard let rex = Rex.installed, !pictures.isEmpty else { return }
+        guard Rex.installed != nil, !pictures.isEmpty else { return }
         let message = rexMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         run("Sending to Rex…") {
-            let returnPressed: Bool
             do {
-                // The agent gets copies of its own, never the Library's files.
+                // The agent gets copies of its own, never the Library's files, kept until the send goes.
                 let copies = try ClipboardFiles.withClipboardSnapshots(of: pictures.map(\.fileURL)) { $0 }
-                var places: [String] = []
-                for copy in copies { places.append(try await rex.place(copy, for: agent)) }
-                returnPressed = try await rex.send(pictures: places, text: message, to: agent)
+                try await RexOutbox.shared.submit(RexHeldSend(agent: agent, pictures: copies, message: message))
             } catch {
                 throw Rex.Failure("Couldn’t send to Rex: \(error.localizedDescription)")
             }
             self.rexMessage = ""
-            CaptureTextFeedbackPresenter.shared.showSent(to: agent, returnPressed: returnPressed)
         }
     }
 
-    /// The circle's list: sends the recording's Read line, and a message with it, to an agent in a Rex pane.
-    /// `sent` runs once it is there, so the message stays for another try after a failure.
+    /// The circle's list: sends the recording's Read line, and a message with it, to an agent in a Rex pane, now
+    /// or once the agent is ready. `sent` runs once it is there or held, so the message stays for another try
+    /// after a failure.
     func sendAgentPrompt(_ item: CaptureLibraryItem, message: String, to agent: RexAgent, sent: @escaping @MainActor () -> Void) {
-        guard let rex = Rex.installed, let session = item.session,
+        guard Rex.installed != nil, let session = item.session,
               let folder = AgentPromptIndex.shared.folder(for: session) else { return }
         run("Sending to Rex…") {
-            let returnPressed: Bool
             do {
-                returnPressed = try await rex.send(prompt: folder, message: message.trimmingCharacters(in: .whitespacesAndNewlines), to: agent)
+                try await RexOutbox.shared.submit(RexHeldSend(
+                    agent: agent, prompt: folder, message: message.trimmingCharacters(in: .whitespacesAndNewlines)))
             } catch {
                 throw Rex.Failure("Couldn’t send to Rex: \(error.localizedDescription)")
             }
             sent()
-            CaptureTextFeedbackPresenter.shared.showSent(to: agent, returnPressed: returnPressed)
         }
     }
 

@@ -1,0 +1,244 @@
+import Foundation
+import Observation
+
+/// What a send to an agent in Rex waits for, or why it stopped waiting.
+nonisolated enum RexWait: Error, Codable, Equatable, Sendable {
+    /// The agent is at work.
+    case work
+    /// It waits for the owner's answer in Rex: a question, or a permission.
+    case answer
+    case error
+    /// No agent runs in its pane now; one started there again gets it.
+    case agent
+    /// The owner's text in its prompt.
+    case draft
+    /// The send before it, to the same agent, still being answered, or still to be sent where its Return was
+    /// left to the owner.
+    case turn
+    /// Rex on the agent's Mac doesn't answer.
+    case reach
+    /// Its pane is closed: the wait is over, and the send is kept for Take Back.
+    case closed
+    /// It went wrong as it went in: the wait is over, and the send is kept, since part of it may be in the
+    /// prompt already.
+    case failed(String)
+
+    /// What an agent in `state` keeps a send waiting for (`agent` without one); nil when it's idle or done.
+    init?(state: String?) {
+        switch state {
+        case nil: self = .agent
+        case "working": self = .work
+        case "blocked": self = .answer
+        case "error": self = .error
+        default: return nil
+        }
+    }
+
+    /// Whether the wait is over, with the send kept.
+    var ended: Bool {
+        switch self {
+        case .closed, .failed: true
+        default: false
+        }
+    }
+
+    /// In a few words, for a toast's one line.
+    func reason(for agent: RexAgent) -> String {
+        switch self {
+        case .work: "It goes in once the agent is done."
+        case .answer: "It’s waiting for your answer in Rex."
+        case .error: "It stopped with an error."
+        case .agent: "No agent is running in its pane."
+        case .draft: "Send or clear the draft in its prompt."
+        case .turn: "It goes after the one before it."
+        case .reach: "Rex on \(agent.place) doesn’t answer."
+        case .closed: "Its pane is closed."
+        case .failed(let message): message
+        }
+    }
+}
+
+/// A send that waits for its agent: pictures or an Agent Prompt, and the message.
+nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
+    var id = UUID()
+    var agent: RexAgent
+    /// Files on this Mac, in the order they go; an agent on another Mac gets its copies as the send goes in.
+    var pictures: [URL] = []
+    /// An Agent Prompt's folder, which goes as its read line; nil for pictures.
+    var prompt: URL?
+    var message: String
+    var made = Date()
+    /// Set by the outbox when it holds the send.
+    var waitingFor = RexWait.turn
+}
+
+/// Sends to agents in Rex that wait until their agent is ready: idle or done, with its prompt seen empty (or, where
+/// Rex can't read the prompt, idle or done, with Return left to the owner). Each agent's sends go oldest first,
+/// one an agent turn.
+@MainActor @Observable final class RexOutbox {
+    /// What the owner is told of a send.
+    nonisolated enum News: Equatable, Sendable {
+        case waiting
+        case sent(returnPressed: Bool)
+        /// Its wait is over without it going in.
+        case ended
+    }
+
+    /// Waiting sends, oldest first, and those whose wait ended, kept for Take Back.
+    private(set) var sends: [RexHeldSend] = []
+
+    @ObservationIgnored private let rex: () -> Rex?
+    @ObservationIgnored private let interval: Duration
+    @ObservationIgnored private let turnFallback: Duration
+    @ObservationIgnored private let tell: (RexHeldSend, News) -> Void
+    /// The send each agent took last, until its turn is seen over.
+    @ObservationIgnored private var turns: [RexAgent.ID: Turn] = [:]
+    /// Agents something is being sent to now: one send at a time goes into a pane.
+    @ObservationIgnored private var trying: Set<RexAgent.ID> = []
+    @ObservationIgnored private var polling: Task<Void, Never>?
+
+    private struct Turn {
+        /// When Rex last saw the agent's state change, as read before the send went in.
+        var before: String?
+        var at = ContinuousClock.now
+        var returnPressed: Bool
+        var seenWorking = false
+    }
+
+    /// `interval`: how often waiting agents are read; zero for none (tests read with `tick`). `turnFallback`: how
+    /// long after a Return an agent that never reports a change of state counts as done with its turn: each agent
+    /// read live reported working within 25 ms of Return.
+    init(rex: @escaping () -> Rex? = { .installed }, interval: Duration = .seconds(2),
+         turnFallback: Duration = .seconds(10), tell: @escaping (RexHeldSend, News) -> Void = { _, _ in }) {
+        self.rex = rex
+        self.interval = interval
+        self.turnFallback = turnFallback
+        self.tell = tell
+    }
+
+    /// Sends it now to an agent that's ready, as Send did before; else holds it, saying what it waits for. Throws
+    /// only when it went wrong at once (a closed pane too), and then nothing is kept.
+    func submit(_ send: RexHeldSend) async throws {
+        guard let rex = rex() else { return }
+        var send = send
+        let agent = send.agent.id
+        // Behind the agent's older sends, and never into a pane something is being sent to.
+        if trying.contains(agent) || sends.contains(where: { $0.agent.id == agent && !$0.waitingFor.ended }) {
+            return hold(send)
+        }
+        trying.insert(agent)
+        defer { trying.remove(agent) }
+        if let wait = try await attempt(send, with: rex, current: { send }) {
+            send.waitingFor = wait
+            hold(send)
+        }
+    }
+
+    /// Takes a send back, waiting or ended. One going in already goes.
+    func takeBack(_ id: RexHeldSend.ID) {
+        sends.removeAll { $0.id == id }
+    }
+
+    func changeMessage(of id: RexHeldSend.ID, to message: String) {
+        update(id) { $0.message = message }
+    }
+
+    /// Sends it at once, as Send did before the wait: into an agent at work too, and after a draft with Return
+    /// left to the owner. Not into an agent that waits for an answer or stopped with an error.
+    func sendNow(_ id: RexHeldSend.ID) async throws {
+        guard let rex = rex(), let send = sends.first(where: { $0.id == id }) else { return }
+        let agent = send.agent.id
+        guard !trying.contains(agent) else { throw Rex.Failure("Something is going into that agent’s prompt now.") }
+        trying.insert(agent)
+        defer { trying.remove(agent) }
+        let before = try? await rex.status(of: send.agent)
+        let returnPressed = try await deliver(send, with: rex, hold: false)
+        sends.removeAll { $0.id == id }
+        turns[agent] = Turn(before: before?.updated, returnPressed: returnPressed)
+        tell(send, .sent(returnPressed: returnPressed))
+    }
+
+    /// Tries each agent's oldest waiting send once, except where something is going in already; the tasks end
+    /// when their tries do.
+    @discardableResult
+    func tick() -> [Task<Void, Never>] {
+        guard let rex = rex() else { return [] }
+        var tasks: [Task<Void, Never>] = []
+        for send in sends where !send.waitingFor.ended && !trying.contains(send.agent.id) {
+            let agent = send.agent.id
+            trying.insert(agent)
+            tasks.append(Task {
+                defer { trying.remove(agent) }
+                do {
+                    if let wait = try await attempt(send, with: rex, current: { self.sends.first { $0.id == send.id } }) {
+                        update(send.id) { $0.waitingFor = wait }
+                    } else {
+                        sends.removeAll { $0.id == send.id }
+                    }
+                } catch {
+                    var ended = send
+                    ended.waitingFor = (error as? Rex.Failure) == Rex.closed ? .closed : .failed(error.localizedDescription)
+                    update(send.id) { $0.waitingFor = ended.waitingFor }
+                    tell(ended, .ended)
+                }
+            })
+        }
+        return tasks
+    }
+
+    private func hold(_ send: RexHeldSend) {
+        sends.append(send)
+        tell(send, .waiting)
+        guard polling == nil, interval > .zero else { return }
+        polling = Task {
+            while sends.contains(where: { !$0.waitingFor.ended }) {
+                try? await Task.sleep(for: interval)
+                tick()
+            }
+            polling = nil
+        }
+    }
+
+    /// The send's change, if it's still there: it may have been taken back meanwhile.
+    private func update(_ id: RexHeldSend.ID, _ change: (inout RexHeldSend) -> Void) {
+        if let index = sends.firstIndex(where: { $0.id == id }) { change(&sends[index]) }
+    }
+
+    /// One try: what the send still waits for, nil once it went in or was taken back. `current` is the send as
+    /// it is right before it goes, nil once taken back: the owner may change it while the agent is read.
+    private func attempt(_ send: RexHeldSend, with rex: Rex, current: () -> RexHeldSend?) async throws -> RexWait? {
+        let agent = send.agent.id
+        let status: (state: String, updated: String?)?
+        do { status = try await rex.status(of: send.agent) } catch let failure as Rex.Failure where failure != Rex.closed {
+            return .reach
+        }
+        if status?.state == "working" { turns[agent]?.seenWorking = true }
+        if let wait = RexWait(state: status?.state) { return wait }
+        // One a turn: the send before went in and the agent hasn't been seen to take it yet. Right after a
+        // Return an agent can still read idle, but Rex stamps each change of its state, and a turn too short to
+        // be read working still leaves a new stamp.
+        if let turn = turns[agent] {
+            let moved = turn.seenWorking || (status?.updated != nil && status?.updated != turn.before)
+                || (turn.returnPressed && ContinuousClock.now - turn.at >= turnFallback)
+            guard moved else { return .turn }
+            turns[agent] = nil
+        }
+        // Read before anything is copied to another Mac for it.
+        if await rex.prompt(of: send.agent).draft { return .draft }
+        guard let send = current() else { return nil }
+        let returnPressed: Bool
+        do { returnPressed = try await deliver(send, with: rex, hold: true) } catch let wait as RexWait { return wait }
+        turns[agent] = Turn(before: status?.updated, returnPressed: returnPressed)
+        tell(send, .sent(returnPressed: returnPressed))
+        return nil
+    }
+
+    private func deliver(_ send: RexHeldSend, with rex: Rex, hold: Bool) async throws -> Bool {
+        if let folder = send.prompt {
+            return try await rex.send(prompt: folder, message: send.message, to: send.agent, hold: hold)
+        }
+        var places: [String] = []
+        for picture in send.pictures { places.append(try await rex.place(picture, for: send.agent, hold: hold)) }
+        return try await rex.send(pictures: places, text: send.message, to: send.agent, hold: hold)
+    }
+}

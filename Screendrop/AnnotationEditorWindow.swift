@@ -679,10 +679,10 @@ private struct AnnotationEditorContent: View {
     }
 
     /// Saves the edits as Upload does, then puts a copy of the marked-up screenshot in the agent's prompt with
-    /// the message and presses Return there. The editor stays open.
+    /// the message and presses Return there, or once the agent is ready. The editor stays open.
     private func sendToRex(_ agent: RexAgent) {
         clearInspectorFocus()
-        guard let rex = Rex.installed, let sourceURL = model.sourceURL, !isBusy else { return }
+        guard Rex.installed != nil, let sourceURL = model.sourceURL, !isBusy else { return }
 
         isSendingToRex = true
         let message = rexMessage.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -698,11 +698,10 @@ private struct AnnotationEditorContent: View {
                     historyURL: resultURL,
                     updatesClipboard: false
                 )
-                // The agent gets a copy of its own, never the Library's file.
+                // The agent gets a copy of its own, never the Library's file, kept until the send goes.
                 let copy = try ClipboardFiles.withClipboardSnapshots(of: [resultURL]) { $0[0] }
-                let returnPressed = try await rex.send(pictures: [try await rex.place(copy, for: agent)], text: message, to: agent)
+                try await RexOutbox.shared.submit(RexHeldSend(agent: agent, pictures: [copy], message: message))
                 rexMessage = ""
-                CaptureTextFeedbackPresenter.shared.showSent(to: agent, returnPressed: returnPressed)
             } catch {
                 model.errorMessage = "\(Self.rexFailure) \(error.localizedDescription)"
             }

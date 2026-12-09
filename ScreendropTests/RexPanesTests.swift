@@ -17,6 +17,8 @@ import Testing
     private static let turning = "block:01a00000-0000-7000-8000-000000000012"
     /// A pane whose title is only its agent's name.
     private static let untitled = "block:01a00000-0000-7000-8000-000000000013"
+    /// A pane whose state each test sets with `set`.
+    private static let ready = "block:01a00000-0000-7000-8000-000000000014"
 
     /// A folder with the stand-in `rex`; `calls` in it gets one line per call, the arguments joined by tabs.
     /// The Claude pane's prompt shows the first picture pasted, one read late, and never a second one.
@@ -34,6 +36,13 @@ import Testing
         if [ -e "$here/mini-down" ]; then case "$*" in *"-S mini "*)
             echo 'Error: connecting to Rex server: probing https://mini: connecting to API control: failed' >&2; exit 4;;
         esac; fi
+        # The pane called: a file named gone-<the last part of its ID> closes it, and one named status-<that part>
+        # holds its state record, which a test changes as its agent would.
+        b=; prev=; for a in "$@"; do [ "$prev" = "-b" ] && b=$a; prev=$a; done
+        if [ -n "$b" ]; then
+            [ -e "$here/gone-${b##*-}" ] && { echo "Error: block target $b not found" >&2; exit 3; }
+            case "$*" in *" program_status") [ -e "$here/status-${b##*-}" ] && { cat "$here/status-${b##*-}"; exit 0; };; esac
+        fi
         case "$*" in
         *"hosts --json") echo '{"home":{"label":"","this_machine":true},"hosts":[{"host":{"id":"host:01","label":"mini","endpoints":["https://mini.example.ts.net"]},"from":"home","held":false}],"warnings":[]}';;
         *"ls --json") echo '{"sessions":[{"session_id":"\(session)","label":"quiet-harbor"}]}';;
@@ -492,5 +501,237 @@ import Testing
         #expect(Rex.failure("", status: 9) == Rex.Failure("Rex stopped with status 9."))
         let missing = Rex(command: folder.appendingPathComponent("no-rex"))
         await #expect(throws: Rex.Failure("Rex couldn't be started.")) { _ = try await missing.hosts() }
+    }
+
+    // MARK: - Sends that wait for their agent
+
+    /// What the outbox told the owner, as "<news> <message>".
+    @MainActor private final class Told {
+        var news: [String] = []
+    }
+
+    /// Sets a pane's state record as its agent would: its state, and Rex's stamp of when it changed. Without a
+    /// state, the pane has no agent.
+    private static func set(_ block: String, _ state: String?, at stamp: String = "", in folder: URL) throws {
+        let record = state.map { #"{"state":"\#($0)","app":"claude-code","updated_at":"\#(stamp)"}"# } ?? ""
+        try Data(#"{"records":[\#(record)]}"#.utf8).write(to: folder.appendingPathComponent("status-" + block.split(separator: "-").last!))
+    }
+
+    /// An outbox that reads its agents only when a test ticks it.
+    @MainActor private static func outbox(_ rex: Rex, _ told: Told, turnFallback: Duration = .seconds(60)) -> RexOutbox {
+        RexOutbox(rex: { rex }, interval: .zero, turnFallback: turnFallback) { send, news in
+            told.news.append("\(news) \(send.message)")
+        }
+    }
+
+    @MainActor private static func tick(_ outbox: RexOutbox) async {
+        for task in outbox.tick() { await task.value }
+    }
+
+    private static func typed(_ calls: [[String]]) throws -> [String] {
+        try steps(calls.filter { $0.contains("-b") }).filter { $0.hasPrefix("input") || $0.hasPrefix("write") }
+    }
+
+    @Test @MainActor func aSendWaitsUntilItsAgentIsDoneAndItsPromptEmpty() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let told = Told()
+        let outbox = Self.outbox(rex, told)
+        let agent = Self.agent(Self.ready)
+
+        // At work: nothing is typed; the send waits and says what for.
+        try Self.set(Self.ready, "working", at: "1", in: folder)
+        try await outbox.submit(RexHeldSend(agent: agent, message: "Look at this."))
+        #expect(outbox.sends.map(\.waitingFor) == [.work])
+        #expect(told.news == ["waiting Look at this."])
+        // Read again, still at work: only its state is read.
+        await Self.tick(outbox)
+        #expect(try Self.steps(try calls()) == ["program_status", "program_status"])
+
+        // Done, with a draft of the owner's in its prompt: it waits for that.
+        try Self.set(Self.ready, "done", at: "2", in: folder)
+        try Data("notes for later".utf8).write(to: folder.appendingPathComponent("draft"))
+        await Self.tick(outbox)
+        #expect(outbox.sends.map(\.waitingFor) == [.draft])
+        #expect(try Self.typed(try calls()) == [])
+
+        // The draft gone: it goes in by itself, Return included, and says so.
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("draft"))
+        await Self.tick(outbox)
+        #expect(outbox.sends.isEmpty)
+        #expect(try Self.typed(try calls()) == [#"input paste "Look at this.""#, #"input key "enter""#])
+        #expect(told.news == ["waiting Look at this.", "sent(returnPressed: true) Look at this."])
+
+        // A ready agent gets a send at once, as Send did before.
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("calls"))
+        let now = Self.outbox(rex, told)
+        try await now.submit(RexHeldSend(agent: agent, message: "hello"))
+        #expect(now.sends.isEmpty && told.news.last == "sent(returnPressed: true) hello")
+        #expect(try Self.steps(try calls()) == [
+            "program_status", "prompt", "cursor?", "after",
+            "program_status", "prompt", "cursor?", "after", #"input paste "hello""#, "program_status", #"input key "enter""#,
+        ])
+    }
+
+    @Test @MainActor func aSendSaysWhatItWaitsForAndAClosedPaneEndsTheWait() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let told = Told()
+
+        // Waiting for an answer, stopped with an error, no agent in the pane: each waits, none is typed into.
+        let states: [(String?, RexWait)] = [("blocked", .answer), ("error", .error), (nil, .agent)]
+        for (state, wait) in states {
+            let outbox = Self.outbox(rex, told)
+            try Self.set(Self.ready, state, at: "1", in: folder)
+            try await outbox.submit(RexHeldSend(agent: Self.agent(Self.ready), message: "hello"))
+            #expect(outbox.sends.map(\.waitingFor) == [wait], "\(state ?? "none")")
+        }
+        #expect(try Self.typed(try calls()) == [])
+
+        // A Mac whose Rex doesn't answer: nothing is copied there until it does, then the picture goes.
+        let outbox = Self.outbox(rex, told)
+        let picture = folder.appendingPathComponent("shot.png")
+        try Data().write(to: picture)
+        try Data().write(to: folder.appendingPathComponent("mini-down"))
+        try Self.set(Self.ready, "idle", at: "1", in: folder)
+        try await outbox.submit(RexHeldSend(agent: Self.agent(Self.ready, host: "mini"), pictures: [picture], message: "there"))
+        #expect(outbox.sends.map(\.waitingFor) == [.reach])
+        #expect(RexWait.reach.reason(for: Self.agent(Self.ready, host: "mini")) == "Rex on mini doesn’t answer.")
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("mini-down"))
+        #expect(try calls().filter { $0.contains("cp") }.isEmpty)
+        await Self.tick(outbox)
+        #expect(outbox.sends.isEmpty)
+        let copy = try #require(try calls().first { $0.contains("cp") }?.last?.dropFirst())
+        #expect(try Self.typed(try calls()).first == "input paste \(String(copy).debugDescription)")
+
+        // A pane that closes while a send waits ends the wait and keeps the send for Take Back; it isn't read again.
+        try Self.set(Self.ready, "working", at: "1", in: folder)
+        try await outbox.submit(RexHeldSend(agent: Self.agent(Self.ready), message: "gone"))
+        try Data().write(to: folder.appendingPathComponent("gone-000000000014"))
+        await Self.tick(outbox)
+        #expect(outbox.sends.map(\.waitingFor) == [.closed] && told.news.suffix(2) == ["waiting gone", "ended gone"])
+        let made = try calls().count
+        await Self.tick(outbox)
+        #expect(try calls().count == made)
+        outbox.takeBack(try #require(outbox.sends.first).id)
+        #expect(outbox.sends.isEmpty)
+
+        // Closed already when sent: it fails at once, as Send did before, and nothing is kept.
+        await #expect(throws: Rex.closed) { try await outbox.submit(RexHeldSend(agent: Self.agent(Self.ready), message: "late")) }
+        #expect(outbox.sends.isEmpty && told.news.last == "ended gone")
+    }
+
+    @Test @MainActor func sendsToOneAgentGoOldestFirstOneATurn() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let told = Told()
+        let outbox = Self.outbox(rex, told)
+        let agent = Self.agent(Self.ready)
+
+        try Self.set(Self.ready, "working", at: "1", in: folder)
+        try await outbox.submit(RexHeldSend(agent: agent, message: "first"))
+        try await outbox.submit(RexHeldSend(agent: agent, message: "second"))
+        // The second waits behind the first without its agent being read.
+        #expect(outbox.sends.map(\.waitingFor) == [.work, .turn])
+        #expect(try Self.steps(try calls()) == ["program_status"])
+
+        try Self.set(Self.ready, "done", at: "2", in: folder)
+        await Self.tick(outbox)
+        #expect(try Self.typed(try calls()) == [#"input paste "first""#, #"input key "enter""#])
+        // Right after its Return the agent still reads done, stamped as before: the second waits its turn.
+        await Self.tick(outbox)
+        #expect(outbox.sends.map(\.message) == ["second"] && outbox.sends.first?.waitingFor == .turn)
+        // It takes the first, and is done with it.
+        try Self.set(Self.ready, "working", at: "3", in: folder)
+        await Self.tick(outbox)
+        #expect(outbox.sends.first?.waitingFor == .work)
+        try Self.set(Self.ready, "done", at: "4", in: folder)
+        await Self.tick(outbox)
+        #expect(outbox.sends.isEmpty)
+        #expect(try Self.typed(try calls()) == [
+            #"input paste "first""#, #"input key "enter""#, #"input paste "second""#, #"input key "enter""#,
+        ])
+
+        // A turn too short to be read at work still leaves a new stamp: the next goes after it.
+        try await outbox.submit(RexHeldSend(agent: agent, message: "third"))
+        #expect(outbox.sends.map(\.waitingFor) == [.turn])
+        try Self.set(Self.ready, "done", at: "5", in: folder)
+        await Self.tick(outbox)
+        #expect(outbox.sends.isEmpty && told.news.last == "sent(returnPressed: true) third")
+
+        // An agent that never reports a change after a Return counts as done with its turn after the fallback.
+        let quiet = Self.outbox(rex, told, turnFallback: .milliseconds(300))
+        try await quiet.submit(RexHeldSend(agent: agent, message: "fourth"))
+        try await quiet.submit(RexHeldSend(agent: agent, message: "fifth"))
+        await Self.tick(quiet)
+        #expect(quiet.sends.map(\.waitingFor) == [.turn])
+        try await Task.sleep(for: .milliseconds(350))
+        await Self.tick(quiet)
+        #expect(quiet.sends.isEmpty && told.news.last == "sent(returnPressed: true) fifth")
+    }
+
+    @Test @MainActor func aWaitingSendCanBeTakenBackChangedOrSentNow() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let told = Told()
+        let outbox = Self.outbox(rex, told)
+        let agent = Self.agent(Self.ready)
+
+        try Self.set(Self.ready, "working", at: "1", in: folder)
+        for message in ["first", "second", "third"] { try await outbox.submit(RexHeldSend(agent: agent, message: message)) }
+        let ids = outbox.sends.map(\.id)
+        try #require(ids.count == 3)
+        outbox.takeBack(ids[0])
+        outbox.changeMessage(of: ids[1], to: "second, changed")
+        // Send Now goes as Send did before: into the agent at work, Return pressed where its prompt is empty.
+        try await outbox.sendNow(ids[2])
+        #expect(outbox.sends.map(\.message) == ["second, changed"])
+        #expect(try Self.typed(try calls()) == [#"input paste "third""#, #"input key "enter""#])
+        // The changed one goes once the agent is done with what Send Now gave it; the one taken back never does.
+        try Self.set(Self.ready, "done", at: "2", in: folder)
+        await Self.tick(outbox)
+        #expect(outbox.sends.isEmpty)
+        #expect(try Self.typed(try calls()) == [
+            #"input paste "third""#, #"input key "enter""#, #"input paste "second, changed""#, #"input key "enter""#,
+        ])
+        #expect(told.news.filter { $0.hasPrefix("sent") } == [
+            "sent(returnPressed: true) third", "sent(returnPressed: true) second, changed",
+        ])
+
+        // A send is kept as it is: pictures, an Agent Prompt, the message, and what it waits for.
+        let kept = [
+            RexHeldSend(agent: Self.agent(Self.ready, host: "mini"), pictures: [URL(fileURLWithPath: "/tmp/a b.png")],
+                        message: "two\nlines", waitingFor: .failed("Grok took 10 of the 12 pictures.")),
+            RexHeldSend(agent: agent, prompt: URL(fileURLWithPath: "/tmp/p_agent-prompt", isDirectory: true), message: "",
+                        waitingFor: .draft),
+        ]
+        #expect(try JSONDecoder().decode([RexHeldSend].self, from: try JSONEncoder().encode(kept)) == kept)
+    }
+
+    @Test @MainActor func onAnOlderRexASendWaitsForIdleAndTheOwnersReturn() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let told = Told()
+        let outbox = Self.outbox(rex, told, turnFallback: .milliseconds(100))
+        let agent = Self.agent(Self.old, host: "mini")
+
+        // Rex 1.0.1 can't read the prompt: an idle agent gets the send typed, with Return left to the owner.
+        try Self.set(Self.old, "idle", at: "1", in: folder)
+        try await outbox.submit(RexHeldSend(agent: agent, message: "first"))
+        #expect(told.news == ["sent(returnPressed: false) first"])
+        // The next waits until the owner sends that one, however long it takes them.
+        try await outbox.submit(RexHeldSend(agent: agent, message: "second"))
+        try await Task.sleep(for: .milliseconds(150))
+        await Self.tick(outbox)
+        #expect(outbox.sends.map(\.waitingFor) == [.turn])
+        try Self.set(Self.old, "working", at: "2", in: folder)
+        await Self.tick(outbox)
+        try Self.set(Self.old, "idle", at: "3", in: folder)
+        await Self.tick(outbox)
+        #expect(outbox.sends.isEmpty && told.news.last == "sent(returnPressed: false) second")
+        // Each typed, after an `input` that Rex refused.
+        #expect(try Self.typed(try calls()).filter { $0.hasPrefix("write") } == [
+            #"write "\u{1B}[200~first\u{1B}[201~""#, #"write "\u{1B}[200~second\u{1B}[201~""#,
+        ])
     }
 }

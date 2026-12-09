@@ -240,3 +240,20 @@ extension CaptureTextFeedbackPresenter {
                  displayID: ActiveDisplayResolver.activeDisplayID())
     }
 }
+
+extension RexOutbox {
+    /// Send to Rex's sends, told with a toast: held, gone in, or no longer waiting.
+    static let shared = RexOutbox(tell: { send, news in
+        let toast = CaptureTextFeedbackPresenter.shared
+        let reason = send.waitingFor.reason(for: send.agent)
+        switch news {
+        case .waiting:
+            toast.showDone("Waiting for \(send.agent.name)", detail: reason, symbol: "clock",
+                           displayID: ActiveDisplayResolver.activeDisplayID())
+        case .sent(let returnPressed): toast.showSent(to: send.agent, returnPressed: returnPressed)
+        case .ended:
+            toast.showFailed("Couldn’t send to \(send.agent.name)", detail: reason,
+                             displayID: ActiveDisplayResolver.activeDisplayID())
+        }
+    })
+}
