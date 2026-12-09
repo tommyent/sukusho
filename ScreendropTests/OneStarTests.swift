@@ -193,8 +193,20 @@ struct OneStarTests {
         var other = clip()
         other.imageURL = URL(fileURLWithPath: "/Clips/other.png")
         let linked = ClipboardList.linked([copy, other], to: [shot])
-        #expect(ClipboardList.nextToDescribe(linked, reads: true, describes: true)?.id == other.id)
-        #expect(ClipboardList.nextToDescribe([linked[0]], reads: true, describes: true) == nil)
+        #expect(ClipboardList.nextToDescribe(linked, reads: false, describes: true)?.id == other.id)
+        #expect(ClipboardList.nextToDescribe([linked[0]], reads: false, describes: true) == nil)
+    }
+
+    /// Its text is still read, so the clipboard's search finds words in the picture, as it did before the link.
+    @Test func theCopyOfACaptureStillHasItsTextRead() {
+        let shot = capture("/History/shot.png")
+        var copy = clip(library: shot.path)
+        copy.imageURL = URL(fileURLWithPath: "/Clips/copy.png")
+        let linked = ClipboardList.linked([copy], to: [shot])
+        #expect(ClipboardList.nextToDescribe(linked, reads: true, describes: true)?.id == copy.id)
+        var read = linked[0]
+        read.readText = "Total due"
+        #expect(ClipboardList.nextToDescribe([read], reads: true, describes: true) == nil)
     }
 
     /// The sweep stays on the clip's own mark: a copy of a starred screenshot still ages out, as it did.

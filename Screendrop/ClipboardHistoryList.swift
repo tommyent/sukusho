@@ -188,13 +188,13 @@ nonisolated enum ClipboardList {
         entry.isCaptureRow ? entry.capture : nil
     }
 
-    /// The image the describer reads or asks the model about next: not a copy of a Library capture, which keeps the
-    /// Library's name and text (`ClipboardDescriber`).
+    /// The image the describer reads or asks the model about next. A copy of a Library capture has its text read, so
+    /// search finds words in it, but keeps the capture's name: the model isn't asked (`ClipboardDescriber`).
     static func nextToDescribe(_ entries: [ClipboardEntry], reads: Bool, describes: Bool,
                                skipping skipped: Set<String> = []) -> ClipboardEntry? {
         entries.first { entry in
-            entry.kind == .image && entry.imageURL != nil && entry.capture == nil && !skipped.contains(entry.hash)
-                && ((reads && entry.readText == nil) || (describes && !entry.isDescribed))
+            entry.kind == .image && entry.imageURL != nil && !skipped.contains(entry.hash)
+                && ((reads && entry.readText == nil) || (describes && entry.capture == nil && !entry.isDescribed))
         }
     }
 
