@@ -676,7 +676,7 @@ final class CloudUploader: NSObject {
                 abort.timeoutInterval = 30
                 abort.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 _ = try? await CloudTransport.data(for: abort)
-                if completionSent { try? await performDelete(uploadID: id, creds: creds) }
+                if completionSent { _ = try? await performDelete(uploadID: id, creds: creds) }
             }
             throw error
         }
