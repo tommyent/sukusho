@@ -125,6 +125,15 @@ nonisolated enum ClipboardList {
         return sections
     }
 
+    /// The ⌃⌘V popup's list, and the command palette's clips. A search finds snippets too (Astra, 2026-11-16), saved
+    /// clips in a section of their own first; without one it's history, saved clips among the copies in copy order, so
+    /// one copied again is ⌘1 (the lead, 2026-12-09).
+    static func popupSections(_ entries: [ClipboardEntry], filter: ClipboardFilter, query: CaptureLibraryQuery,
+                              readsText: Bool = true, appName: (String?) -> String? = { _ in nil }) -> [Section] {
+        sections(entries, filter: filter, query: query, includesSnippets: !query.isEmpty, includesSaved: query.isEmpty,
+                 readsText: readsText, appName: appName)
+    }
+
     /// The Library's Clipboard page: saved clips stay among the copies (the owner, 2026-12-09), each once. An unsaved
     /// copy of a saved clip's content, kept from before a copy found saved clips, is left out, and the saved clip shows
     /// the later of their copy times. The data stays as it is.

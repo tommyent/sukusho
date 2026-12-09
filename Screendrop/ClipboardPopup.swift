@@ -13,8 +13,7 @@ final class ClipboardPopupState {
     var launcherSelection: LauncherRowID?
 
     var sections: [ClipboardList.Section] {
-        // A search under All Types finds snippets too (Astra, 2026-11-16); the list without one stays history.
-        ClipboardHistoryModel.shared.sections(filter: filter, query: query, includesSnippets: !query.isEmpty)
+        ClipboardHistoryModel.shared.popupSections(filter: filter, query: query)
     }
 
     var visibleEntries: [ClipboardEntry] { sections.flatMap(\.entries) }
@@ -640,7 +639,9 @@ struct ClipboardPopupView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 0)
-            if entry.isArchived { Image(systemName: "star.fill").accessibilityLabel("Saved") }
+            if entry.isArchived {
+                Image(systemName: "star.fill").foregroundStyle(LibrarySaveStar.tint(isSaved: true) ?? .secondary).accessibilityLabel("Saved")
+            }
             if let pinNumber { Text("⌘\(pinNumber)").font(DS.TypeScale.label).foregroundStyle(.tertiary) }
         }
         .padding(.horizontal, DS.Space.ml)

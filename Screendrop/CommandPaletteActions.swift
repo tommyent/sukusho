@@ -723,8 +723,7 @@ final class AppCommandPaletteHost: CommandPaletteHost {
     private func clipEntries(_ query: String) -> [ClipboardEntry] {
         guard ScreendropPreferences.clipboardHistoryEnabled else { return [] }
         let typed = query.trimmingCharacters(in: .whitespaces)
-        return Array(ClipboardHistoryModel.shared.sections(filter: .all, query: typed, includesSnippets: !typed.isEmpty)
-            .flatMap(\.entries).prefix(50))
+        return Array(ClipboardHistoryModel.shared.popupSections(filter: .all, query: typed).flatMap(\.entries).prefix(50))
     }
 
     /// A clip by id, wherever the step's search found it.

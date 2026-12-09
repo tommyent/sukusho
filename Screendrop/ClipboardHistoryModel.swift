@@ -92,6 +92,12 @@ final class ClipboardHistoryModel {
                                includesSaved: includesSaved, readsText: CaptureLibraryIndex.shared.readsText, appName: appName)
     }
 
+    /// The ⌃⌘V popup's list (`ClipboardList.popupSections`).
+    func popupSections(filter: ClipboardFilter, query: String) -> [ClipboardList.Section] {
+        ClipboardList.popupSections(entries, filter: filter, query: CaptureLibraryQuery(query),
+                                    readsText: CaptureLibraryIndex.shared.readsText, appName: appName)
+    }
+
     /// What the Library's Clipboard page shows, saved clips included; the status bar counts the same.
     func librarySections(query: String) -> [ClipboardList.Section] {
         sections(filter: showsSnippets ? .snippets : libraryFilter, query: query, includesSaved: true)

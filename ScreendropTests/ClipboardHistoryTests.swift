@@ -848,6 +848,23 @@ struct ClipboardHistoryStoreTests {
         #expect(entries.first?.pinnedAt == start + 2 && entries.first?.timesCopied == 2)
     }
 
+    /// The lead, 2026-12-09 (18b): without a search the ⌃⌘V popup lists saved clips among the copies in copy order, so
+    /// one copied again is its first row (⌘1) and an old one stays down the list. A search keeps Saved first, once.
+    @Test func aSavedClipCopiedAgainIsThePopupsFirstRow() async throws {
+        let store = try store()
+        guard case .inserted(let old) = try await store.record(text("old saved"), at: start),
+              case .inserted(let kept) = try await store.record(text("kept"), at: start + 1) else { Issue.record("not inserted"); return }
+        try await store.moveToSaved(ids: [old, kept], at: start + 2)
+        try await store.record(text("between"), at: start + 3)
+        try await store.record(text("kept"), at: start + 4)
+        let entries = try await store.entries()
+        func rows(_ query: String) -> [String?] {
+            ClipboardList.popupSections(entries, filter: .all, query: CaptureLibraryQuery(query)).flatMap(\.entries).map(\.text)
+        }
+        #expect(rows("") == ["kept", "between", "old saved"])
+        #expect(rows("kept") == ["kept"])
+    }
+
     /// Remove from Saved puts a clip back in history as it was; Undo saves it at the same date again.
     @Test func removeFromSavedTakesAClipOutAndUndoPutsItBack() async throws {
         let store = try store()
