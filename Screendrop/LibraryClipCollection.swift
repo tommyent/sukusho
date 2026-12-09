@@ -115,7 +115,8 @@ struct LibraryClipCollection: View {
         if Rex.installed != nil, selected.allSatisfy({ $0.clipEntry != nil }),
            let send = ClipboardRexSend(selected.compactMap(\.clipEntry)),
            let share = items.firstIndex(where: { $0.title == CaptureLibraryAction.share.rawValue }) {
-            items.insert(LibraryMenuItem(title: "Send to Rex…", performOnCard: { card in
+            items.insert(LibraryMenuItem(title: "Send to Rex…", isEnabled: !send.isTooLong,
+                                         subtitle: send.isTooLong ? "Too long for Rex: over 256 KB" : nil, performOnCard: { card in
                 LibraryRexAgents.show(on: card) { library.sendClipsToRex(send, to: $0) }
             }) {}, at: share + 1)
         }

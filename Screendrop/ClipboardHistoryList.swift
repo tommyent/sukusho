@@ -363,11 +363,23 @@ nonisolated enum ClipboardRexSend: Equatable, Sendable {
             self = .pictures(entries)
         } else if entries.count == 1, let entry = entries.first,
                   entry.kind == .snippet || ClipboardList.textForm(of: entry) == .plain,
-                  let text = entry.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                  // The text goes as it was copied: a code block's first indent counts (Sol's review).
+                  let text = entry.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             self = .text(text)
         } else {
             return nil
         }
+    }
+
+    /// The most text Send to Rex takes from a clip, in UTF-8 bytes. Rex gets a paste as one argument of the `rex`
+    /// command, which macOS caps near 1 MiB with the environment; JSON can double the text, as each line break does.
+    static let textLimit = 256 * 1024
+
+    /// A text clip longer than `textLimit`: offered, off, with the reason (Sol's review: a 2 MiB clip failed as
+    /// "Rex couldn't be started").
+    var isTooLong: Bool {
+        guard case .text(let text) = self else { return false }
+        return text.utf8.count > Self.textLimit
     }
 
     /// The message that goes: a text clip's own text, then, after a blank line, what was typed in the list.

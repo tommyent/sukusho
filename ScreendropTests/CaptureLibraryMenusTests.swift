@@ -35,6 +35,15 @@ import Testing
         }
     }
 
+    @Test func aTextClipGoesAsItWasCopiedUpToRexsLimit() {
+        // Indents and line breaks are the clip's own.
+        #expect(ClipboardRexSend([Self.clip(.text, "    print(1)\n    print(2)\n")]) == .text("    print(1)\n    print(2)\n"))
+        // Over 256 KB is offered off, as Rex takes a paste as one argument of its command.
+        #expect(!ClipboardRexSend.text(String(repeating: "a", count: ClipboardRexSend.textLimit)).isTooLong)
+        #expect(ClipboardRexSend.text(String(repeating: "a", count: ClipboardRexSend.textLimit + 1)).isTooLong)
+        #expect(!ClipboardRexSend.pictures([]).isTooLong)
+    }
+
     @Test func aTextClipGoesFirstAndWhatWasTypedFollows() {
         #expect(ClipboardRexSend.text("The log").message(typed: "") == "The log")
         #expect(ClipboardRexSend.text("The log").message(typed: "Why does it fail?") == "The log\n\nWhy does it fail?")
