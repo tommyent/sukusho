@@ -482,14 +482,14 @@ extension CaptureLibraryModel {
         guard let rex = Rex.installed, let session = item.session,
               let folder = AgentPromptIndex.shared.folder(for: session) else { return }
         run("Sending to Rex…") {
+            let returnPressed: Bool
             do {
-                try await rex.send(prompt: folder, message: message.trimmingCharacters(in: .whitespacesAndNewlines), to: agent)
+                returnPressed = try await rex.send(prompt: folder, message: message.trimmingCharacters(in: .whitespacesAndNewlines), to: agent)
             } catch {
                 throw Rex.Failure("Couldn’t send to Rex: \(error.localizedDescription)")
             }
             sent()
-            CaptureTextFeedbackPresenter.shared.showDone("Sent to Rex", detail: "\(agent.name) on \(agent.place)",
-                                                         displayID: ActiveDisplayResolver.activeDisplayID())
+            CaptureTextFeedbackPresenter.shared.showSent(to: agent, returnPressed: returnPressed)
         }
     }
 

@@ -198,6 +198,21 @@ nonisolated struct Rex: Sendable {
                  host: agent.host, session: agent.session, block: agent.block)
     }
 
+    static func cursorLine(of agent: RexAgent) throws -> [String] {
+        try call("format", #"{"format":"text","area":{"to":"cursor"}}"#,
+                 host: agent.host, session: agent.session, block: agent.block)
+    }
+
+    /// Whether a prompt already holds text of the owner's: a letter or a digit on the cursor's line, before the
+    /// cursor. An empty prompt has only the agent's mark there, in Claude Code, Codex and Grok alike.
+    static func holdsDraft(upToCursor json: Data) -> Bool {
+        let text = (try? JSONDecoder().decode(Screen.self, from: json))?.content ?? ""
+        // shortcut: the cursor's own cell is left out, where Codex draws its placeholder's first letter, so a
+        // one-letter draft in Claude Code reads as none; ask for that cell apart if Rex ever tells it.
+        return (text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? "").dropLast()
+            .contains { $0.isLetter || $0.isNumber }
+    }
+
     /// The pictures a screen shows as attachments, by their numbers: Claude Code, Codex and Grok each write a
     /// pasted picture as "[Image #n]".
     static func pictures(onScreen json: Data) -> [Int] {
@@ -357,16 +372,22 @@ nonisolated struct Rex: Sendable {
 
     /// Sends an Agent Prompt's Read line, and a message with it. An agent on another Mac gets a copy of the
     /// prompt's folder first, and the line names that copy.
-    func send(prompt folder: URL, message: String, to agent: RexAgent) async throws {
+    @discardableResult
+    func send(prompt folder: URL, message: String, to agent: RexAgent) async throws -> Bool {
         let line = RecordingAgentPromptPlan.readLine(URL(fileURLWithPath: try await place(folder, for: agent)))
-        try await send(text: message.isEmpty ? line : line + " " + message, to: agent)
+        return try await send(text: message.isEmpty ? line : line + " " + message, to: agent)
     }
 
-    /// Sends the agent a picture, a message or both, as if pasted into its prompt, and presses Return.
+    /// Sends the agent a picture, a message or both, as if pasted into its prompt, and presses Return: true.
+    /// False when the prompt already held a draft, which this is added to with Return left to the owner.
     /// `picture` is where the agent reads the file, as `place` gave it.
-    func send(picture: String? = nil, text: String, to agent: RexAgent) async throws {
+    @discardableResult
+    func send(picture: String? = nil, text: String, to agent: RexAgent) async throws -> Bool {
         // Read again, right before typing: a pane listed as working may be waiting for an answer by now.
         if let refusal = try await refusal(now: agent) { throw Failure(refusal) }
+        // Return would send a line the owner left in that prompt along with this, so with one there it stays
+        // theirs to press. A screen that can't be read counts as an empty prompt.
+        let draft = Self.holdsDraft(upToCursor: (try? await run(Self.cursorLine(of: agent))) ?? Data())
 
         if let picture {
             // The agent reads the file when its path is pasted, a 40 MB picture in a second. A message or a
@@ -382,11 +403,13 @@ nonisolated struct Rex: Sendable {
             let text = picture == nil ? text : " " + text
             try await input(["paste": text], typed: Self.typedPaste(text), to: agent)
         }
+        guard !draft else { return false }
         // Return as a keystroke of its own, later, so an agent doesn't read it as the end of the paste. An agent
         // at work may have started asking meanwhile, so its state is read once more.
         try await Task.sleep(for: .milliseconds(300))
         if let refusal = try await refusal(now: agent) { throw Failure("\(refusal) Return wasn’t pressed.") }
         try await input(["key": "enter"], typed: "\r", to: agent)
+        return true
     }
 
     /// Why nothing can be sent to the agent as Rex reports it now, nil when it can take a message.
