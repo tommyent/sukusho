@@ -241,8 +241,10 @@ final class ClipboardHistoryModel {
 
     /// Puts `entry` on the clipboard and, for a paste, types ⌘V into `target`.
     /// `beforePaste` hides the popup first, so the target gets the keystroke.
+    /// `isWanted` is false once the popup that asked was dismissed: a recording can take a render to copy, and its
+    /// paste then stays on the clipboard rather than land in an app the user has moved on from.
     func deliver(_ entry: ClipboardEntry, as delivery: Delivery, to target: NSRunningApplication?,
-                 beforePaste: @escaping () -> Void = {}) {
+                 isWanted: @escaping () -> Bool = { true }, beforePaste: @escaping () -> Void = {}) {
         Task {
             let copied = if let capture = ClipboardList.captureToCopy(entry) { await copyCapture(capture) }
                          else { await restore(entry, plain: delivery.isPlain) }
@@ -250,7 +252,7 @@ final class ClipboardHistoryModel {
                 feedback.show("This entry's file is gone")
                 return
             }
-            guard !delivery.isCopy else {
+            guard !delivery.isCopy, isWanted() else {
                 feedback.show("Copied")
                 return
             }

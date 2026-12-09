@@ -241,7 +241,9 @@ final class ClipboardPopupPresenter {
     func deliver(_ entry: ClipboardEntry?, as delivery: ClipboardHistoryModel.Delivery) {
         guard let entry else { return }
         if delivery == .pastePlain, entry.kind == .image { return deliver(entry, as: .copy) }
-        ClipboardHistoryModel.shared.deliver(entry, as: delivery, to: target) { [weak self] in self?.close() }
+        let session = openGeneration
+        ClipboardHistoryModel.shared.deliver(entry, as: delivery, to: target,
+                                             isWanted: { [weak self] in self?.openGeneration == session }) { [weak self] in self?.close() }
     }
 
     private func confirmDelete(_ entry: ClipboardEntry) {
