@@ -119,6 +119,12 @@ final class CloudCredentialStore {
     /// False when the Keychain refused the item.
     @discardableResult
     static func setKeychainItem(key: String, value: String, service: String = keychainService, label: String? = nil) -> Bool {
+        #if DEBUG
+        if CloudCheckSeam.isOn {
+            CloudCheckSeam.keychain[key] = (value, label ?? "", .now)
+            return true
+        }
+        #endif
         let data = Data(value.utf8)
 
         let query: [String: Any] = [
@@ -137,6 +143,11 @@ final class CloudCredentialStore {
 
     /// This app's items whose account starts with `prefix`: account, label and creation date.
     static func keychainItems(prefix: String) -> [(account: String, label: String, created: Date)] {
+        #if DEBUG
+        if CloudCheckSeam.isOn {
+            return CloudCheckSeam.keychain.filter { $0.key.hasPrefix(prefix) }.map { ($0.key, $0.value.label, $0.value.created) }
+        }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
@@ -154,6 +165,9 @@ final class CloudCredentialStore {
     }
 
     static func getKeychainItem(key: String, service: String = keychainService) -> String? {
+        #if DEBUG
+        if CloudCheckSeam.isOn { return CloudCheckSeam.keychain[key]?.value }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key,
@@ -172,6 +186,12 @@ final class CloudCredentialStore {
     }
 
     static func deleteKeychainItem(key: String) {
+        #if DEBUG
+        if CloudCheckSeam.isOn {
+            CloudCheckSeam.keychain[key] = nil
+            return
+        }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key,
