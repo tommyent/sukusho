@@ -1,11 +1,20 @@
 import AppKit
+import os
 
 /// ⌘Q pressed on the keyboard quits Sukusho only when held, as Chrome's does (the owner, 2026-12-09, sd-22ud): a tap
-/// shows "Hold ⌘Q to Quit" and nothing else happens. Held past `threshold`, the quit is decided, and it goes when the
-/// keys are let go, so their repeat can't reach the next app and quit that too. Quit chosen in a menu, and quits
-/// from outside (an update's relaunch, an install, Vitals, an Apple Event), go at once.
+/// shows "Hold ⌘Q to Quit" and nothing else happens. Held for `threshold`, the quit is decided and every window fades
+/// out; it goes when the keys are let go, so their repeat can't reach the next app and quit that too. A second ⌘Q
+/// within `secondPress` of the last quits at once. Quit chosen in a menu, and quits from outside (an update's relaunch,
+/// an install, Vitals, an Apple Event), go at once.
 enum QuitHold {
-    static let threshold: Duration = .seconds(1)
+    /// Chrome shows its panel for 1.5 s and commits once under its 1 s fuzz factor remains (confirm_quit.h).
+    static let threshold: Duration = .milliseconds(500)
+    /// Chrome's kTimeDeltaFuzzFactor, counted from the start of the last press.
+    static let secondPress: Duration = .seconds(1)
+    /// Chrome's kWindowFadeDuration.
+    static let fade: TimeInterval = 0.2
+    /// The quit's timeline, for timing one: the keys let go, and applicationWillTerminate's start and end.
+    static let log = Logger(subsystem: "com.tommyent.Sukusho", category: "quit")
 
     /// What the held keys did, as the wait reads them.
     enum Input: Equatable {
@@ -24,12 +33,38 @@ enum QuitHold {
             && event.charactersIgnoringModifiers?.lowercased() == "q"
     }
 
-    /// True to quit, false to stay open, nil to keep waiting, after the keys were down for `heldFor`.
-    static func outcome(heldFor: Duration, _ input: Input) -> Bool? {
+    /// Held this long, the quit is decided: the windows fade out, and letting go quits.
+    static func isDecided(heldFor: Duration) -> Bool { heldFor >= threshold }
+
+    /// `sinceLast`: the time from the last ⌘Q press to this one, nil for the first.
+    static func isSecondPress(sinceLast: Duration?) -> Bool { sinceLast.map { $0 < secondPress } ?? false }
+
+    /// True to quit, false to stay open, nil to keep waiting, after the keys were down for `heldFor`. A second press
+    /// quits at any release.
+    static func outcome(heldFor: Duration, secondPress: Bool = false, _ input: Input) -> Bool? {
         switch input {
         case .held: nil
-        case .released: heldFor >= threshold
+        case .released: secondPress || isDecided(heldFor: heldFor)
         case .otherKey: false
         }
+    }
+
+    /// Fades the windows out together, as Chrome's FadeAllWindowsAnimation does: blocking, so it plays inside the
+    /// hold's own event loop. Returns each window with the alpha it had, to put back.
+    @MainActor static func fadeOut(_ windows: [NSWindow], over duration: TimeInterval) -> [(window: NSWindow, alpha: CGFloat)] {
+        let shown = windows.map { (window: $0, alpha: $0.alphaValue) }
+        if duration > 0 {
+            let animation = Fade(duration: duration, animationCurve: .linear)
+            animation.step = { progress in for (window, alpha) in shown { window.alphaValue = alpha * (1 - progress) } }
+            animation.animationBlockingMode = .blocking
+            animation.start()
+        }
+        for (window, _) in shown { window.alphaValue = 0 }
+        return shown
+    }
+
+    private final class Fade: NSAnimation {
+        var step: (CGFloat) -> Void = { _ in }
+        override var currentProgress: NSAnimation.Progress { didSet { step(CGFloat(currentProgress)) } }
     }
 }
