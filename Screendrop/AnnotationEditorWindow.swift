@@ -65,6 +65,9 @@ private struct AnnotationEditorContent: View {
     @State private var isUploading = false
     @State private var isSendingToRex = false
     @State private var showsRexAgents = false
+    /// The list for a Send to Rex chosen from the toolbar's overflow menu, opened under the toolbar's end.
+    @State private var showsRexAgentsAtToolbarEnd = false
+    @State private var rexButtonPlace = ToolbarButtonPlace()
     /// The message to go with the screenshot; it stays after a send that failed.
     @State private var rexMessage = ""
     /// No close-button dot: Apple's HIG says that with autosave on, a dot
@@ -91,6 +94,13 @@ private struct AnnotationEditorContent: View {
 
     var body: some View {
         mainContent
+            // Under the toolbar's overflow (») button, where Send to Rex goes when the window is too narrow for it.
+            .overlay(alignment: .topTrailing) {
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .popover(isPresented: $showsRexAgentsAtToolbarEnd, arrowEdge: .bottom) { rexAgentList }
+                    .padding(.trailing, 28)
+            }
             .background {
                 if floatingChrome {
                     AnnotationEditorWorkspaceBackground()
@@ -349,22 +359,27 @@ private struct AnnotationEditorContent: View {
 
         if Rex.installed != nil {
             Button {
-                showsRexAgents = true
+                // From the overflow (») menu the button isn't on screen: the list opens at the toolbar's end.
+                if rexButtonPlace.isOnScreen { showsRexAgents = true } else { showsRexAgentsAtToolbarEnd = true }
             } label: {
                 RexToolbarLabel(sending: isSendingToRex)
+                    .background(ToolbarButtonPlaceProbe(place: rexButtonPlace))
             }
             .help("Send to Rex")
             .disabled(isSendingToRex)
-            .popover(isPresented: $showsRexAgents, arrowEdge: .bottom) {
-                RexAgentPicker(message: $rexMessage) { agent in
-                    showsRexAgents = false
-                    sendToRex(agent)
-                }
-            }
+            .popover(isPresented: $showsRexAgents, arrowEdge: .bottom) { rexAgentList }
         }
 
         if !floatingChrome || !isInspectorPresented {
             inspectorToggleButton
+        }
+    }
+
+    private var rexAgentList: some View {
+        RexAgentPicker(message: $rexMessage) { agent in
+            showsRexAgents = false
+            showsRexAgentsAtToolbarEnd = false
+            sendToRex(agent)
         }
     }
 

@@ -79,8 +79,12 @@ struct RenderRexAgents {
     /// (or "Link Copied" after an upload), Send to Rex and the inspector's toggle, in a real toolbar of a titled
     /// window `width` wide, kept off every display and drawn with the window's frame. Also says how many toolbar
     /// items AppKit put in the overflow (») menu. The floating chrome's box around the window buttons isn't drawn.
+    /// Also, as the editor's button does: whether Send to Rex is on screen, and which list a click on it opens (the
+    /// one under the button, or under the toolbar's end); with it in the overflow menu, that menu's item is chosen.
     @MainActor static func toolbar(width: CGFloat, glyph: NSImage?, uploadTitle: String, dark: Bool)
-        -> (png: Data?, overflowed: Int) {
+        -> (png: Data?, overflowed: Int, rex: String) {
+        let place = ToolbarButtonPlace()
+        var opened = "nothing"
         let content = Color(nsColor: .windowBackgroundColor)
             .frame(width: width, height: 20)
             .toolbar(removing: .title)
@@ -98,8 +102,13 @@ struct RenderRexAgents {
                             .padding(.horizontal, 6)
                     }
                     .tint(.accentColor)
-                    Button {} label: { RexToolbarLabel(glyph: glyph) }
-                        .help("Send to Rex")
+                    Button {
+                        opened = place.isOnScreen ? "the list under the button" : "the list under the toolbar's end"
+                    } label: {
+                        RexToolbarLabel(glyph: glyph)
+                            .background(ToolbarButtonPlaceProbe(place: place))
+                    }
+                    .help("Send to Rex")
                     InspectorToolbarToggle(isPresented: false, floatingChrome: true,
                                            diameter: GlassWindowButtonMetrics.height) {}
                 }
@@ -128,12 +137,29 @@ struct RenderRexAgents {
         let items = window.toolbar?.items ?? []
         let visible = window.toolbar?.visibleItems ?? []
         let overflowed = items.filter { item in !visible.contains { $0 === item } }
-        guard let frame = window.contentView?.superview else { return (nil, overflowed.count) }
+        var rex = "on screen: \(place.isOnScreen)"
+        // Choose Send to Rex as the overflow menu offers it: its menu form, or a group's subitem's.
+        let candidates = overflowed.flatMap { ($0 as? NSToolbarItemGroup)?.subitems ?? [$0] }
+        if let item = candidates.first(where: { $0.label == "Send to Rex" || $0.menuFormRepresentation?.title == "Send to Rex" }) {
+            if let menuItem = item.menuFormRepresentation, let action = menuItem.action {
+                NSApp.sendAction(action, to: menuItem.target, from: menuItem)
+            } else if let action = item.action {
+                NSApp.sendAction(action, to: item.target, from: item)
+            } else {
+                opened = "no action on its overflow item"
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            abortIfOnDisplay("overflow choice")
+            rex += "; chosen from the overflow menu: \(opened)"
+        } else if !overflowed.isEmpty {
+            rex += "; overflowed: \(overflowed.map { "\($0.label) [\(($0 as? NSToolbarItemGroup)?.subitems.map(\.label) ?? [])]" })"
+        }
+        guard let frame = window.contentView?.superview else { return (nil, overflowed.count, rex) }
         frame.layoutSubtreeIfNeeded()
-        guard let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { return (nil, overflowed.count) }
+        guard let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { return (nil, overflowed.count, rex) }
         frame.cacheDisplay(in: frame.bounds, to: rep)
         window.orderOut(nil)
-        return (rep.representation(using: .png, properties: [:]), overflowed.count)
+        return (rep.representation(using: .png, properties: [:]), overflowed.count, rex)
     }
 
     static func agent(_ host: String?, _ number: Int, _ title: String, _ app: String, _ state: String,
@@ -211,13 +237,14 @@ struct RenderRexAgents {
         if Rex.appGlyph == nil { print("no Rex app here: the rex-glyph toolbars show the paper plane") }
         for (name, glyph) in [("rex-glyph", Rex.appGlyph), ("no-rex-glyph", nil)] {
             for upload in ["Upload", "Link Copied"] {
-                for width: CGFloat in [712, 992] {
+                // 560 pt is narrower than the editor goes, for the overflow menu's route.
+                for width: CGFloat in [560, 712, 992] {
                     for dark in [false, true] {
                         WindowAppearanceStore.shared.preferences.app.theme.mode = dark ? .dark : .light
                         let drawn = toolbar(width: width, glyph: glyph, uploadTitle: upload, dark: dark)
                         let file = "7-toolbar-\(name)-\(upload == "Upload" ? "upload" : "link-copied")-\(Int(width))-\(dark ? "dark" : "light").png"
                         try? drawn.png?.write(to: out.appendingPathComponent(file))
-                        print("\(file): \(drawn.overflowed) item(s) in the overflow menu")
+                        print("\(file): \(drawn.overflowed) item(s) in the overflow menu; Send to Rex \(drawn.rex)")
                     }
                 }
             }

@@ -210,6 +210,30 @@ struct RexToolbarLabel: View {
     }
 }
 
+/// Where a toolbar button is drawn, to tell whether it's on screen: one the toolbar had no room for sits in its
+/// overflow (») menu, and a popover attached to it has nothing to open from.
+final class ToolbarButtonPlace {
+    fileprivate weak var view: NSView?
+
+    var isOnScreen: Bool {
+        guard let view, view.window != nil, !view.isHiddenOrHasHiddenAncestor else { return false }
+        return !view.visibleRect.isEmpty
+    }
+}
+
+/// Put behind a toolbar button's label, to keep its `ToolbarButtonPlace`.
+struct ToolbarButtonPlaceProbe: NSViewRepresentable {
+    let place: ToolbarButtonPlace
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        place.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) { place.view = view }
+}
+
 extension CaptureTextFeedbackPresenter {
     /// After a Send to Rex: where it went, or that the agent's prompt held a draft, so Return is the owner's.
     func showSent(to agent: RexAgent, returnPressed: Bool) {
