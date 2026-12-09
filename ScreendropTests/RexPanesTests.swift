@@ -399,17 +399,18 @@ import Testing
         #expect(["idle", "working", "done"].allSatisfy { Self.agent(Self.claude, state: $0).refusal == nil })
     }
 
-    @Test func anOlderRexGetsThePasteAndReturnTyped() async throws {
+    @Test func anOlderRexGetsThePasteTypedAndReturnLeftToTheOwner() async throws {
         let (rex, calls, folder) = try Self.standIn()
         defer { try? FileManager.default.removeItem(at: folder) }
 
         // A Return, an Escape or the end-of-paste marker inside the text would press a key in the pane.
-        try await rex.send(text: "/tmp/a b.png\r\u{1B}[201~\u{03}", to: Self.agent(Self.old, host: "mini"))
+        #expect(try await rex.send(text: "/tmp/a b.png\r\u{1B}[201~\u{03}", to: Self.agent(Self.old, host: "mini")) == false)
         let made = try calls()
         #expect(made.allSatisfy { Array($0.prefix(9)) == ["--autostart=false", "-S", "mini", "block", "call", "-s", Self.session, "-b", Self.old] })
         #expect(try Self.steps(made).filter { !$0.hasPrefix("input") } == [
-            // That Rex answers both reads at the cursor with its whole screen, which is no draft: Return is typed.
-            "program_status", "prompt", "cursor?", #"write "\u{1B}[200~/tmp/a b.png  [201~ \u{1B}[201~""#, "program_status", #"write "\r""#,
+            // That Rex answers both reads at the cursor with its whole screen, which can't tell a draft from an
+            // empty prompt: Return isn't typed.
+            "program_status", "prompt", "cursor?", #"write "\u{1B}[200~/tmp/a b.png  [201~ \u{1B}[201~""#,
         ])
     }
 

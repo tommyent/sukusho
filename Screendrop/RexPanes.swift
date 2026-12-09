@@ -445,7 +445,8 @@ nonisolated struct Rex: Sendable {
             let text = pictures.isEmpty ? text : " " + text
             try await input(["paste": text], typed: Self.typedPaste(text), to: agent)
         }
-        guard !draft else { return false }
+        // Nor is it pressed where the prompt can't be read (Rex 1.0.1), since a draft there can't be told apart.
+        guard readsPrompt, !draft else { return false }
         // Return as a keystroke of its own, later, so an agent doesn't read it as the end of the paste. An agent
         // at work may have started asking meanwhile, so its state is read once more.
         try await Task.sleep(for: .milliseconds(300))

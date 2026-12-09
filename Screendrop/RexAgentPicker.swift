@@ -232,9 +232,10 @@ struct ToolbarButtonPlaceProbe: NSViewRepresentable {
 }
 
 extension CaptureTextFeedbackPresenter {
-    /// After a Send to Rex: where it went, or that the agent's prompt held a draft, so Return is the owner's.
+    /// After a Send to Rex: where it went, or that Return is the owner's, as the agent's prompt held a draft or
+    /// couldn't be read.
     func showSent(to agent: RexAgent, returnPressed: Bool) {
-        showDone(returnPressed ? "Sent to Rex" : "Added to your draft in Rex",
+        showDone(returnPressed ? "Sent to Rex" : "Added to the prompt in Rex",
                  detail: returnPressed ? "\(agent.name) on \(agent.place)" : "Press Return in \(agent.name) to send it",
                  displayID: ActiveDisplayResolver.activeDisplayID())
     }
