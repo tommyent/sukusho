@@ -984,6 +984,9 @@ struct AgentPromptCardMark: View {
     /// Clicks that copied the Read line; each one shows "Copied" for a moment.
     @State private var copies = 0
     @State private var showsCopied = false
+    @State private var showsRexAgents = false
+    /// The message to go with the Read line; it stays after a send that failed.
+    @State private var rexMessage = ""
 
     var body: some View {
         let model = CaptureLibraryModel.shared
@@ -1006,6 +1009,8 @@ struct AgentPromptCardMark: View {
                     if state != .stale {
                         copies += 1
                         AccessibilityNotification.Announcement("Copied").post()
+                        // With Rex installed, the same click offers its agents: the line can go straight to one.
+                        if Rex.installed != nil { showsRexAgents = true }
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -1030,6 +1035,12 @@ struct AgentPromptCardMark: View {
                 }
                 .disabled(model.isBusy)
                 .help(state.help)
+                .popover(isPresented: $showsRexAgents, arrowEdge: .bottom) {
+                    RexAgentPicker(message: $rexMessage) { agent in
+                        showsRexAgents = false
+                        model.sendAgentPrompt(item, message: rexMessage, to: agent) { rexMessage = "" }
+                    }
+                }
                 // The mark springs in when an export finishes; Reduce Motion fades it.
                 .transition(reduceMotion ? .opacity : .scale(scale: 0.3).combined(with: .opacity))
             }

@@ -474,6 +474,23 @@ extension CaptureLibraryModel {
         }
     }
 
+    /// The circle's list: sends the recording's Read line, and a message with it, to an agent in a Rex pane.
+    /// `sent` runs once it is there, so the message stays for another try after a failure.
+    func sendAgentPrompt(_ item: CaptureLibraryItem, message: String, to agent: RexAgent, sent: @escaping @MainActor () -> Void) {
+        guard let rex = Rex.installed, let session = item.session,
+              let folder = AgentPromptIndex.shared.folder(for: session) else { return }
+        run("Sending to Rex…") {
+            do {
+                try await rex.send(prompt: folder, message: message.trimmingCharacters(in: .whitespacesAndNewlines), to: agent)
+            } catch {
+                throw Rex.Failure("Couldn’t send to Rex: \(error.localizedDescription)")
+            }
+            sent()
+            CaptureTextFeedbackPresenter.shared.showDone("Sent to Rex", detail: "\(agent.name) on \(agent.place)",
+                                                         displayID: ActiveDisplayResolver.activeDisplayID())
+        }
+    }
+
     func run(_ title: String, operation: @escaping @MainActor () async throws -> Void) {
         guard !isBusy else { return }
         operationTitle = title
