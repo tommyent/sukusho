@@ -1,0 +1,84 @@
+// One star, kept by the capture (the owner, 2026-12-09, bead sd-ayrf): a clip that is a copy of a Library capture shows
+// and changes the capture's star, never one of its own; any other clip keeps its own, as before.
+import Foundation
+import Testing
+
+@Suite
+struct OneStarTests {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("OneStarTests-\(UUID().uuidString)", isDirectory: true)
+
+    private func clip(_ kind: ClipboardEntryKind = .image, _ text: String? = nil, library: String? = nil,
+                      pinned: Date? = nil, ago: TimeInterval = 0) -> ClipboardEntry {
+        ClipboardEntry(id: UUID().uuidString, kind: kind, text: text, title: nil, imageURL: nil, libraryPath: library,
+                       byteSize: 0, pixelWidth: 1440, pixelHeight: 900, sourceBundleID: nil, isRemote: false,
+                       firstCopiedAt: now - ago, lastCopiedAt: now - ago, timesCopied: 1, pinnedAt: pinned)
+    }
+
+    private func capture(_ path: String, saved: Date? = nil) -> LinkedCapture {
+        LinkedCapture(id: UUID().uuidString, path: path, savedAt: saved)
+    }
+
+    @Test func aLinkedClipShowsItsCapturesStar() {
+        let starred = capture("/History/starred.png", saved: now)
+        let plain = capture("/History/plain.png")
+        let clips = ClipboardList.linked([clip(library: starred.path), clip(library: plain.path), clip(library: "/History/gone.png")],
+                                         to: [starred, plain])
+        #expect(clips.map(\.capture) == [starred, plain, nil])
+        #expect(clips.map(\.isSaved) == [true, false, false])
+        // Its own mark stays as it was: the star is the capture's.
+        #expect(clips.map(\.isArchived) == [false, false, false])
+    }
+
+    @Test func starringALinkedClipStarsItsCaptureAndNeverTheClip() {
+        let shot = capture("/History/shot.png")
+        let linked = ClipboardList.linked([clip(library: shot.path), clip(library: shot.path)], to: [shot])
+        let change = ClipboardList.starChange(linked, saving: true)
+        #expect(change.captures == [shot])
+        #expect(change.clips.isEmpty)
+
+        let starred = capture(shot.path, saved: now)
+        let saved = ClipboardList.linked([clip(library: shot.path)], to: [starred])
+        #expect(ClipboardList.starChange(saved, saving: false) == .init(captures: [starred], clips: []))
+    }
+
+    @Test func unStarringALinkedClipSavedBeforeClearsBoth() {
+        let starred = capture("/History/shot.png", saved: now)
+        let legacy = ClipboardList.linked([clip(library: starred.path, pinned: now - 60)], to: [starred])
+        #expect(legacy[0].isSaved)
+        #expect(ClipboardList.starChange(legacy, saving: false) == .init(captures: [starred], clips: legacy))
+        // Its capture not starred: the clip's own star, which still shows, is the one that goes.
+        let unstarred = ClipboardList.linked([clip(library: starred.path, pinned: now - 60)], to: [capture(starred.path)])
+        #expect(unstarred[0].isSaved)
+        #expect(ClipboardList.starChange(unstarred, saving: false) == .init(captures: [], clips: unstarred))
+    }
+
+    @Test func aClipWithNoCaptureKeepsItsOwnStar() {
+        let text = clip(.text, "notes")
+        let orphan = clip(library: "/History/trashed.png")
+        let clips = ClipboardList.linked([text, orphan], to: [capture("/History/other.png", saved: now)])
+        #expect(ClipboardList.starChange(clips, saving: true) == .init(captures: [], clips: clips))
+        let pinned = ClipboardList.linked([clip(.text, "kept", pinned: now)], to: [])
+        #expect(pinned[0].isSaved)
+        #expect(ClipboardList.starChange(pinned, saving: false) == .init(captures: [], clips: pinned))
+    }
+
+    /// The sweep stays on the clip's own mark: a copy of a starred screenshot still ages out, as it did.
+    @Test func theSweepStillRemovesALinkedClipOfAStarredCapture() async throws {
+        let store = try ClipboardHistoryStore(directory: directory, deviceID: "test-mac")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let data = Data(repeating: 9, count: 64)
+        var copy = ClipboardCapture(kind: .image, hash: ClipboardPasteboardReader.digest(data), image: data, imageExtension: "png",
+                                    pixelWidth: 1, pixelHeight: 1, byteSize: data.count)
+        copy.libraryPath = directory.appendingPathComponent("History/shot.png").path
+        try await store.record(copy, at: now - 40 * 86_400)
+        let starred = capture(try #require(copy.libraryPath), saved: now)
+        let linked = ClipboardList.linked(try await store.entries(), to: [starred])
+        #expect(linked.map(\.isSaved) == [true])
+        // Starring it again changes no clip in the store.
+        try await store.moveToSaved(ids: ClipboardList.starChange(linked, saving: true).clips.map(\.id))
+        #expect(try await store.sweep(now: now, retention: 30 * 86_400, maxBytes: .max) == 1)
+        #expect(try await store.entries().isEmpty)
+    }
+}

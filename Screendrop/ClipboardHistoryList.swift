@@ -155,6 +155,36 @@ nonisolated enum ClipboardList {
         }
     }
 
+    /// Each clip that is a copy of one of `captures`, by its `libraryPath`, with that capture on it.
+    static func linked(_ entries: [ClipboardEntry], to captures: [LinkedCapture]) -> [ClipboardEntry] {
+        let byPath = Dictionary(captures.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        return entries.map { entry in
+            var entry = entry
+            entry.capture = entry.libraryPath.flatMap { byPath[$0] }
+            return entry
+        }
+    }
+
+    /// What Add to Saved (`saving`) or Remove from Saved changes for these clips. A copy of a Library capture stars the
+    /// capture and never itself: one star, kept by the capture (the owner, 2026-12-09). Any other clip keeps its own.
+    /// Taking the star off a linked clip saved before then clears both.
+    struct StarChange: Equatable {
+        var captures: [LinkedCapture] = []
+        var clips: [ClipboardEntry] = []
+    }
+
+    static func starChange(_ entries: [ClipboardEntry], saving: Bool) -> StarChange {
+        var change = StarChange()
+        for entry in entries where entry.kind != .snippet {
+            if let capture = entry.capture, (capture.savedAt == nil) == saving,
+               !change.captures.contains(where: { $0.id == capture.id }) {
+                change.captures.append(capture)
+            }
+            if saving ? entry.capture == nil && entry.canMoveToSaved : entry.isArchived { change.clips.append(entry) }
+        }
+        return change
+    }
+
     static func numberedEntries(_ sections: [Section]) -> [ClipboardEntry] {
         Array(sections.lazy.flatMap(\.entries).prefix(10))
     }

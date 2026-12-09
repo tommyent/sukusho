@@ -138,7 +138,7 @@ struct LibraryClipCollection: View {
         if adds {
             items.append(LibraryMenuItem(title: LibrarySaveStar.title(isSaved: false), startsGroup: true) { clipboard.moveToSaved(clips) })
         }
-        if clips.contains(where: \.isArchived) {
+        if clips.contains(where: \.isSaved) {
             items.append(LibraryMenuItem(title: LibrarySaveStar.title(isSaved: true), startsGroup: !adds) { clipboard.removeFromSaved(clips) })
         }
         if CloudUploader.shared.isConfigured {
