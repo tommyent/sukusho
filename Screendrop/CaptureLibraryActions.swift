@@ -705,6 +705,31 @@ enum LibraryRexAgents {
     }
 }
 
+/// The inspector's Send to Rex: the Rex app's icon, as the editor's toolbar shows it, opening the same list as the
+/// right-click menu's Send to Rex… under itself, and sending the same way.
+struct LibraryRexButton: View {
+    let pictures: [CaptureLibraryItem]
+    let diameter: CGFloat
+    @Bindable private var model = CaptureLibraryModel.shared
+    @State private var showsAgents = false
+
+    var body: some View {
+        Button { showsAgents = true } label: {
+            RexToolbarLabel()
+                .frame(width: diameter, height: diameter)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(pictures.count == 1 ? "Send to Rex" : "Send \(pictures.count) pictures to Rex")
+        .popover(isPresented: $showsAgents, arrowEdge: .bottom) {
+            RexAgentPicker(message: $model.rexMessage, busy: model.rexBusy) { agent in
+                showsAgents = false
+                model.sendToRex(pictures, to: agent)
+            }
+        }
+    }
+}
+
 private struct LibraryRexAgentList: View {
     @Bindable private var model = CaptureLibraryModel.shared
     let send: (RexAgent) -> Void

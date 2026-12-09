@@ -553,7 +553,25 @@ struct CaptureLibraryView: View {
         .glassInspectorCollapseOverlay(enabled: floatingChrome, metrics: glassMetrics) {
             inspectorChoice.wrappedValue = false
         }
+        // And Send to Rex its trailing edge, level with it, for pictures (the owner, 2026-12-09, sd-k8xx).
+        .overlay(alignment: .topTrailing) {
+            if floatingChrome, !rexPictures.isEmpty {
+                LibraryRexButton(pictures: rexPictures, diameter: glassMetrics.diameter)
+                    .padding(.top, glassMetrics.topInsideFloatingPane)
+                    .padding(.trailing, glassMetrics.paneTrailingInset)
+                    .ignoresSafeArea(.container, edges: .top)
+            }
+        }
         .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
+    }
+
+    /// The pictures Send to Rex sends from the inspector: the capture inspector's selection, when all of it is
+    /// pictures, as the right-click menu's Send to Rex… offers it; none with Rex not installed.
+    private var rexPictures: [CaptureLibraryItem] {
+        guard Rex.installed != nil, !dropZone.isShown, !clipboard.isShown, !comments.isShown, !likes.isShown,
+              !cloud.isShown, !saved.isShown || clipboard.librarySelectionIDs.isEmpty else { return [] }
+        let items = model.selectedItems
+        return items.allSatisfy { !$0.isVideo } ? items : []
     }
 
     @ViewBuilder private func browser(cardWidth: Double) -> some View {
@@ -958,6 +976,13 @@ struct CaptureLibraryView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         searchToolbarItem
+        // Without the floating chrome the inspector sits under this toolbar, so its Send to Rex goes here.
+        if inspectorVisible, !rexPictures.isEmpty {
+            ToolbarItem(placement: .primaryAction) {
+                LibraryRexButton(pictures: rexPictures, diameter: GlassWindowButtonMetrics.height)
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
         inspectorToggleToolbarItem
     }
 }
