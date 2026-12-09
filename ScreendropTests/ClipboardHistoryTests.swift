@@ -770,7 +770,7 @@ struct ClipboardHistoryStoreTests {
         let after = try await store.entries()
         #expect(after.first { $0.id == clicked.id }?.canMoveToSaved == false)
         #expect(after.filter { $0.id != clicked.id } == before.filter { $0.id != clicked.id })
-        try await store.undoMoveToSaved(ids: changed, at: start + 2)
+        try await store.removeFromSaved(ids: changed, savedAt: start + 2)
         #expect(try await store.entries() == before)
     }
 
@@ -787,17 +787,10 @@ struct ClipboardHistoryStoreTests {
         #expect(changed.count == 2 && !changed.contains(archived))
         let saved = try await store.entries()
         #expect(saved.allSatisfy { $0.isArchived })
-        try await store.undoMoveToSaved(ids: changed, at: mark)
+        try await store.removeFromSaved(ids: changed, savedAt: mark)
         #expect(try await store.entries() == before)
         try await store.moveToSaved(ids: changed, at: mark)
         #expect(try await store.entries() == saved)
-
-        // A fresh copy can now own the active hash. A failed undo keeps the whole selection and the fresh clip.
-        try await store.record(text("first"), at: mark + 1)
-        await #expect(throws: (any Error).self) { try await store.undoMoveToSaved(ids: changed, at: mark) }
-        let afterConflict = try await store.entries()
-        #expect(afterConflict.filter(\.isArchived) == saved)
-        #expect(afterConflict.filter { !$0.isArchived }.map(\.text) == ["first"])
     }
 
     @Test func moveSelectionArchivesEveryEligibleClipWithoutRemarkingOldOnes() async throws {
@@ -827,9 +820,13 @@ struct ClipboardHistoryStoreTests {
         try #require(sqlite3_exec(db, "DROP INDEX entries_kind_hash; " + legacyIndex, nil, nil, nil) == SQLITE_OK)
         try await original.moveToSaved(ids: [saved], at: start)
         let upgraded = try store()
-        guard case .inserted(let fresh) = try await upgraded.record(text("same"), at: start + 1) else {
-            Issue.record("the archive absorbed the new copy"); return
-        }
+        // Builds before 2026-12-09 kept a copy made after saving as a card of its own; the upgraded index allows it.
+        let fresh = "fresh"
+        try #require(sqlite3_exec(db, """
+            INSERT INTO entries (id, kind, hash, text, byte_size, stored_bytes, first_copied_at, last_copied_at, origin_device, change_seq)
+            SELECT '\(fresh)', kind, hash, text, byte_size, stored_bytes, \(start.timeIntervalSince1970 + 1),
+                \(start.timeIntervalSince1970 + 1), origin_device, change_seq + 1 FROM entries WHERE id = '\(saved)'
+            """, nil, nil, nil) == SQLITE_OK)
         #expect(try await upgraded.record(text("same"), at: start + 2) == .bumped(fresh))
         try #require(sqlite3_exec(db, legacyIndex, nil, nil, nil) == SQLITE_OK)
         let entries = try await store().entries(limit: 1, includeArchive: true)
@@ -837,6 +834,57 @@ struct ClipboardHistoryStoreTests {
         #expect(entries.map(\.pinnedAt) == [nil, start])
         #expect(entries.map(\.timesCopied) == [2, 1])
         #expect(try await upgraded.totalBytes() == 4)
+    }
+
+    /// The owner, 2026-12-09: copying a saved clip again moves it to the top, still saved, so it shows once.
+    @Test func copyingASavedClipAgainMovesItToTheTopAndKeepsItSaved() async throws {
+        let store = try store()
+        guard case .inserted(let saved) = try await store.record(text("kept"), at: start) else { Issue.record("not inserted"); return }
+        try await store.record(text("between"), at: start + 1)
+        try await store.moveToSaved(ids: [saved], at: start + 2)
+        #expect(try await store.record(text("kept"), at: start + 3) == .bumped(saved))
+        let entries = try await store.entries()
+        #expect(entries.map(\.text) == ["kept", "between"])
+        #expect(entries.first?.pinnedAt == start + 2 && entries.first?.timesCopied == 2)
+    }
+
+    /// Remove from Saved puts a clip back in history as it was; Undo saves it at the same date again.
+    @Test func removeFromSavedTakesAClipOutAndUndoPutsItBack() async throws {
+        let store = try store()
+        guard case .inserted(let id) = try await store.record(text("kept"), at: start) else { Issue.record("not inserted"); return }
+        try await store.moveToSaved(ids: [id], at: start + 1)
+        let saved = try await store.entries()
+        #expect(try await store.removeFromSaved(ids: [id], savedAt: start + 9) == [])
+        #expect(try await store.removeFromSaved(ids: [id], savedAt: start + 1) == [id])
+        let out = try #require(try await store.entries().first)
+        #expect(out.pinnedAt == nil && out.canMoveToSaved && out.lastCopiedAt == start)
+        try await store.moveToSaved(ids: [id], at: start + 1)
+        #expect(try await store.entries() == saved)
+    }
+
+    /// The lead, 2026-12-09: an unsaved twin kept from before (a copy made after saving, by earlier builds) is folded
+    /// in when its clip leaves Saved: one card, with the later copy time and the clip's own details. The image file
+    /// they share stays, since the clip still uses it.
+    @Test func removingASavedClipFoldsInItsUnsavedTwin() async throws {
+        let store = try store()
+        guard case .inserted(let saved) = try await store.record(image(300, width: 2, height: 2), at: start) else {
+            Issue.record("not inserted"); return
+        }
+        try await store.moveToSaved(ids: [saved], at: start + 1)
+        try executeLegacySQL("""
+            INSERT INTO entries (id, kind, hash, blob, byte_size, stored_bytes, pixel_width, pixel_height, first_copied_at,
+                last_copied_at, origin_device, change_seq)
+            SELECT 'twin', kind, hash, blob, byte_size, stored_bytes, pixel_width, pixel_height, \(start.timeIntervalSince1970 + 5),
+                \(start.timeIntervalSince1970 + 5), origin_device, change_seq + 1 FROM entries WHERE id = '\(saved)'
+            """)
+        let file = try #require(try await store.entries().first { $0.id == saved }?.imageURL)
+        #expect(try await store.removeFromSaved(ids: [saved], savedAt: start + 1) == [saved])
+        let entries = try await store.entries()
+        #expect(entries.map(\.id) == [saved])
+        #expect(entries.first?.pinnedAt == nil && entries.first?.lastCopiedAt == start + 5 && entries.first?.firstCopiedAt == start)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        try await store.moveToSaved(ids: [saved], at: start + 1)
+        #expect(try await store.entries().map(\.pinnedAt) == [start + 1])
     }
 
     @Test func entriesSurviveReopening() async throws {
@@ -1374,6 +1422,25 @@ struct ClipboardListTests {
         #expect(ClipboardList.numberedEntries([.init(title: "First", entries: Array(many.prefix(4))),
                                                .init(title: "Next", entries: Array(many.dropFirst(4)))]).map(\.id)
                 == Array(many.prefix(10)).map(\.id))
+    }
+
+    /// The owner, 2026-12-09: the Library's Clipboard page keeps a saved clip among the copies, in copy order, and
+    /// Saved lists it too. An unsaved twin kept from before is left out; the saved clip takes its later copy time.
+    @Test func aSavedClipIsOnTheClipboardPageOnceAndOnSaved() {
+        var saved = entry(.text, "kept", ago: 7 * 86_400, pinnedAgo: 60)
+        saved.hash = "kept"
+        var twin = entry(.text, "kept", ago: 3600)
+        twin.hash = "kept"
+        var other = entry(.text, "other", ago: 86_400)
+        other.hash = "other"
+        func page(_ entries: [ClipboardEntry]) -> [ClipboardList.Section] {
+            ClipboardList.sections(entries, filter: .all, query: CaptureLibraryQuery(""), includesSaved: true, now: now, calendar: calendar)
+        }
+        #expect(page([saved, other]).map { $0.entries.map(\.id) } == [[other.id], [saved.id]])
+        #expect(page([saved, twin, other]).map { $0.entries.map(\.id) } == [[saved.id], [other.id]])
+        #expect(page([saved, twin, other]).first?.entries.first?.lastCopiedAt == twin.lastCopiedAt)
+        #expect(ClipboardList.sections([saved, twin, other], filter: .saved, query: CaptureLibraryQuery("")).flatMap(\.entries).map(\.id)
+                == [saved.id])
     }
 
     @Test func filtersByWhatTheTextIs() {

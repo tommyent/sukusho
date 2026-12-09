@@ -23,8 +23,9 @@ nonisolated struct LibraryInspectorShelfAction: Equatable, Sendable {
              isDestructive: false, isEnabled: !busy)
     }
 
-    static func trash(busy: Bool) -> Self {
-        Self(symbol: "trash", help: "Move to Trash…", isDestructive: true, isEnabled: !busy)
+    /// `help`: a clip's is Delete…, as its menu has it: a clip is deleted, not put in the Trash.
+    static func trash(busy: Bool, help: String = "Move to Trash…") -> Self {
+        Self(symbol: "trash", help: help, isDestructive: true, isEnabled: !busy)
     }
 }
 

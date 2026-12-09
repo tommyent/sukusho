@@ -90,6 +90,7 @@ nonisolated enum ClipboardList {
         filter: ClipboardFilter,
         query: CaptureLibraryQuery,
         includesSnippets: Bool = false,
+        includesSaved: Bool = false,
         readsText: Bool = true,
         appName: (String?) -> String? = { _ in nil },
         now: Date = .now,
@@ -97,7 +98,8 @@ nonisolated enum ClipboardList {
     ) -> [Section] {
         let shown = entries.filter { matches($0, filter: filter) && matches($0, query: query, appName: appName($0.sourceBundleID), readsText: readsText) }
         let pinned = shown.filter { $0.isArchived }.sorted { $0.pinnedAt! > $1.pinnedAt! }
-        let rest = shown.filter { !$0.isArchived }.sorted { $0.lastCopiedAt > $1.lastCopiedAt }
+        let rest = (includesSaved ? onClipboardPage(shown) : shown.filter { !$0.isArchived })
+            .sorted { $0.lastCopiedAt > $1.lastCopiedAt }
         var sections = pinned.isEmpty ? [] : [Section(title: "Saved", entries: pinned)]
         if filter == .saved { return sections }
         if !includesSnippets { sections = [] }
@@ -121,6 +123,27 @@ nonisolated enum ClipboardList {
             if !snippets.isEmpty { sections.append(Section(title: "Snippets", entries: snippets.sorted { title(of: $0) < title(of: $1) })) }
         }
         return sections
+    }
+
+    /// The Library's Clipboard page: saved clips stay among the copies (the owner, 2026-12-09), each once. An unsaved
+    /// copy of a saved clip's content, kept from before a copy found saved clips, is left out, and the saved clip shows
+    /// the later of their copy times. The data stays as it is.
+    static func onClipboardPage(_ entries: [ClipboardEntry]) -> [ClipboardEntry] {
+        struct Content: Hashable { let kind: ClipboardEntryKind, hash: String }
+        let saved = Set(entries.filter(\.isArchived).map { Content(kind: $0.kind, hash: $0.hash) })
+        var twins: [Content: Date] = [:]
+        let copies = entries.filter { entry in
+            let content = Content(kind: entry.kind, hash: entry.hash)
+            guard !entry.isArchived, entry.kind != .snippet, saved.contains(content) else { return true }
+            twins[content] = max(twins[content] ?? .distantPast, entry.lastCopiedAt)
+            return false
+        }
+        return copies.map { entry in
+            guard entry.isArchived, let twin = twins[Content(kind: entry.kind, hash: entry.hash)] else { return entry }
+            var entry = entry
+            entry.lastCopiedAt = max(entry.lastCopiedAt, twin)
+            return entry
+        }
     }
 
     static func numberedEntries(_ sections: [Section]) -> [ClipboardEntry] {

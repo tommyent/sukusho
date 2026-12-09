@@ -5,12 +5,13 @@ import SwiftUI
 struct InspectorShelfButtons: View {
     let isSaved: Bool
     let busy: Bool
+    var trashHelp = "Move to Trash…"
     let star: () -> Void
     let trash: () -> Void
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach([LibraryInspectorShelfAction.star(isSaved: isSaved, busy: busy), .trash(busy: busy)], id: \.symbol) { action in
+            ForEach([LibraryInspectorShelfAction.star(isSaved: isSaved, busy: busy), .trash(busy: busy, help: trashHelp)], id: \.symbol) { action in
                 InspectorIconButton(systemName: action.symbol, help: action.help, role: action.isDestructive ? .destructive : nil) {
                     if action.isDestructive { trash() } else { star() }
                 }

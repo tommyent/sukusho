@@ -373,7 +373,7 @@ final class ClipboardPopupPresenter {
         }
         menu.addItem(.separator())
         if entry.canMoveToSaved {
-            addMenuItem(to: menu, "Move to Saved", ".", .command) { model.moveToSaved([entry]) }
+            addMenuItem(to: menu, LibrarySaveStar.title(isSaved: false), ".", .command) { model.moveToSaved([entry]) }
         }
         if entry.kind == .image { addMenuItem(to: menu, "Open in Editor") { [weak self] in self?.close(); model.openInEditor(entry) } }
         if entry.kind == .text { addMenuItem(to: menu, "Save as Snippet") { model.saveAsSnippet(entry) } }

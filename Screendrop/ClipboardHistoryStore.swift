@@ -18,7 +18,7 @@ nonisolated struct ClipboardEntry: Sendable, Equatable, Identifiable {
     let sourceBundleID: String?
     let isRemote: Bool
     let firstCopiedAt: Date
-    let lastCopiedAt: Date
+    var lastCopiedAt: Date
     let timesCopied: Int
     /// When the copy was saved (★, Library › Saved); stored as pinned_at, the name it had before option A.
     let pinnedAt: Date?
@@ -240,8 +240,11 @@ actor ClipboardHistoryStore {
     func record(_ capture: ClipboardCapture, at date: Date = .now, ownCopy: Bool = false) throws -> RecordOutcome {
         try transaction {
             let key = [capture.kind.rawValue, capture.hash]
-            let existing = try query("SELECT id, blob FROM entries WHERE kind != 'snippet' AND kind = ? AND hash = ? AND pinned_at IS NULL",
-                                     key) { ($0.text(0)!, $0.text(1)) }.first
+            // A saved clip's content copied again goes to the top as that clip, which stays saved (the owner, 2026-12-09).
+            // An unsaved twin kept from before then comes first.
+            let existing = try query("""
+                SELECT id, blob FROM entries WHERE kind != 'snippet' AND kind = ? AND hash = ? ORDER BY pinned_at IS NOT NULL LIMIT 1
+                """, key) { ($0.text(0)!, $0.text(1)) }.first
             if let (id, existingBlob) = existing {
                 if existingBlob == nil, let blob = try writeBlob(of: capture) {
                     try run("UPDATE entries SET blob = ?, stored_bytes = ?, byte_size = ? WHERE id = ?",
@@ -269,9 +272,7 @@ actor ClipboardHistoryStore {
                 return .bumped(id)
             }
             let blob = try writeBlob(of: capture)
-            let archivedImage = try capture.kind == .image && (query(
-                "SELECT 1 FROM entries WHERE kind = ? AND hash = ? AND pinned_at IS NOT NULL LIMIT 1", key) { $0.int(0) }.first != nil)
-            if !archivedImage, let rewritten = try rewrittenEntry(by: capture, at: date) {
+            if let rewritten = try rewrittenEntry(by: capture, at: date) {
                 try stack(capture, blob: blob, on: rewritten, at: date, here: false)
                 return .stacked(rewritten.id)
             }
@@ -372,18 +373,36 @@ actor ClipboardHistoryStore {
         }
     }
 
-    func undoMoveToSaved(ids: [String], at date: Date) throws {
-        try transaction {
+    /// Takes the clips saved at `date` out of Saved: Remove from Saved, and Undo of Add to Saved. A clip copied again
+    /// while saved, before 2026-12-09, has an unsaved twin, which the Clipboard page hides: the twin is deleted, as
+    /// Delete does, and the clip keeps its own details with the later copy time. Returns the clips it changed.
+    @discardableResult
+    func removeFromSaved(ids: [String], savedAt date: Date) throws -> [String] {
+        var changed: [String] = []
+        var folded: [String] = []
+        let files = try transaction {
+            var files: Set<String> = []
             for id in ids {
-                do {
-                    try run("UPDATE entries SET pinned_at = NULL, change_seq = ? WHERE id = ? AND pinned_at = ? AND kind != 'snippet'",
-                            [try nextChange(), id, date.timeIntervalSince1970])
-                } catch where sqlite3_errcode(db) == SQLITE_CONSTRAINT {
-                    throw NSError(domain: "Sukusho.SavedMarks", code: 3, userInfo: [NSLocalizedDescriptionKey:
-                        "A clip in this selection was copied again after it was saved. Both copies have been kept."])
-                }
+                guard let saved = try query("""
+                    SELECT kind, hash, last_copied_at FROM entries WHERE id = ? AND pinned_at = ? AND kind != 'snippet'
+                    """, [id, date.timeIntervalSince1970], { ($0.text(0) ?? "", $0.text(1) ?? "", $0.double(2)) }).first else { continue }
+                let twins = try query("SELECT id, last_copied_at FROM entries WHERE kind = ? AND hash = ? AND pinned_at IS NULL",
+                                      [saved.0, saved.1]) { ($0.text(0) ?? "", $0.double(1)) }
+                files.formUnion(try deleteRows(twins.map(\.0)))
+                folded += twins.map(\.0)
+                try run("UPDATE entries SET pinned_at = NULL, last_copied_at = ?, change_seq = ? WHERE id = ?",
+                        [max(saved.2, twins.map(\.1).max() ?? 0), try nextChange(), id])
+                changed.append(id)
             }
+            return files
         }
+        if !folded.isEmpty {
+            // As Delete: the image files go once nothing uses them, and the deleted rows leave the log.
+            pendingBlobRemovals.formUnion(files)
+            needsHistoryCheckpoint = true
+            try purgeDeletedHistory()
+        }
+        return changed
     }
 
     /// A clip added to the Library: it shows as in the Library and isn't added twice.
@@ -601,20 +620,23 @@ actor ClipboardHistoryStore {
     /// by content, so a version and a later copy of the same picture share one.
     private func delete(ids: [String]) throws {
         guard !ids.isEmpty else { return }
-        let files = try transaction {
-            var files: Set<String> = []
-            for id in ids {
-                files.formUnion(try query("""
-                    SELECT blob FROM entries WHERE id = ? AND blob IS NOT NULL
-                    UNION SELECT blob FROM versions WHERE entry_id = ? AND blob IS NOT NULL
-                    """, [id, id]) { $0.text(0) ?? "" })
-                try run("DELETE FROM versions WHERE entry_id = ?", [id])
-                try run("DELETE FROM entries WHERE id = ?", [id])
-            }
-            return files
-        }
+        let files = try transaction { try deleteRows(ids) }
         pendingBlobRemovals.formUnion(files)
         needsHistoryCheckpoint = true
+    }
+
+    /// Inside a transaction: the rows go, and the image files they used are returned, for `purgeDeletedHistory`.
+    private func deleteRows(_ ids: [String]) throws -> Set<String> {
+        var files: Set<String> = []
+        for id in ids {
+            files.formUnion(try query("""
+                SELECT blob FROM entries WHERE id = ? AND blob IS NOT NULL
+                UNION SELECT blob FROM versions WHERE entry_id = ? AND blob IS NOT NULL
+                """, [id, id]) { $0.text(0) ?? "" })
+            try run("DELETE FROM versions WHERE entry_id = ?", [id])
+            try run("DELETE FROM entries WHERE id = ?", [id])
+        }
+        return files
     }
 
     private func purgeDeletedHistory(compact: Bool = false) throws {

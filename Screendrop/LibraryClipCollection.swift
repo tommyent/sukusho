@@ -134,8 +134,12 @@ struct LibraryClipCollection: View {
             }
         }
         let clips = selected.compactMap(\.clipEntry)
-        if clips.contains(where: \.canMoveToSaved) {
-            items.append(LibraryMenuItem(title: "Move to Saved", startsGroup: true) { clipboard.moveToSaved(clips) })
+        let adds = clips.contains(where: \.canMoveToSaved)
+        if adds {
+            items.append(LibraryMenuItem(title: LibrarySaveStar.title(isSaved: false), startsGroup: true) { clipboard.moveToSaved(clips) })
+        }
+        if clips.contains(where: \.isArchived) {
+            items.append(LibraryMenuItem(title: LibrarySaveStar.title(isSaved: true), startsGroup: !adds) { clipboard.removeFromSaved(clips) })
         }
         if CloudUploader.shared.isConfigured {
             items.append(LibraryMenuItem(title: "Share to Cloud…", isEnabled: CloudLibraryModel.shared.fileUploads == nil) {
