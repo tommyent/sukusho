@@ -691,7 +691,7 @@ private struct AnnotationEditorContent: View {
                 rexMessage = ""
                 CaptureTextFeedbackPresenter.shared.showDone(
                     "Sent to Rex",
-                    detail: "\(agent.title.isEmpty ? agent.appName : agent.title) on \(agent.place)",
+                    detail: "\(agent.name) on \(agent.place)",
                     displayID: ActiveDisplayResolver.activeDisplayID()
                 )
             } catch {

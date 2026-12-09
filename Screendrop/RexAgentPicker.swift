@@ -104,7 +104,7 @@ private struct RexAgentRow: View {
             HStack(spacing: DS.Space.m) {
                 Circle().fill(stateColor).frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: DS.Space.xxs) {
-                    Text(agent.title.isEmpty ? agent.appName : agent.title)
+                    Text(agent.name)
                         .font(DS.TypeScale.body)
                         .lineLimit(1)
                         .truncationMode(.middle)

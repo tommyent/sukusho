@@ -58,28 +58,31 @@ struct RenderRexAgents {
         return rep.representation(using: .png, properties: [:])
     }
 
-    static func agent(_ host: String?, _ number: Int, _ title: String, _ app: String, _ state: String) -> RexAgent {
+    static func agent(_ host: String?, _ number: Int, _ title: String, _ app: String, _ state: String,
+                      folder: String = "") -> RexAgent {
         RexAgent(host: host, session: "session:sample", block: "block:\(host ?? "here")-\(number)", title: title, app: app,
-                 state: state)
+                 state: state, folder: folder)
     }
 
-    /// Twelve agents on two Macs, in every state, one with a title as long as agents write them.
-    static let twelve: [RexAgentList.Host] = [
+    /// Thirteen agents on two Macs, in every state: a title as long as agents write them, one that starts with
+    /// Codex's spinner frame, and a pane titled only with its agent's name, which shows its folder.
+    static let thirteen: [RexAgentList.Host] = [
         .init(label: nil, agents: [
             agent(nil, 1, "site-lead", "claude-code", "working"),
             agent(nil, 2, "⠴ Read brief and write report | r12-fix-bugs", "codex", "working"),
             agent(nil, 3, "palette-coder", "claude-code", "idle"),
             agent(nil, 4, "Review the export sheet", "grok", "done"),
             agent(nil, 5, "library-reviewer", "codex", "blocked"),
-            agent(nil, 6, "", "claude-code", "idle"),
+            agent(nil, 6, "Claude Code", "claude-code", "idle", folder: "/Volumes/Work/shop-site"),
         ]),
         .init(label: "mini", agents: [
             agent("mini", 1, "release-lead", "claude-code", "idle"),
-            agent("mini", 2, "✳ Compare the two renders and list every difference", "claude-code", "working"),
+            agent("mini", 2, "Compare the two renders and list every difference in a table", "claude-code", "working"),
             agent("mini", 3, "screen-tester", "codex", "error"),
             agent("mini", 4, "docs", "grok", "idle"),
             agent("mini", 5, "bench", "opencode", "working"),
             agent("mini", 6, "notes", "claude-code", "done"),
+            agent("mini", 7, "", "codex", "idle", folder: "/Volumes/Work/worker"),
         ]),
     ]
 
@@ -90,11 +93,11 @@ struct RenderRexAgents {
         NSApplication.shared.finishLaunching()
         let none: RexAgent.ID? = nil
         let states: [(name: String, hosts: [RexAgentList.Host], picked: RexAgent.ID?, message: String)] = [
-            ("1-twelve-agents", twelve, none, ""),
-            ("2-picked-with-message", twelve, twelve[0].agents[1].id,
+            ("1-thirteen-agents", thirteen, none, ""),
+            ("2-picked-with-message", thirteen, thirteen[0].agents[1].id,
              "The arrow points at the button that does nothing. Find out why and fix it, then tell me what it was."),
             ("3-no-agents", [.init(label: nil), .init(label: "mini")], none, ""),
-            ("4-a-mac-that-didnt-answer", [.init(label: nil, agents: Array(twelve[0].agents.prefix(2))),
+            ("4-a-mac-that-didnt-answer", [.init(label: nil, agents: Array(thirteen[0].agents.prefix(2))),
                                            .init(label: "mini", failure: "Rex didn't answer.")], none, ""),
         ]
         var written = 0

@@ -13,8 +13,22 @@ nonisolated struct RexAgent: Sendable, Equatable, Identifiable {
     var app: String
     /// "idle", "working", "done", "blocked" or "error".
     var state: String
+    /// The folder the agent works in, asked only of a pane with no title of its own.
+    var folder = ""
 
     var id: String { "\(host ?? "")/\(block)" }
+
+    /// The pane's title without the spinner frame Codex starts it with (U+2800 to U+28FF), which is stale as soon
+    /// as it is listed. Nil when the title is empty or only the agent's name.
+    var ownTitle: String? {
+        let title = String(title.drop { $0 == " " || ("\u{2800}"..."\u{28FF}" as ClosedRange<Character>).contains($0) })
+        return title.isEmpty || [appName.lowercased(), app].contains(title.lowercased()) ? nil : title
+    }
+
+    /// What a person calls it: its pane's title, else the folder it works in, else the agent's name.
+    var name: String {
+        ownTitle ?? (folder.isEmpty ? appName : URL(fileURLWithPath: folder).lastPathComponent)
+    }
 
     /// The agent's name for a person; one Sukusho doesn't know keeps its own.
     var appName: String {
@@ -220,6 +234,12 @@ nonisolated struct Rex: Sendable {
 
     private nonisolated struct Title: Decodable { let title: String }
 
+    private nonisolated struct Processes: Decodable {
+        struct Process: Decodable { let cwd: String? }
+        let foreground: Process?
+        let child: Process?
+    }
+
     private nonisolated struct Screen: Decodable { let content: String }
 
     static func hostLabels(_ json: Data) throws -> [String] {
@@ -246,6 +266,12 @@ nonisolated struct Rex: Sendable {
 
     static func title(_ json: Data) throws -> String {
         try JSONDecoder().decode(Title.self, from: json).title
+    }
+
+    /// Where the program in front in a pane is, as `process` answers; the agent is that program.
+    static func folder(_ json: Data) throws -> String {
+        let processes = try JSONDecoder().decode(Processes.self, from: json)
+        return processes.foreground?.cwd ?? processes.child?.cwd ?? ""
     }
 
     // MARK: - Running
@@ -278,7 +304,13 @@ nonisolated struct Rex: Sendable {
         guard let status = try Self.agentStatus(
             try await run(Self.call("program_status", host: host, session: session, block: block))) else { return nil }
         let title = try Self.title(try await run(Self.call("title", host: host, session: session, block: block)))
-        return RexAgent(host: host, session: session, block: block, title: title, app: status.app, state: status.state)
+        var agent = RexAgent(host: host, session: session, block: block, title: title, app: status.app, state: status.state)
+        // A third call, only for a pane that would otherwise show the agent's name twice.
+        if agent.ownTitle == nil {
+            agent.folder = (try? Self.folder(try await run(
+                Self.call("process", host: host, session: session, block: block)))) ?? ""
+        }
+        return agent
     }
 
     /// Where the agent can read `file`: where it is for an agent on this Mac, a copy under `/tmp` on another.
