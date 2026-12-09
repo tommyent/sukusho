@@ -270,6 +270,16 @@ import Testing
             #"input paste " /tmp/b.png""#, #"input paste " /tmp/c.png""#, #"input paste " Compare them.""#,
             "program_status", #"input key "enter""#,
         ])
+
+        // An agent that showed the first and not the second has stopped taking pictures (Grok takes ten a
+        // message and drops the rest without a word): nothing more is pasted and Return isn't pressed.
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("calls"))
+        await #expect(throws: Rex.Failure("Claude Code took 1 of the 3 pictures. Return wasn’t pressed.")) {
+            try await rex.send(pictures: ["/tmp/a.png", "/tmp/b.png", "/tmp/c.png"], text: "Compare them.", to: Self.agent(Self.claude))
+        }
+        #expect(try Self.steps(try calls()).filter { $0.hasPrefix("input") } == [
+            #"input paste "/tmp/a.png""#, #"input paste " /tmp/b.png""#,
+        ])
     }
 
     @Test func aDraftAlreadyInThePromptKeepsReturnForTheOwner() async throws {

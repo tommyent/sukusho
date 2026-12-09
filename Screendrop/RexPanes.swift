@@ -416,6 +416,11 @@ nonisolated struct Rex: Sendable {
                 shows = Self.showsNewPicture(await self.pictures(in: agent, prompt: readsPrompt), since: before)
                 if !shows { try await Task.sleep(for: .milliseconds(100)) }
             } while !shows && ContinuousClock.now < limit
+            // One that showed the pictures before this one has stopped taking them: Grok takes ten a message
+            // and drops the rest without a word.
+            if !shows, index > 0 {
+                throw Failure("\(agent.appName) took \(index) of the \(pictures.count) pictures. Return wasn’t pressed.")
+            }
         }
         if !text.isEmpty {
             let text = pictures.isEmpty ? text : " " + text
