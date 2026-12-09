@@ -102,7 +102,7 @@ struct LibraryClipCollection: View {
         }
     }
 
-    private func menu() -> [LibraryMenuItem] {
+    func menu() -> [LibraryMenuItem] {
         let selected = chosen
         if !selected.isEmpty, selected.allSatisfy({ $0.captureID != nil }) {
             return library.menuItems(selected: selected.count)
@@ -157,6 +157,12 @@ struct LibraryClipCollection: View {
         let links = selected.flatMap { $0.clipEntry?.cloudLinks ?? $0.captureItem?.cloudURL.map { [$0] } ?? [] }
         if !links.isEmpty {
             items.append(LibraryMenuItem(title: links.count == 1 ? "Copy Link" : "Copy Links") { CloudShareLinks.copy(links, feedback: CaptureLibraryModel.shared.actionFeedback) })
+        }
+        let shots = ClipboardList.screenshotLinks(clips, offered: links)
+        if !shots.isEmpty {
+            items.append(LibraryMenuItem(title: shots.count == 1 ? "Copy Screenshot’s Link" : "Copy Screenshots’ Links") {
+                CloudShareLinks.copy(shots, feedback: CaptureLibraryModel.shared.actionFeedback)
+            })
         }
         items.append(LibraryMenuItem(title: "Delete…", startsGroup: true) { perform(.trash) })
         return items

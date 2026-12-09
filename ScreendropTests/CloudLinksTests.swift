@@ -145,6 +145,39 @@ struct CloudLinksTests {
                     == Self.worker + "/sealed1#" + key)
     }
 
+    // MARK: Copy Screenshot’s Link
+
+    private func clip(library: String?, links: [String] = []) -> ClipboardEntry {
+        var entry = ClipboardEntry(id: UUID().uuidString, kind: .image, text: nil, title: nil, imageURL: nil, libraryPath: library,
+                                   byteSize: 0, pixelWidth: 1440, pixelHeight: 900, sourceBundleID: nil, isRemote: false,
+                                   firstCopiedAt: .now, lastCopiedAt: .now, timesCopied: 1, pinnedAt: nil)
+        entry.cloudLinks = links
+        return entry
+    }
+
+    /// A clip of a shared screenshot offers the screenshot's link as the screenshot has it now; a clip of an unshared
+    /// one, or of none, offers nothing, and a link Copy Link already has isn't offered twice.
+    @Test func aClipOfASharedScreenshotOffersTheScreenshotsLink() {
+        let link = Self.worker + "/shot1"
+        let shared = LinkedCapture(id: "a", path: "/History/shared.png", savedAt: nil, cloudURL: link)
+        let unshared = LinkedCapture(id: "b", path: "/History/unshared.png", savedAt: nil)
+        let loaded = [clip(library: shared.path), clip(library: shared.path, links: [Self.worker + "/own1"]),
+                      clip(library: unshared.path), clip(library: nil)]
+        var clips = ClipboardList.linked(loaded, to: [shared, unshared])
+        #expect(ClipboardList.screenshotLinks([clips[0]]) == [link])
+        #expect(ClipboardList.screenshotLinks([clips[1]]) == [link], "a clip shared on its own still offers its screenshot's")
+        #expect(ClipboardList.screenshotLinks([clips[2]]).isEmpty && ClipboardList.screenshotLinks([clips[3]]).isEmpty)
+        #expect(ClipboardList.screenshotLinks(clips) == [link], "two copies of one screenshot offer its link once")
+        #expect(ClipboardList.screenshotLinks([clips[0]], offered: [link]).isEmpty)
+
+        // Read live: the screenshot shared again, or no longer, changes what its clips offer.
+        let reshared = LinkedCapture(id: "a", path: shared.path, savedAt: nil, cloudURL: Self.worker + "/shot2")
+        clips = ClipboardList.linked(loaded, to: [reshared, unshared])
+        #expect(ClipboardList.screenshotLinks([clips[0]]) == [Self.worker + "/shot2"])
+        clips = ClipboardList.linked(loaded, to: [LinkedCapture(id: "a", path: shared.path, savedAt: nil), unshared])
+        #expect(ClipboardList.screenshotLinks([clips[0]]).isEmpty)
+    }
+
     @Test func aDeleteTheWorkerRefusesStillFails() async {
         for status in [401, 500] {
             LinksURLProtocol.configure { _ in (status, #"{"error":"no"}"#) }

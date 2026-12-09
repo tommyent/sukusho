@@ -169,6 +169,14 @@ nonisolated enum ClipboardList {
         }
     }
 
+    /// Copy Screenshot’s Link: the links of the shared screenshots these clips are copies of, each once, as the
+    /// screenshots have them now, less those the menu's own Copy Link already offers. The screenshot may be newer than
+    /// a clip's picture, so the link is offered as the screenshot's, and nothing is copied into the clip.
+    static func screenshotLinks(_ clips: [ClipboardEntry], offered: [String] = []) -> [String] {
+        var seen = Set(offered)
+        return clips.compactMap(\.capture?.cloudURL).filter { seen.insert($0).inserted }
+    }
+
     /// The popup's ★ Saved: what Library › Saved lists (`LibrarySavedCard.cards`), starred screenshots and recordings and
     /// saved clips, each once, newest saved first, then as its cards sort. A starred capture is its own row, with or
     /// without a clip (`captures`, `ClipboardEntry.captureRow`); a clip that's only a copy of it isn't listed.
