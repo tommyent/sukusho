@@ -2,7 +2,9 @@
 # Draws Send to Rex's list to PNGs, light and dark, with made-up agents (render-rex-agents.swift), compiled with the
 # app's sources as render-command-palette.sh compiles them. Never launches the app and never asks Rex; a fresh home
 # keeps the renders' theme choice out of yours.
-# Usage: scripts/render-rex-agents.sh <Dev DerivedData folder> <output folder>
+# Usage: scripts/render-rex-agents.sh <Dev DerivedData folder> <output folder> [--cards | --themes]
+# --cards draws the waiting sends' cards and the Library inspector's top (and, after the list, stops there) in place
+# of the toolbars. --themes draws the list in Glass, Classic and Chip, light and dark, alone and against what opens it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DERIVED=${1:?"usage: $0 <Dev DerivedData folder> <output folder>"}
@@ -20,4 +22,4 @@ xcrun swiftc -parse-as-library -module-name Screendrop -target "$(uname -m)-appl
     -I "$PRODUCTS" -F "$SPARKLE" -framework Sparkle -Xlinker -rpath -Xlinker "$SPARKLE" \
     "$PRODUCTS/DockProgress.o" "@$WORK/sources" -o "$WORK/render" >| "$WORK/build.log" 2>&1 \
     || { echo "Rex agents render: compiling failed"; grep -E 'error:' "$WORK/build.log" | head -20; exit 1; }
-CFFIXED_USER_HOME="$WORK/home" "$WORK/render" "$OUTPUT"
+CFFIXED_USER_HOME="$WORK/home" "$WORK/render" "$OUTPUT" "${@:3}"

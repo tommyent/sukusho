@@ -38,6 +38,9 @@ struct PreviewWindowView: View {
     private let onEditVideo: ((URL) -> Void)?
 
     @State private var previewStack = ScreenshotPreviewStack.shared
+    /// Send to Rex's waiting sends, whose cards stand above the screenshots.
+    @State private var outbox = RexOutbox.shared
+    @State private var outboxHeight: CGFloat = 0
     @State private var keyMonitor: Any?
     @State private var globalKeyMonitor: Any?
     @State private var scrollMonitor: Any?
@@ -69,7 +72,15 @@ struct PreviewWindowView: View {
     }
 
     private var peekIsVisible: Bool {
-        previewStack.isCollapsed && !previewStack.isExiting
+        // The overlay also stays for waiting sends, with no screenshots to peek at.
+        previewStack.isCollapsed && !previewStack.isExiting && !previewStack.items.isEmpty
+    }
+
+    /// The waiting sends' cards stand on whatever of the screenshots shows: the stack, its peek tab, or nothing.
+    private var outboxBottomInset: CGFloat {
+        if previewStack.items.isEmpty || previewStack.isExiting { return previewStackEdgePadding }
+        if previewStack.isCollapsed { return peekHeight + previewStackSpacing }
+        return previewStackEdgePadding + stackHeight + previewStackSpacing
     }
 
     init(
@@ -84,7 +95,7 @@ struct PreviewWindowView: View {
     
     var body: some View {
         GeometryReader { proxy in
-            let visibleCapacity = visibleItemCapacity(for: proxy.size.height)
+            let visibleCapacity = visibleItemCapacity(for: proxy.size.height - outboxHeight)
 
             // Both the stack and the peek tab stay mounted; collapsing/expanding
             // just slides them vertically (the window clips them at the bottom
@@ -108,6 +119,17 @@ struct PreviewWindowView: View {
                     .padding(.leading, previewPosition == .left ? peekHorizontalPadding : 0)
                     .padding(.trailing, previewPosition == .right ? peekHorizontalPadding : 0)
                     .offset(y: peekIsVisible ? 0 : peekHiddenOffset)
+
+                // Not folded away for an editor, as the screenshots are: a send from the editor shows its card.
+                // At most 60% of the screen's height, so the screenshots keep room under the cards.
+                RexOutboxColumn(outbox: outbox, maxHeight: proxy.size.height * 0.6)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { outboxHeight = $0 }
+                    .reportsInteractiveRect(active: !outbox.sends.isEmpty)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: stackAlignment)
+                    .padding(.leading, previewPosition == .left ? previewTrailingPadding : 0)
+                    .padding(.trailing, previewPosition == .right ? previewTrailingPadding : 0)
+                    .padding(.bottom, outboxBottomInset)
+                    .animation(previewStackAnimation, value: outboxBottomInset)
             }
             // Only animate card add/remove while the stack is expanded. When
             // collapsed the stack is slid off-screen and its hidden offset is
@@ -154,13 +176,19 @@ struct PreviewWindowView: View {
         }
         .onDisappear(perform: tearDown)
         .onChange(of: previewStack.items.count) { _, count in
-            if count == 0 {
-                if let onRequestClose {
-                    onRequestClose()
-                } else {
-                    dismissWindow()
-                }
-            }
+            if count == 0 { requestCloseIfEmpty() }
+        }
+        .onChange(of: outbox.sends.isEmpty) { _, empty in
+            if empty { requestCloseIfEmpty() }
+        }
+    }
+
+    private func requestCloseIfEmpty() {
+        guard previewStack.items.isEmpty, outbox.sends.isEmpty else { return }
+        if let onRequestClose {
+            onRequestClose()
+        } else {
+            dismissWindow()
         }
     }
 

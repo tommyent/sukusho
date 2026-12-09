@@ -33,7 +33,8 @@ final class CommandPalettePanel: NSPanel {
 
     var onResign: (() -> Void)?
 
-    init() {
+    /// Also Send to Rex's list's window (`RexAgentPanel`), with its own name.
+    init(accessibilityLabel: String = "Command palette") {
         super.init(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 400),
                    styleMask: [.borderless, .fullSizeContentView], backing: .buffered, defer: false)
         hidesOnDeactivate = true
@@ -44,7 +45,7 @@ final class CommandPalettePanel: NSPanel {
         hasShadow = true
         animationBehavior = .utilityWindow
         isReleasedWhenClosed = false
-        setAccessibilityLabel("Command palette")
+        setAccessibilityLabel(accessibilityLabel)
         // In captures as the window under it is: Settings' "Include Sukusho windows in captures" decides for Sukusho's
         // own, and other apps see it. A private window is left out of every capture (m1's pass, 2026-11-25).
         PreviewWindowCaptureExclusion.shared.register(window: self)
@@ -67,6 +68,20 @@ final class CommandPalettePanel: NSPanel {
         }
         let shown = min(height, maxHeight)
         return (NSRect(x: x, y: top - shown, width: width, height: shown), maxHeight)
+    }
+
+    /// Where a panel opened against something goes, as a popover would: centered under `anchor`, or over it where the
+    /// screen has no room below and more above, and always inside the screen.
+    static func place(size: CGSize, under anchor: NSRect, visible: NSRect?) -> NSRect {
+        let gap: CGFloat = 4, margin: CGFloat = 8
+        var x = anchor.midX - size.width / 2
+        var y = anchor.minY - gap - size.height
+        if let visible {
+            if y < visible.minY + margin, visible.maxY - anchor.maxY > anchor.minY - visible.minY { y = anchor.maxY + gap }
+            x = min(max(x, visible.minX + margin), visible.maxX - size.width - margin)
+            y = min(max(y, visible.minY + margin), visible.maxY - size.height - margin)
+        }
+        return NSRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height)
     }
 
     override var canBecomeKey: Bool { true }

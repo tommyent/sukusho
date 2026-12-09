@@ -5,6 +5,7 @@
 //  Created by Fayaz Ahmed Aralikatti on 26/04/26.
 //
 
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
@@ -284,6 +285,10 @@ enum AppRelaunch {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launchNotices = LaunchNoticeDelivery()
     private var openedFilesAtLaunch = false
+    /// When ⌘Q was last pressed, for a second press that quits at once.
+    private var lastQuitPress: ContinuousClock.Instant?
+    /// The windows a decided quit faded out, with their alpha: back before anything the quit asks, or if it's cancelled.
+    private var quitHiddenWindows: [(window: NSWindow, alpha: CGFloat)] = []
 
     /// Files handed to us via Finder's "Open With" (or `open -a Sukusho`)
     /// before `onOpenFiles` is wired up, e.g. a cold launch where SwiftUI's
@@ -332,6 +337,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.removeItem(at: ImageOptimizer.shared.outputDirectory)
         AgentAccess.shared.start()
         ClipboardMonitor.shared.update()
+        // Send to Rex's sends kept from before a quit: their cards, and their waiting, go on.
+        RexOutbox.showCards()
         // shortcut: a fixed 3 s lets the Library or an editor open first, so Sparkle's question on the second
         // launch lands in front of it, not behind (seen in the VM); start it from that window's appearance if one ever opens later.
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { UpdaterManager.shared.start() }
@@ -373,8 +380,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        QuitHold.log.notice("applicationWillTerminate begins")
         AgentAccess.shared.stop()
         AppRelaunch.reopenIfRequested()
+        QuitHold.log.notice("applicationWillTerminate ends")
     }
 
     /// Finder "Open With" / `open -a Sukusho file.png` entry point.
@@ -403,9 +412,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// temporary directory, so quitting discards them. Warn before that
     /// happens.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // ⌘Q pressed on the keyboard quits only when held (sd-22ud); the checks below come after the hold.
+        if let press = NSApp.currentEvent, QuitHold.isHeld(press), !quitKeysHeld(since: press) {
+            showQuitWindows()
+            return .terminateCancel
+        }
         let reply = quitReply(sender)
-        if reply == .terminateCancel { AppRelaunch.cancel() }
+        if reply == .terminateCancel {
+            showQuitWindows()
+            AppRelaunch.cancel()
+        }
         return reply
+    }
+
+    /// Shows "Hold ⌘Q to Quit" and waits for the keys, as Chrome does: held for `QuitHold.threshold`, the quit is
+    /// decided and the windows fade out; true once the keys are let go then. False at a release before it, or another
+    /// key. A second ⌘Q within `QuitHold.secondPress` hides the windows at once and quits at the release. The keys'
+    /// repeats are taken here, so none reaches the Quit menu item again.
+    private func quitKeysHeld(since press: NSEvent) -> Bool {
+        let start = ContinuousClock.now
+        let second = QuitHold.isSecondPress(sinceLast: lastQuitPress.map { start - $0 })
+        lastQuitPress = start
+        if second {
+            hideQuitWindows(over: 0)
+        } else {
+            CaptureTextFeedbackPresenter.shared.showDone("Hold ⌘Q to Quit", detail: "Sukusho stays open unless you keep holding.",
+                                                         symbol: "power", displayID: ActiveDisplayResolver.activeDisplayID())
+        }
+        var hidden = second
+        while true {
+            let event = NSApp.nextEvent(matching: [.keyDown, .keyUp, .flagsChanged],
+                                        until: Date(timeIntervalSinceNow: 0.05), inMode: .eventTracking, dequeue: true)
+            let input: QuitHold.Input
+            switch event?.type {
+            case .keyDown?: input = event?.keyCode == press.keyCode ? .held : .otherKey
+            case .keyUp?: input = event?.keyCode == press.keyCode ? .released : .held
+            // ⌘ let go, or a key let go where Sukusho doesn't hear it (another app came to the front), leaves ⌘ up.
+            default: input = NSEvent.modifierFlags.contains(.command) ? .held : .released
+            }
+            let heldFor = ContinuousClock.now - start
+            if !hidden, QuitHold.isDecided(heldFor: heldFor) {
+                hidden = true
+                hideQuitWindows(over: QuitHold.fade)
+            }
+            if let quit = QuitHold.outcome(heldFor: heldFor, secondPress: second, input) {
+                let ms = Int(heldFor / .milliseconds(1))
+                QuitHold.log.notice("""
+                    ⌘Q \(input == .released ? "let go" : "ended by another key", privacy: .public) after \(ms) ms, \
+                    second press: \(second, privacy: .public): \(quit ? "quits" : "stays open", privacy: .public)
+                    """)
+                return quit
+            }
+        }
+    }
+
+    /// Fades out every window but the menu bar icon's, with the toast, as a decided quit does.
+    private func hideQuitWindows(over duration: TimeInterval) {
+        CaptureTextFeedbackPresenter.shared.dismissWorking()
+        let shown = NSApp.windows.filter { $0.isVisible && $0.alphaValue > 0 && $0.className != "NSStatusBarWindow" }
+        quitHiddenWindows = QuitHold.fadeOut(shown, over: duration)
+    }
+
+    private func showQuitWindows() {
+        for (window, alpha) in quitHiddenWindows { window.alphaValue = alpha }
+        quitHiddenWindows = []
     }
 
     private func quitReply(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -422,6 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 sender.reply(toApplicationShouldTerminate: reply == .terminateNow)
             }
         }) {
+            showQuitWindows()
             return .terminateLater
         }
 
@@ -429,6 +500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // costs the last edit - the project reopens on its draft.
         StudioProjectRegistry.shared.flushDrafts()
         if StudioProjectRegistry.shared.hasUnsavedMovieEdits {
+            showQuitWindows()
             NSApp.activate(ignoringOtherApps: true)
 
             let alert = NSAlert()
@@ -445,6 +517,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let unsavedProjectCount = StudioProjectRegistry.shared.unsavedProjectCount
         let unsavedCount = ScreenshotPreviewStack.shared.unsavedItems.count
         if StudioProjectRegistry.shared.hasRunningWork {
+            showQuitWindows()
             NSApp.activate(ignoringOtherApps: true)
 
             let alert = NSAlert()
@@ -459,6 +532,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if ScreenRecordingManager.shared.isActive {
+            showQuitWindows()
             NSApp.activate(ignoringOtherApps: true)
 
             let alert = NSAlert()
@@ -496,6 +570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         guard unsavedCount > 0 else { return .terminateNow }
 
+        showQuitWindows()
         NSApp.activate(ignoringOtherApps: true)
 
         let alert = NSAlert()

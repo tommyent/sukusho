@@ -64,10 +64,10 @@ private struct AnnotationEditorContent: View {
     @State private var isSaving = false
     @State private var isUploading = false
     @State private var isSendingToRex = false
-    @State private var showsRexAgents = false
-    /// The list for a Send to Rex chosen from the toolbar's overflow menu, opened under the toolbar's end.
-    @State private var showsRexAgentsAtToolbarEnd = false
-    @State private var rexButtonPlace = ToolbarButtonPlace()
+    @State private var rexButtonPlace = RexAnchor()
+    /// The toolbar's end, where the list opens for a Send to Rex chosen from the toolbar's overflow menu.
+    @State private var toolbarEndPlace = RexAnchor()
+    @State private var rexBusy = RexBusyReason()
     /// The message to go with the screenshot; it stays after a send that failed.
     @State private var rexMessage = ""
     /// No close-button dot: Apple's HIG says that with autosave on, a dot
@@ -98,7 +98,7 @@ private struct AnnotationEditorContent: View {
             .overlay(alignment: .topTrailing) {
                 Color.clear
                     .frame(width: 1, height: 1)
-                    .popover(isPresented: $showsRexAgentsAtToolbarEnd, arrowEdge: .bottom) { rexAgentList }
+                    .background(RexAnchorProbe(anchor: toolbarEndPlace))
                     .padding(.trailing, 28)
             }
             .background {
@@ -108,6 +108,8 @@ private struct AnnotationEditorContent: View {
                 }
             }
             .disabled(model.isBlockingCommit)
+            // Send to Rex's list, drawn in a panel of its own, reads it as it changes.
+            .onChange(of: rexBusyReason, initial: true) { rexBusy.text = $1 }
             .allowsHitTesting(!model.isBlockingCommit)
             // The capture an outside file became on its first save, so the Library can't trash it under the editor.
             .modifier(CaptureLibraryEditorRegistration(url: model.sourceURL ?? url))
@@ -360,14 +362,14 @@ private struct AnnotationEditorContent: View {
         if Rex.installed != nil {
             Button {
                 // From the overflow (») menu the button isn't on screen: the list opens at the toolbar's end.
-                if rexButtonPlace.isOnScreen { showsRexAgents = true } else { showsRexAgentsAtToolbarEnd = true }
+                let anchor = rexButtonPlace.isOnScreen ? rexButtonPlace.view : toolbarEndPlace.view
+                RexAgentPanel.shared.show(on: anchor, destination: .editors) { rexAgentList }
             } label: {
                 RexToolbarLabel(sending: isSendingToRex)
-                    .background(ToolbarButtonPlaceProbe(place: rexButtonPlace))
+                    .background(RexAnchorProbe(anchor: rexButtonPlace))
             }
             .help("Send to Rex")
             .disabled(isSendingToRex)
-            .popover(isPresented: $showsRexAgents, arrowEdge: .bottom) { rexAgentList }
         }
 
         if !floatingChrome || !isInspectorPresented {
@@ -383,9 +385,8 @@ private struct AnnotationEditorContent: View {
     }
 
     private var rexAgentList: some View {
-        RexAgentPicker(message: $rexMessage, busy: rexBusyReason) { agent in
-            showsRexAgents = false
-            showsRexAgentsAtToolbarEnd = false
+        RexAgentPickerWithBusy(message: $rexMessage, busy: rexBusy) { agent in
+            RexAgentPanel.shared.close()
             sendToRex(agent)
         }
     }
@@ -679,10 +680,10 @@ private struct AnnotationEditorContent: View {
     }
 
     /// Saves the edits as Upload does, then puts a copy of the marked-up screenshot in the agent's prompt with
-    /// the message and presses Return there. The editor stays open.
+    /// the message and presses Return there, or once the agent is ready. The editor stays open.
     private func sendToRex(_ agent: RexAgent) {
         clearInspectorFocus()
-        guard let rex = Rex.installed, let sourceURL = model.sourceURL, !isBusy else { return }
+        guard Rex.installed != nil, let sourceURL = model.sourceURL, !isBusy else { return }
 
         isSendingToRex = true
         let message = rexMessage.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -698,11 +699,10 @@ private struct AnnotationEditorContent: View {
                     historyURL: resultURL,
                     updatesClipboard: false
                 )
-                // The agent gets a copy of its own, never the Library's file.
+                // The agent gets a copy of its own, never the Library's file, kept until the send goes.
                 let copy = try ClipboardFiles.withClipboardSnapshots(of: [resultURL]) { $0[0] }
-                let returnPressed = try await rex.send(pictures: [try await rex.place(copy, for: agent)], text: message, to: agent)
+                try await RexOutbox.shared.submit(RexHeldSend(agent: agent, pictures: [copy], message: message))
                 rexMessage = ""
-                CaptureTextFeedbackPresenter.shared.showSent(to: agent, returnPressed: returnPressed)
             } catch {
                 model.errorMessage = "\(Self.rexFailure) \(error.localizedDescription)"
             }

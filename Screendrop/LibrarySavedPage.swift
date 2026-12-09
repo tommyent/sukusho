@@ -159,7 +159,7 @@ struct LibrarySavedPage: View {
             ContentUnavailableView {
                 Label("Nothing Saved Yet", systemImage: "star")
             } description: {
-                Text("Choose Move to Saved on a capture or clipboard entry to keep it here.")
+                Text("Choose Add to Saved on a capture or clipboard entry to keep it here.")
             }
             .workspaceTextPlate()
         }

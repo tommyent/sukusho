@@ -805,7 +805,7 @@ struct LibraryCellContent: View {
                             CaptureLibraryThumbnail(item: item, showsTopOfTall: true)
                         } caption: {
                             LibraryGridCaption(date: item.createdAt, sourceIcon: ClipboardHistoryModel.shared.libraryCardIcon(item.source?.bundleIdentifier),
-                                               saveAction: item.isSaved ? nil : { CaptureLibraryModel.shared.moveToSaved([item]) },
+                                               saveAction: { CaptureLibraryModel.shared.toggleSaved(item) }, isSaved: item.isSaved,
                                                saveDisabled: CaptureLibraryModel.shared.isBusy, capture: item) {
                                 if isRenaming(item) {
                                     CaptureNameField(id: item.id, location: .card, font: DS.TypeScale.cardTitle,
@@ -831,8 +831,8 @@ struct LibraryCellContent: View {
                 .accessibilityActions {
                     Button("Open") { act(.edit, on: item) }
                     Button("Quick Look") { act(.preview, on: item) }
-                    if !item.isSaved, !CaptureLibraryModel.shared.isBusy {
-                        Button("Move to Saved") { CaptureLibraryModel.shared.moveToSaved([item]) }
+                    if !CaptureLibraryModel.shared.isBusy {
+                        Button(LibrarySaveStar.title(isSaved: item.isSaved)) { CaptureLibraryModel.shared.toggleSaved(item) }
                     }
                     Button("Rename") { CaptureLibraryModel.shared.beginRename(item, at: .card) }
                     if item.cloudURL != nil {
@@ -865,7 +865,8 @@ struct LibraryCellContent: View {
             cardMarks: cardMarks,
             hasDraft: item.hasDraft,
             hasEdits: item.hasEdits,
-            canMoveToSaved: !item.isSaved && !inSavedPage && !CaptureLibraryModel.shared.isBusy,
+            canMoveToSaved: !item.isSaved && !CaptureLibraryModel.shared.isBusy,
+            isSaved: item.isSaved,
             canShareToCloud: item.cloudURL == nil && CloudUploader.shared.isConfigured,
             tags: item.tags,
             density: density
@@ -916,8 +917,7 @@ struct LibraryCellContent: View {
                 density: density,
                 hovering: isHovering,
                 dateText: dateText,
-                onMoveToSaved: (!item.isSaved && !inSavedPage && !CaptureLibraryModel.shared.isBusy)
-                    ? { CaptureLibraryModel.shared.moveToSaved([item]) } : nil,
+                onMoveToSaved: !CaptureLibraryModel.shared.isBusy ? { CaptureLibraryModel.shared.toggleSaved(item) } : nil,
                 onCloudAction: (item.cloudURL != nil || CloudUploader.shared.isConfigured)
                     ? { cloudAction(for: item) } : nil
             )
@@ -995,7 +995,7 @@ struct AgentPromptCardMark: View {
     /// Clicks that copied the Read line; each one shows "Copied" for a moment.
     @State private var copies = 0
     @State private var showsCopied = false
-    @State private var showsRexAgents = false
+    @State private var rexAnchor = RexAnchor()
     /// The message to go with the Read line; it stays after a send that failed.
     @State private var rexMessage = ""
 
@@ -1021,7 +1021,7 @@ struct AgentPromptCardMark: View {
                         copies += 1
                         AccessibilityNotification.Announcement("Copied").post()
                         // With Rex installed, the same click offers its agents: the line can go straight to one.
-                        if Rex.installed != nil { showsRexAgents = true }
+                        if Rex.installed != nil { showRexAgents() }
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -1035,6 +1035,7 @@ struct AgentPromptCardMark: View {
                             .symbolEffect(.bounce, value: reduceMotion ? nil : state)
                             .symbolEffect(.bounce, value: reduceMotion ? 0 : copies)
                             .contentShape(Circle())
+                            .background(RexAnchorProbe(anchor: rexAnchor))
                     }
                 }
                 .buttonStyle(.plain)
@@ -1046,12 +1047,6 @@ struct AgentPromptCardMark: View {
                 }
                 .disabled(model.isBusy)
                 .help(state.help)
-                .popover(isPresented: $showsRexAgents, arrowEdge: .bottom) {
-                    RexAgentPicker(message: $rexMessage, busy: model.rexBusy) { agent in
-                        showsRexAgents = false
-                        model.sendAgentPrompt(item, message: rexMessage, to: agent) { rexMessage = "" }
-                    }
-                }
                 // The mark springs in when an export finishes; Reduce Motion fades it.
                 .transition(reduceMotion ? .opacity : .scale(scale: 0.3).combined(with: .opacity))
             }
@@ -1059,6 +1054,17 @@ struct AgentPromptCardMark: View {
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.45, bounce: 0.55), value: progress == nil)
         // Also when an export finishes in Studio, or a click makes it current.
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.45, bounce: 0.55), value: state)
+    }
+
+    /// The same click offers Rex's agents under the circle: the Read line can go straight to one.
+    private func showRexAgents() {
+        let model = CaptureLibraryModel.shared
+        RexAgentPanel.shared.show(on: rexAnchor.view, destination: .app) {
+            LibraryRexAgentList(message: $rexMessage) { agent in
+                RexAgentPanel.shared.close()
+                model.sendAgentPrompt(item, message: rexMessage, to: agent) { rexMessage = "" }
+            }
+        }
     }
 }
 

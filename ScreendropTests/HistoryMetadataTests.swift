@@ -125,15 +125,15 @@ struct HistoryMetadataTests {
             manager.groupsByEvent = false
             let changed = try files.changeSaved(targets, rows: &rows, from: nil, to: date)
             manager.beginUndoGrouping()
-            manager.registerMoveToSaved { saved in
+            manager.registerSavedChange("Add to Saved", nextSaved: false) { saved in
                 do { _ = try files.changeSaved(changed, rows: &rows, from: saved ? nil : date, to: saved ? date : nil) }
                 catch { Issue.record(error) }
             }
             manager.endUndoGrouping()
             #expect(rows.allSatisfy { $0.librarySavedAt == date })
-            #expect(manager.undoActionName == "Move to Saved")
+            #expect(manager.undoActionName == "Add to Saved")
             manager.undo()
-            #expect(!manager.canUndo && manager.redoActionName == "Move to Saved")
+            #expect(!manager.canUndo && manager.redoActionName == "Add to Saved")
             #expect(!FileManager.default.fileExists(atPath: newProject.path))
             #expect(rows == items && files.load() == items)
             let restored = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: project)) as? NSDictionary)
@@ -382,10 +382,57 @@ struct HistoryMetadataTests {
         }
     }
 
-    @Test func onlyMarkedCapturesAppearInSaved() {
-        for mark in [false, true] {
-            #expect(LibraryArchive.includes(isSaved: mark, inSavedPage: true) == mark)
-            #expect(LibraryArchive.includes(isSaved: mark, inSavedPage: false) != mark)
+    @Test func savedCapturesStayInAllCapturesAndOnlySavedOnesAreInSaved() {
+        // All Captures, Screenshots, Recordings, their counts and tags keep a saved capture (the owner, 2026-12-09).
+        #expect(LibraryArchive.includes(isSaved: true, inSavedPage: false))
+        #expect(LibraryArchive.includes(isSaved: false, inSavedPage: false))
+        #expect(LibraryArchive.includes(isSaved: true, inSavedPage: true))
+        #expect(!LibraryArchive.includes(isSaved: false, inSavedPage: true))
+    }
+
+    @Test func removeFromSavedClearsEachMarkFromItsOwnDateAndUndoPutsItBack() throws {
+        try withIndex { history in
+            let folder = history.deletingLastPathComponent()
+            let project = folder.appendingPathComponent("project.json")
+            let first = Date(timeIntervalSince1970: 1_800_000_000), second = first + 60, projectDate = first + 120
+            func projectMark() throws -> String? {
+                try (JSONSerialization.jsonObject(with: Data(contentsOf: project)) as? [String: Any])?["librarySavedAt"] as? String
+            }
+            let stamp = ISO8601DateFormatter().string(from: projectDate)
+            try JSONSerialization.data(withJSONObject: ["librarySavedAt": stamp, "displayName": "Recording"]).write(to: project)
+            let items = [false, true].enumerated().map { i, recording in
+                ScreenshotHistoryItem(id: UUID(), createdAt: first, updatedAt: first, fileName: "fixture-\(i)",
+                    pixelWidth: 8, pixelHeight: 8, kind: recording ? .video : .image,
+                    recordingSessionPath: recording ? folder.path : nil)
+            }
+            try JSONEncoder().encode(items).write(to: history)
+            var files = MarkedHistory<ScreenshotHistoryItem>(historyURL: history,
+                marksURL: folder.appendingPathComponent("library-saved.json"))
+            try files.marks.write([items[0].id: first, items[1].id: second])
+            var rows = files.load()
+            // A screenshot, and a recording whose rows and project were saved at different times.
+            let marks = CaptureSavedTargets.byDate(rows: rows, ids: Set(items.map(\.id)), projects: [project: projectDate])
+            #expect(Set(marks.keys) == [first, second, projectDate])
+            var changed: [Date: CaptureSavedTargets] = [:]
+            for (date, targets) in marks { changed[date] = try files.changeSaved(targets, rows: &rows, from: date, to: nil) }
+            let manager = UndoManager()
+            manager.groupsByEvent = false
+            manager.beginUndoGrouping()
+            manager.registerSavedChange("Remove from Saved", nextSaved: true) { saved in
+                for (date, targets) in changed {
+                    do { _ = try files.changeSaved(targets, rows: &rows, from: saved ? nil : date, to: saved ? date : nil) }
+                    catch { Issue.record(error) }
+                }
+            }
+            manager.endUndoGrouping()
+            // Out of Saved; still in All Captures.
+            #expect(rows.allSatisfy { $0.librarySavedAt == nil } && files.load().allSatisfy { $0.librarySavedAt == nil })
+            #expect(try projectMark() == nil)
+            #expect(manager.undoActionName == "Remove from Saved")
+            manager.undo()
+            #expect(rows.map(\.librarySavedAt) == [first, second] && files.load().map(\.librarySavedAt) == [first, second])
+            #expect(try projectMark() == stamp)
+            #expect(manager.redoActionName == "Remove from Saved")
         }
     }
 

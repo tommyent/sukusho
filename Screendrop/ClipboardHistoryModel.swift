@@ -86,17 +86,25 @@ final class ClipboardHistoryModel {
         refresh()
     }
 
-    func sections(filter: ClipboardFilter, query: String, includesSnippets: Bool = false) -> [ClipboardList.Section] {
+    func sections(filter: ClipboardFilter, query: String, includesSnippets: Bool = false,
+                  includesSaved: Bool = false) -> [ClipboardList.Section] {
         ClipboardList.sections(entries, filter: filter, query: CaptureLibraryQuery(query), includesSnippets: includesSnippets,
-                               readsText: CaptureLibraryIndex.shared.readsText, appName: appName)
+                               includesSaved: includesSaved, readsText: CaptureLibraryIndex.shared.readsText, appName: appName)
     }
 
-    /// What the Library's Clipboard page shows; the status bar counts the same.
+    /// The ⌃⌘V popup's list (`ClipboardList.popupSections`).
+    func popupSections(filter: ClipboardFilter, query: String) -> [ClipboardList.Section] {
+        ClipboardList.popupSections(entries, filter: filter, query: CaptureLibraryQuery(query),
+                                    readsText: CaptureLibraryIndex.shared.readsText, appName: appName)
+    }
+
+    /// What the Library's Clipboard page shows, saved clips included; the status bar counts the same.
     func librarySections(query: String) -> [ClipboardList.Section] {
-        sections(filter: showsSnippets ? .snippets : libraryFilter, query: query)
+        sections(filter: showsSnippets ? .snippets : libraryFilter, query: query, includesSaved: true)
     }
 
-    var historyCount: Int { entries.count { $0.kind != .snippet && $0.pinnedAt == nil } }
+    /// The Clipboard page's sidebar count.
+    var historyCount: Int { ClipboardList.onClipboardPage(entries.filter { $0.kind != .snippet }).count }
     var snippetCount: Int { entries.count { $0.kind == .snippet } }
     var savedCount: Int { entries.count { $0.isArchived } }
 
@@ -318,12 +326,11 @@ final class ClipboardHistoryModel {
             do {
                 let changed = try await store.moveToSaved(ids: ids, at: date)
                 guard !changed.isEmpty else { return }
-                self.librarySelectionIDs.subtract(changed)
                 CaptureLibraryModel.shared.registerSavedUndo { [weak self] saved in
                     self?.enqueueSavedChange {
                         do {
                             if saved { try await store.moveToSaved(ids: changed, at: date) }
-                            else { try await store.undoMoveToSaved(ids: changed, at: date) }
+                            else { try await store.removeFromSaved(ids: changed, savedAt: date) }
                         } catch { self?.feedback.show(error.localizedDescription) }
                         self?.refresh()
                     }
@@ -331,6 +338,40 @@ final class ClipboardHistoryModel {
             } catch { self.feedback.show(error.localizedDescription) }
             self.refresh()
         }
+    }
+
+    /// Each clip from the date it was saved, which Undo saves it at again.
+    func removeFromSaved(_ entries: [ClipboardEntry]) {
+        let marks = Dictionary(grouping: entries.filter(\.isArchived)) { $0.pinnedAt! }.mapValues { $0.map(\.id) }
+        guard !marks.isEmpty, let store else { return }
+        enqueueSavedChange { [weak self] in
+            guard let self else { return }
+            var changed: [Date: [String]] = [:]
+            do {
+                for (date, ids) in marks { changed[date] = try await store.removeFromSaved(ids: ids, savedAt: date) }
+            } catch { self.feedback.show(error.localizedDescription) }
+            // It leaves the Saved page.
+            if LibrarySavedModel.shared.isShown { self.librarySelectionIDs.subtract(changed.values.joined()) }
+            if changed.values.contains(where: { !$0.isEmpty }) {
+                CaptureLibraryModel.shared.registerSavedUndo(saved: false) { [weak self] saved in
+                    self?.enqueueSavedChange {
+                        do {
+                            for (date, ids) in changed {
+                                if saved { try await store.moveToSaved(ids: ids, at: date) }
+                                else { try await store.removeFromSaved(ids: ids, savedAt: date) }
+                            }
+                        } catch { self?.feedback.show(error.localizedDescription) }
+                        self?.refresh()
+                    }
+                }
+            }
+            self.refresh()
+        }
+    }
+
+    /// The star on a clip's card, row or inspector.
+    func toggleSaved(_ entry: ClipboardEntry) {
+        if entry.isArchived { removeFromSaved([entry]) } else { moveToSaved([entry]) }
     }
 
     /// Keep rapid Undo/Redo commands in menu order across the store actor hop.

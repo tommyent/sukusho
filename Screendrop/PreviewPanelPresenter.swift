@@ -32,7 +32,8 @@ final class PreviewPanelPresenter {
     }
 
     func closeIfEmpty() {
-        guard ScreenshotPreviewStack.shared.items.isEmpty else { return }
+        // Send to Rex's waiting sends have their cards here too.
+        guard ScreenshotPreviewStack.shared.items.isEmpty, RexOutbox.shared.sends.isEmpty else { return }
 
         QuickLookPreviewPresenter.dismiss()
         destroyPanel()

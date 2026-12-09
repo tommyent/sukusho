@@ -183,6 +183,38 @@ extension CaptureLibraryModel {
         } catch { errorMessage = error.localizedDescription }
     }
 
+    func removeFromSaved(_ items: [CaptureLibraryItem]) {
+        guard !isBusy else { return }
+        let store = ScreenshotHistoryStore.shared
+        let saved = items.filter(\.isSaved)
+        // A recording's own mark is its project's when it has one: then it's the item's date.
+        let projects = saved.reduce(into: [URL: Date]()) { projects, item in
+            if let project = item.session?.projectMetadataURL, let date = item.savedAt { projects[project] = date }
+        }
+        var changed: [Date: CaptureSavedTargets] = [:]
+        for (date, targets) in CaptureSavedTargets.byDate(rows: store.items, ids: Set(saved.flatMap(\.historyIDs)), projects: projects) {
+            do {
+                let done = try store.changeSaved(targets, from: date, to: nil)
+                if !done.isEmpty { changed[date] = done }
+            } catch { errorMessage = error.localizedDescription }
+        }
+        if !changed.isEmpty {
+            registerSavedUndo(saved: false) { [weak self] saved in
+                for (date, targets) in changed {
+                    do { _ = try store.changeSaved(targets, from: saved ? nil : date, to: saved ? date : nil) }
+                    catch { self?.errorMessage = error.localizedDescription }
+                }
+                self?.refresh()
+            }
+        }
+        refresh()
+    }
+
+    /// The star on a card or in the inspector.
+    func toggleSaved(_ item: CaptureLibraryItem) {
+        if item.isSaved { removeFromSaved([item]) } else { moveToSaved([item]) }
+    }
+
     /// The captures' right-click menu: the shared actions, then the
     /// selected capture's cloud actions, which moved here from the
     /// inspector's bar, then Move to Trash.
@@ -192,23 +224,31 @@ extension CaptureLibraryModel {
         if selectedItems.allSatisfy(\.isVideo) { items.removeAll { $0.title == CaptureLibraryAction.copyOriginal.rawValue } }
         if count == 1, let item = selectedItems.first, item.isVideo,
            let export = items.firstIndex(where: { $0.title == CaptureLibraryAction.export.rawValue }) {
-            items.insert(LibraryMenuItem(title: "Export as GIF…", isEnabled: !isBusy) { self.exportGIF(item) }, at: export + 1)
-            if let session = item.session {
-                items.insert(LibraryMenuItem(title: "Export Bug Report", isEnabled: !isBusy) { self.exportAgentPrompt(item) }, at: export + 2)
-                items.insert(LibraryMenuItem(title: "Export How-To Guide", isEnabled: !isBusy) { self.exportGuide(session) }, at: export + 3)
-                if let folder = AgentPromptIndex.shared.folder(for: session) {
-                    items.insert(LibraryMenuItem(title: "Show Bug Report in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([folder])
-                    }, at: export + 4)
+            let session = item.session
+            let folder = session.flatMap(AgentPromptIndex.shared.folder(for:))
+            let recording = RecordingMenuItem.menu(hasSession: session != nil, hasBugReport: folder != nil,
+                                                   rexInstalled: Rex.installed != nil)
+            items.insert(contentsOf: recording.map { entry in
+                switch entry {
+                case .exportGIF: LibraryMenuItem(title: entry.rawValue, isEnabled: !isBusy) { self.exportGIF(item) }
+                case .exportBugReport: LibraryMenuItem(title: entry.rawValue, isEnabled: !isBusy) { self.exportAgentPrompt(item) }
+                case .sendToRex:
+                    LibraryMenuItem(title: entry.rawValue, isEnabled: !isBusy, performOnCard: { card in
+                        LibraryRexAgents.show(on: card) { self.sendBugReport(item, to: $0) }
+                    }) {}
+                case .exportGuide:
+                    LibraryMenuItem(title: entry.rawValue, isEnabled: !isBusy) { if let session { self.exportGuide(session) } }
+                case .showBugReport:
+                    LibraryMenuItem(title: entry.rawValue) { if let folder { NSWorkspace.shared.activateFileViewerSelecting([folder]) } }
                 }
-            }
+            }, at: export + 1)
         }
         if count == 1, let item = selectedItems.first,
            item.hasEdits || item.hasDraft || ScreenshotHistoryStore.keepsDifferentOriginal(for: item.fileURL),
            let rename = items.firstIndex(where: { $0.title == CaptureLibraryAction.rename.rawValue }) {
             items.insert(LibraryMenuItem(title: "Revert to Original…", isEnabled: !isBusy) { self.requestRevert(item) }, at: rename + 1)
         }
-        // Beside Share…, with Rex installed, for pictures only: a recording goes by its Agent Prompt circle.
+        // Beside Share…, with Rex installed, for pictures only: a recording's is after Export Bug Report, above.
         let pictures = selectedItems
         if Rex.installed != nil, !pictures.isEmpty, pictures.allSatisfy({ !$0.isVideo }),
            let share = items.firstIndex(where: { $0.title == CaptureLibraryAction.share.rawValue }) {
@@ -218,8 +258,15 @@ extension CaptureLibraryModel {
         }
         let trash = items.removeLast()
         items += optimizeMenuItems()
-        if selectedItems.contains(where: { !$0.isSaved }) {
-            items.append(LibraryMenuItem(title: "Move to Saved", isEnabled: !isBusy, startsGroup: true) { self.moveToSaved() })
+        let selected = selectedItems
+        if selected.contains(where: { !$0.isSaved }) {
+            items.append(LibraryMenuItem(title: LibrarySaveStar.title(isSaved: false), isEnabled: !isBusy, startsGroup: true) {
+                self.moveToSaved()
+            })
+        }
+        if selected.contains(where: \.isSaved) {
+            items.append(LibraryMenuItem(title: LibrarySaveStar.title(isSaved: true), isEnabled: !isBusy,
+                                         startsGroup: !selected.contains { !$0.isSaved }) { self.removeFromSaved(selected) })
         }
         items += cloudMenuItems()
         items.append(trash)
@@ -449,7 +496,7 @@ extension CaptureLibraryModel {
         }
     }
 
-    private func writeAgentPrompt(_ session: RecordingSession, id: String, reveals: Bool = true,
+    private func writeAgentPrompt(_ session: RecordingSession, id: String, reveals: Bool = true, copiesReadLine: Bool = true,
                                   shouldPublish: @escaping @MainActor @Sendable () -> Bool = { true }) async throws -> URL {
         let document = try RecordingSessionRenderer.documentForDelivery(for: session)
         let export = AgentPromptExportProgress(id: id)
@@ -461,7 +508,7 @@ extension CaptureLibraryModel {
             Task { @MainActor in export.progress = progress }
         }
         guard shouldPublish() else { throw AgentApprovalEnded() }
-        RecordingAgentPromptExport.finished(folder, reveals: reveals)
+        RecordingAgentPromptExport.finished(folder, reveals: reveals, copiesReadLine: copiesReadLine)
         savedAgentPrompt = folder
         // Outside the operation, so the Library isn't busy while the mark shows.
         Task {
@@ -488,40 +535,75 @@ extension CaptureLibraryModel {
     var rexBusy: String? { operationTitle.map { "The Library is busy: \($0)" } }
 
     /// The right-click menu's Send to Rex…: a copy of each picture, in the Library's order, and the message
-    /// into the agent's prompt, then Return there.
+    /// into the agent's prompt, then Return there, or once the agent is ready.
     func sendToRex(_ pictures: [CaptureLibraryItem], to agent: RexAgent) {
-        guard let rex = Rex.installed, !pictures.isEmpty else { return }
+        guard Rex.installed != nil, !pictures.isEmpty else { return }
         let message = rexMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         run("Sending to Rex…") {
-            let returnPressed: Bool
             do {
-                // The agent gets copies of its own, never the Library's files.
+                // The agent gets copies of its own, never the Library's files, kept until the send goes.
                 let copies = try ClipboardFiles.withClipboardSnapshots(of: pictures.map(\.fileURL)) { $0 }
-                var places: [String] = []
-                for copy in copies { places.append(try await rex.place(copy, for: agent)) }
-                returnPressed = try await rex.send(pictures: places, text: message, to: agent)
+                try await RexOutbox.shared.submit(RexHeldSend(agent: agent, pictures: copies, message: message))
             } catch {
                 throw Rex.Failure("Couldn’t send to Rex: \(error.localizedDescription)")
             }
             self.rexMessage = ""
-            CaptureTextFeedbackPresenter.shared.showSent(to: agent, returnPressed: returnPressed)
         }
     }
 
-    /// The circle's list: sends the recording's Read line, and a message with it, to an agent in a Rex pane.
-    /// `sent` runs once it is there, so the message stays for another try after a failure.
+    /// The Clipboard's Send to Rex… (sd-h6o3): image clips as copies of their own, as the Library's pictures go, and a
+    /// text clip as the message, with what was typed in the list after it.
+    func sendClipsToRex(_ send: ClipboardRexSend, to agent: RexAgent) {
+        guard Rex.installed != nil else { return }
+        let message = send.message(typed: rexMessage.trimmingCharacters(in: .whitespacesAndNewlines))
+        run("Sending to Rex…") {
+            do {
+                var pictures: [URL] = []
+                if case .pictures(let clips) = send { pictures = try clips.map { try $0.imageSnapshot() } }
+                try await RexOutbox.shared.submit(RexHeldSend(agent: agent, pictures: pictures, message: message))
+            } catch {
+                throw Rex.Failure("Couldn’t send to Rex: \(error.localizedDescription)")
+            }
+            self.rexMessage = ""
+        }
+    }
+
+    /// A recording's right-click Send to Rex… (sd-zgar): its bug report's Read line, as the circle sends it, and the
+    /// list's message. Where it has no bug report yet, or one older than its last edit, the report is exported first,
+    /// without Finder, and without the clipboard, which keeps what the owner copied (Sol's review).
+    func sendBugReport(_ item: CaptureLibraryItem, to agent: RexAgent) {
+        guard Rex.installed != nil, let session = item.session else { return }
+        let message = rexMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        let current = AgentPromptIndex.shared.folder(for: session)
+        let exports = RecordingMenuItem.exportsBeforeSending(hasBugReport: current != nil,
+                                                             stale: AgentPromptIndex.shared.state(for: item) == .stale)
+        run(exports ? "Exporting bug report…" : "Sending to Rex…") {
+            let folder = exports ? try await self.writeAgentPrompt(session, id: item.id, reveals: false, copiesReadLine: false) : current
+            guard let folder else { return }
+            self.operationTitle = "Sending to Rex…"
+            do {
+                try await RexOutbox.shared.submit(RexHeldSend(agent: agent, prompt: folder, message: message))
+            } catch {
+                throw Rex.Failure("Couldn’t send to Rex: \(error.localizedDescription)")
+            }
+            self.rexMessage = ""
+        }
+    }
+
+    /// The circle's list: sends the recording's Read line, and a message with it, to an agent in a Rex pane, now
+    /// or once the agent is ready. `sent` runs once it is there or held, so the message stays for another try
+    /// after a failure.
     func sendAgentPrompt(_ item: CaptureLibraryItem, message: String, to agent: RexAgent, sent: @escaping @MainActor () -> Void) {
-        guard let rex = Rex.installed, let session = item.session,
+        guard Rex.installed != nil, let session = item.session,
               let folder = AgentPromptIndex.shared.folder(for: session) else { return }
         run("Sending to Rex…") {
-            let returnPressed: Bool
             do {
-                returnPressed = try await rex.send(prompt: folder, message: message.trimmingCharacters(in: .whitespacesAndNewlines), to: agent)
+                try await RexOutbox.shared.submit(RexHeldSend(
+                    agent: agent, prompt: folder, message: message.trimmingCharacters(in: .whitespacesAndNewlines)))
             } catch {
                 throw Rex.Failure("Couldn’t send to Rex: \(error.localizedDescription)")
             }
             sent()
-            CaptureTextFeedbackPresenter.shared.showSent(to: agent, returnPressed: returnPressed)
         }
     }
 
@@ -691,30 +773,46 @@ struct CaptureNameField: View {
 
 /// The right-click menu's Send to Rex…: the list of agents, on the card the menu was opened on.
 enum LibraryRexAgents {
-    private static var shown: NSPopover?
-
-    static func show(on card: NSView, send: @escaping (RexAgent) -> Void) {
-        shown?.close()
-        let popover = NSPopover()
-        popover.behavior = .transient
-        let host = NSHostingController(rootView: LibraryRexAgentList { [weak popover] agent in
-            popover?.close()
-            send(agent)
-        })
-        host.sizingOptions = .preferredContentSize
-        popover.contentViewController = host
-        // Under the card, as the editor's and the circle's lists open under their buttons.
-        popover.show(relativeTo: card.bounds, of: card, preferredEdge: card.isFlipped ? .maxY : .minY)
-        shown = popover
+    static func show(on card: NSView?, send: @escaping (RexAgent) -> Void) {
+        RexAgentPanel.shared.show(on: card, destination: .app) {
+            LibraryRexAgentList { agent in
+                RexAgentPanel.shared.close()
+                send(agent)
+            }
+        }
     }
 }
 
-private struct LibraryRexAgentList: View {
+/// The inspector's Send to Rex: the Rex app's icon, as the editor's toolbar shows it, opening the same list as the
+/// right-click menu's Send to Rex… under itself, and sending the same way.
+struct LibraryRexButton: View {
+    let pictures: [CaptureLibraryItem]
+    let diameter: CGFloat
+    @State private var anchor = RexAnchor()
+
+    var body: some View {
+        Button {
+            LibraryRexAgents.show(on: anchor.view) { CaptureLibraryModel.shared.sendToRex(pictures, to: $0) }
+        } label: {
+            RexToolbarLabel()
+                .frame(width: diameter, height: diameter)
+                .contentShape(Circle())
+                .background(RexAnchorProbe(anchor: anchor))
+        }
+        .buttonStyle(.plain)
+        .help(pictures.count == 1 ? "Send to Rex" : "Send \(pictures.count) pictures to Rex")
+    }
+}
+
+/// The list with the Library's own busy reason, read as it changes, and its message, or `message` for the Agent
+/// Prompt circle's own.
+struct LibraryRexAgentList: View {
     @Bindable private var model = CaptureLibraryModel.shared
+    var message: Binding<String>?
     let send: (RexAgent) -> Void
 
     var body: some View {
-        RexAgentPicker(message: $model.rexMessage, busy: model.rexBusy, onSend: send)
+        RexAgentPicker(message: message ?? $model.rexMessage, busy: model.rexBusy, onSend: send)
     }
 }
 

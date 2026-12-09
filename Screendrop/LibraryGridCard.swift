@@ -109,7 +109,6 @@ struct LibraryCardSurface: ViewModifier {
     @Environment(\.libraryCellPressed) private var pressed
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.appearsActive) private var active
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @CurrentTheme private var theme
@@ -119,7 +118,7 @@ struct LibraryCardSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         if layout == .grid {
-            let depth = LibraryCardDepth(hovering: hovering, pressed: pressed, deleting: deleting)
+            let depth = LibraryCardDepth(hovering: hovering, pressed: pressed, deleting: deleting, selected: selected)
             let edge = theme.card.recipe.flatEdge
             GeometryReader { geometry in
                 let density = LibraryCardDensity(width: geometry.size.width, inset: theme.card.inset, radius: theme.card.radius)
@@ -153,14 +152,21 @@ struct LibraryCardSurface: ViewModifier {
                         if edge != nil && pressed { outline.fill(.black.opacity(dark ? 0.25 : 0.08)).allowsHitTesting(false) }
                     }
                     .overlay {
-                        if !selected && contrast == .increased {
-                            outline.strokeBorder(Color.primary.opacity(0.65), lineWidth: 1)
-                        } else if !selected, let edge {
-                            // Hover firms the hairline up rather than lifting the card.
-                            outline.strokeBorder(edge.color, lineWidth: hovering ? 1 : 0.5).allowsHitTesting(false)
-                        } else if selected || theme.card.recipe.frost == nil || reduceTransparency {
+                        if contrast == .increased {
+                            // A shadow alone is too faint a mark of selection there: Increase Contrast keeps a ring.
+                            outline.strokeBorder(Color.primary.opacity(selected ? 1 : 0.65), lineWidth: selected ? 2 : 1)
+                        } else if let edge {
+                            // Hover and selection firm the hairline up rather than lifting the card.
+                            outline.strokeBorder(edge.color, lineWidth: hovering || selected ? 1 : 0.5).allowsHitTesting(false)
+                        } else if theme.card.recipe.frost == nil || reduceTransparency {
                             // Reduce Transparency draws a frost card's opaque face, which needs its resting border.
-                            LibraryCardBorder(selected: selected, shape: outline)
+                            LibraryCardBorder(selected: false, shape: outline)
+                        }
+                    }
+                    .overlay {
+                        // Selected: the faint light edge that goes with its stronger shadow.
+                        if selected, contrast != .increased {
+                            outline.strokeBorder(.white.opacity(dark ? 0.3 : 0.75), lineWidth: 1).allowsHitTesting(false)
                         }
                     }
                     .offset(y: edge == nil ? depth.lift : 0)
@@ -234,19 +240,14 @@ struct LibraryCardSurface: ViewModifier {
     }
 
     private func shadow(_ spec: LibraryCardDepth.Shadow, depth: LibraryCardDepth, radius: CGFloat) -> some View {
-        let alpha = depth == .pressed ? theme.card.pressedShadow : theme.card.shadow
+        let alpha = depth == .pressed ? theme.card.pressedShadow : min(1, theme.card.shadow * depth.shadowStrength)
         return LibraryShadowShape(inset: spec.inset, radius: radius).fill(.black)
             .shadow(color: .black.opacity(alpha), radius: spec.blur * theme.card.shadowBlur / 2, y: spec.offset * theme.card.shadowOffset)
     }
 
+    /// A selected card keeps its own lips: selection is its shadow, never the accent.
     private func lip(_ stock: AppTheme.Stock, lower: Bool) -> Color {
-        guard selected else { return (lower ? stock.lowerLip : stock.upperLip).color }
-        guard active else { return .secondary }
-        let accent = NSColor.controlAccentColor
-        if accent.usingColorSpace(.sRGB) == NSColor.systemBlue.usingColorSpace(.sRGB) {
-            return Color(stock: lower ? (dark ? 0x064A99 : 0x0055B3) : 0x0A6FE0)
-        }
-        return Color.accentColor.mix(with: .black, by: lower ? (dark ? 0.4 : 0.3) : 0.12)
+        (lower ? stock.lowerLip : stock.upperLip).color
     }
 }
 
@@ -281,17 +282,13 @@ struct CardPaperGrain: View {
     }
 }
 
-private extension Color {
-    init(stock rgb: Int) {
-        self.init(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
-    }
-}
-
 struct LibraryGridCaption<Title: View>: View {
     @Environment(\.libraryCardDensity) private var density
     let date: Date
     var sourceIcon: (image: NSImage, ringed: Bool)?
+    /// The star: adds to Saved, or with `isSaved` (filled) takes the card out of Saved.
     var saveAction: (() -> Void)?
+    var isSaved = false
     var saveDisabled = false
     @State private var hoveringStar = false
     var capture: CaptureLibraryItem?
@@ -322,9 +319,9 @@ struct LibraryGridCaption<Title: View>: View {
                 Spacer(minLength: 0)
                 if let saveAction {
                     Button(action: saveAction) {
-                        Image(systemName: "star")
+                        Image(systemName: LibrarySaveStar.symbol(isSaved: isSaved))
                             .font(.system(size: 11, weight: hoveringStar ? .semibold : .regular))
-                            .foregroundStyle(hoveringStar ? Color.primary : Color.secondary)
+                            .foregroundStyle(LibrarySaveStar.tint(isSaved: isSaved) ?? (hoveringStar ? Color.primary : Color.secondary))
                             .libraryRaisedIcon()
                             .frame(width: 22, height: 22)
                             .contentShape(Rectangle())
@@ -332,8 +329,8 @@ struct LibraryGridCaption<Title: View>: View {
                     .buttonStyle(.plain)
                     .disabled(saveDisabled)
                     .onHover { hoveringStar = $0 }
-                    .help("Move to Saved")
-                    .accessibilityLabel("Move to Saved")
+                    .help(LibrarySaveStar.title(isSaved: isSaved))
+                    .accessibilityLabel(LibrarySaveStar.title(isSaved: isSaved))
                 }
             }
             .font(DS.TypeScale.label).foregroundStyle(.secondary)

@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// An agent in a Rex pane: a program that reports its status to Rex, such as Claude Code, Codex or Grok.
-nonisolated struct RexAgent: Sendable, Equatable, Identifiable {
+nonisolated struct RexAgent: Sendable, Equatable, Identifiable, Codable {
     /// The host's label, as `rex -S` takes it; nil on this Mac.
     var host: String?
     var session: String
@@ -36,20 +36,17 @@ nonisolated struct RexAgent: Sendable, Equatable, Identifiable {
     }
 
     var stateName: String {
-        state == "blocked" ? "Waiting for You" : state.capitalized
+        state == "blocked" ? "Waiting for you" : state.capitalized
     }
 
     /// Where it runs, for a sentence: "this Mac" or the host's label.
     var place: String { host ?? "this Mac" }
 
-    /// Why nothing can be sent to it, nil when it can: Return in a pane that waits for an answer gives that
-    /// answer, to a permission prompt as much as to a question.
+    /// Why nothing can be sent to it at once, nil when it can: Return in a pane that waits for an answer gives
+    /// that answer, to a permission prompt as much as to a question. One stopped with an error takes it (the owner,
+    /// 2026-12-09).
     var refusal: String? {
-        switch state {
-        case "blocked": "It’s waiting for your answer in Rex."
-        case "error": "It stopped with an error."
-        default: nil
-        }
+        state == "blocked" ? "It’s waiting for your answer in Rex." : nil
     }
 }
 
@@ -103,6 +100,12 @@ nonisolated struct RexAgent: Sendable, Equatable, Identifiable {
         return top <= limit ? top : cut
     }
 
+    /// The agent with that ID as Rex last listed it, whatever it's doing: a send to one that isn't ready waits
+    /// until it is. Nil once its pane closed.
+    func agent(_ id: RexAgent.ID?) -> RexAgent? {
+        hosts.flatMap(\.agents).first { $0.id == id }
+    }
+
     /// The app's list asks the installed Rex and starts empty; a test or a drawing gives its own.
     init(rex: @escaping () -> Rex? = { .installed }, hosts: [Host] = []) {
         self.rex = rex
@@ -152,6 +155,9 @@ nonisolated struct Rex: Sendable {
         init(_ message: String) { self.message = message }
         var errorDescription: String? { message }
     }
+
+    /// How a call to a closed pane fails.
+    static let closed = Failure("That pane is closed.")
 
     // MARK: - Commands
 
@@ -337,6 +343,7 @@ nonisolated struct Rex: Sendable {
             let id: String?
             let state: String
             let app: String?
+            let updated_at: String?
         }
         let records: [Record]
     }
@@ -364,13 +371,13 @@ nonisolated struct Rex: Sendable {
             .filter { $0.flavor.hasPrefix("com.superlogical.terminal") && !$0.block_id.isEmpty }.map(\.block_id)
     }
 
-    /// The pane's agent and what it is doing, nil for a pane without one. The root record is the agent's;
-    /// those with an ID are its background tasks.
-    static func agentStatus(_ json: Data) throws -> (app: String, state: String)? {
+    /// The pane's agent, what it is doing and when Rex last saw that change, nil for a pane without one. The root
+    /// record is the agent's; those with an ID are its background tasks.
+    static func agentStatus(_ json: Data) throws -> (app: String, state: String, updated: String?)? {
         guard let root = try JSONDecoder().decode(Status.self, from: json).records.first(where: { $0.id == nil }),
               let app = root.app, !app.isEmpty else { return nil }
         // Rex: "Treat a value you don't know as 'idle'."
-        return (app, ["working", "done", "blocked", "error"].contains(root.state) ? root.state : "idle")
+        return (app, ["working", "done", "blocked", "error"].contains(root.state) ? root.state : "idle", root.updated_at)
     }
 
     static func title(_ json: Data) throws -> String {
@@ -423,10 +430,10 @@ nonisolated struct Rex: Sendable {
     }
 
     /// Where the agent can read `file`: where it is for an agent on this Mac, a copy under `/tmp` on another.
-    func place(_ file: URL, for agent: RexAgent) async throws -> String {
+    func place(_ file: URL, for agent: RexAgent, hold: Bool = false) async throws -> String {
         guard let host = agent.host else { return file.path }
         // Nothing is copied to a Mac whose agent can't take it now.
-        if let refusal = try await refusal(now: agent) { throw Failure(refusal) }
+        try await check(agent, hold: hold)
         let destination = Self.destination(for: file)
         let isFolder = (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
         _ = try await run(Self.copy(file, isFolder: isFolder, to: destination, host: host, session: agent.session))
@@ -436,32 +443,28 @@ nonisolated struct Rex: Sendable {
     /// Sends an Agent Prompt's Read line, and a message with it. An agent on another Mac gets a copy of the
     /// prompt's folder first, and the line names that copy.
     @discardableResult
-    func send(prompt folder: URL, message: String, to agent: RexAgent) async throws -> Bool {
-        let line = RecordingAgentPromptPlan.readLine(URL(fileURLWithPath: try await place(folder, for: agent)))
-        return try await send(text: message.isEmpty ? line : line + " " + message, to: agent)
+    func send(prompt folder: URL, message: String, to agent: RexAgent, hold: Bool = false) async throws -> Bool {
+        try await send(text: Self.promptText(placed: try await place(folder, for: agent, hold: hold), message: message),
+                       to: agent, hold: hold)
+    }
+
+    /// What goes for an Agent Prompt whose folder the agent reads at `placed`: its Read line, and the message.
+    static func promptText(placed: String, message: String) -> String {
+        let line = RecordingAgentPromptPlan.readLine(URL(fileURLWithPath: placed))
+        return message.isEmpty ? line : line + " " + message
     }
 
     /// Sends the agent pictures, a message or both, as if pasted into its prompt, and presses Return: true.
     /// False when the prompt already held a draft, which this is added to with Return left to the owner.
     /// `pictures` are where the agent reads the files, as `place` gave them, in the order they are to arrive.
+    /// With `hold`, nothing is typed into an agent that isn't idle or done, or after a draft: it throws the
+    /// `RexWait` the send waits for. Where the prompt can't be read, Return is still left to the owner.
     @discardableResult
-    func send(pictures: [String] = [], text: String, to agent: RexAgent) async throws -> Bool {
+    func send(pictures: [String] = [], text: String, to agent: RexAgent, hold: Bool = false) async throws -> Bool {
         // Read again, right before typing: a pane listed as working may be waiting for an answer by now.
-        if let refusal = try await refusal(now: agent) { throw Failure(refusal) }
-        // The prompt as it is, up to the cursor. Rex 1.0.1 takes no cursor and answers both ways with its whole
-        // screen, which tells nothing of the prompt; so does a screen that can't be read.
-        let prompt = try? await run(Self.screen(of: agent, fromCursor: false))
-        let fromCursor = try? await run(Self.screen(of: agent, fromCursor: true))
-        let readsPrompt = prompt != nil && fromCursor != nil && fromCursor != prompt
-        // Return would send a line the owner left in that prompt along with this, so with one there it stays
-        // theirs to press.
-        var draft = readsPrompt && Self.holdsDraft(upToCursor: prompt ?? Data(), fromCursor: fromCursor ?? Data())
-        // So with one after the cursor, in a prompt found by its mark; a read that fails counts as one, so Return
-        // goes only into a prompt seen empty.
-        if readsPrompt, !draft,
-           Self.promptLines(of: (try? JSONDecoder().decode(Screen.self, from: prompt ?? Data()))?.content ?? "") != nil {
-            draft = (try? await run(Self.styledAfterCursor(of: agent))).map(Self.typedAfterCursor) ?? true
-        }
+        try await check(agent, hold: hold)
+        let (readsPrompt, draft) = await prompt(of: agent)
+        if hold, draft { throw RexWait.draft }
 
         // Each picture is a paste of its own. The agent reads the file when its path is pasted, a 40 MB picture
         // in a second; a path, a message or a Return that arrives sooner goes without it, so each waits for the
@@ -503,12 +506,45 @@ nonisolated struct Rex: Sendable {
         return true
     }
 
+    /// The agent's state as Rex reports it now, and when Rex last saw it change; nil when it no longer runs in its
+    /// pane: no agent there, or another one, as when Codex is started where Claude Code was.
+    func status(of agent: RexAgent) async throws -> (state: String, updated: String?)? {
+        guard let status = try Self.agentStatus(try await run(
+            Self.call("program_status", host: agent.host, session: agent.session, block: agent.block))),
+            status.app == agent.app else { return nil }
+        return (status.state, status.updated)
+    }
+
+    /// Whether Rex can read the agent's prompt, and whether it holds a draft of the owner's there. Rex 1.0.1
+    /// takes no cursor and answers both ways with its whole screen, which tells nothing of the prompt; so does a
+    /// screen that can't be read.
+    func prompt(of agent: RexAgent) async -> (readable: Bool, draft: Bool) {
+        // The prompt as it is, up to the cursor, and from it on.
+        let prompt = try? await run(Self.screen(of: agent, fromCursor: false))
+        let fromCursor = try? await run(Self.screen(of: agent, fromCursor: true))
+        let readable = prompt != nil && fromCursor != nil && fromCursor != prompt
+        // Return would send a line the owner left in that prompt along with this, so with one there it stays
+        // theirs to press.
+        var draft = readable && Self.holdsDraft(upToCursor: prompt ?? Data(), fromCursor: fromCursor ?? Data())
+        // So with one after the cursor, in a prompt found by its mark; a read that fails counts as one, so Return
+        // goes only into a prompt seen empty.
+        if readable, !draft,
+           Self.promptLines(of: (try? JSONDecoder().decode(Screen.self, from: prompt ?? Data()))?.content ?? "") != nil {
+            draft = (try? await run(Self.styledAfterCursor(of: agent))).map(Self.typedAfterCursor) ?? true
+        }
+        return (readable, draft)
+    }
+
+    /// Reads the agent's state before anything goes to it, and throws why it can't take a send now; with `hold`,
+    /// the `RexWait` for any state but idle or done.
+    private func check(_ agent: RexAgent, hold: Bool) async throws {
+        if hold, let wait = RexWait(state: try await status(of: agent)?.state) { throw wait }
+        if !hold, let refusal = try await refusal(now: agent) { throw Failure(refusal) }
+    }
+
     /// Why nothing can be sent to the agent as Rex reports it now, nil when it can take a message.
     private func refusal(now agent: RexAgent) async throws -> String? {
-        guard let status = try Self.agentStatus(try await run(
-            Self.call("program_status", host: agent.host, session: agent.session, block: agent.block))) else {
-            return "No agent is running in that pane anymore."
-        }
+        guard let status = try await status(of: agent) else { return "\(agent.appName) isn’t running in that pane anymore." }
         var now = agent
         now.state = status.state
         return now.refusal
@@ -561,7 +597,7 @@ nonisolated struct Rex: Sendable {
     /// Why rex stopped: in Sukusho's words for a closed pane and a server that doesn't answer, else rex's first line.
     static func failure(_ said: String, status: Int32) -> Failure {
         let line = said.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-        if line.contains("not found") { return Failure("That pane is closed.") }
+        if line.contains("not found") { return closed }
         if line.contains("connecting to Rex server") { return Failure("Rex didn't answer.") }
         if line.isEmpty { return Failure("Rex stopped with status \(status).") }
         return Failure(line.hasPrefix("Error: ") ? String(line.dropFirst(7)) : line)

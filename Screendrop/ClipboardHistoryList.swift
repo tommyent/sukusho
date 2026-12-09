@@ -90,6 +90,7 @@ nonisolated enum ClipboardList {
         filter: ClipboardFilter,
         query: CaptureLibraryQuery,
         includesSnippets: Bool = false,
+        includesSaved: Bool = false,
         readsText: Bool = true,
         appName: (String?) -> String? = { _ in nil },
         now: Date = .now,
@@ -97,7 +98,8 @@ nonisolated enum ClipboardList {
     ) -> [Section] {
         let shown = entries.filter { matches($0, filter: filter) && matches($0, query: query, appName: appName($0.sourceBundleID), readsText: readsText) }
         let pinned = shown.filter { $0.isArchived }.sorted { $0.pinnedAt! > $1.pinnedAt! }
-        let rest = shown.filter { !$0.isArchived }.sorted { $0.lastCopiedAt > $1.lastCopiedAt }
+        let rest = (includesSaved ? onClipboardPage(shown) : shown.filter { !$0.isArchived })
+            .sorted { $0.lastCopiedAt > $1.lastCopiedAt }
         var sections = pinned.isEmpty ? [] : [Section(title: "Saved", entries: pinned)]
         if filter == .saved { return sections }
         if !includesSnippets { sections = [] }
@@ -121,6 +123,36 @@ nonisolated enum ClipboardList {
             if !snippets.isEmpty { sections.append(Section(title: "Snippets", entries: snippets.sorted { title(of: $0) < title(of: $1) })) }
         }
         return sections
+    }
+
+    /// The ⌃⌘V popup's list, and the command palette's clips. A search finds snippets too (Astra, 2026-11-16), saved
+    /// clips in a section of their own first; without one it's history, saved clips among the copies in copy order, so
+    /// one copied again is ⌘1 (the lead, 2026-12-09).
+    static func popupSections(_ entries: [ClipboardEntry], filter: ClipboardFilter, query: CaptureLibraryQuery,
+                              readsText: Bool = true, appName: (String?) -> String? = { _ in nil }) -> [Section] {
+        sections(entries, filter: filter, query: query, includesSnippets: !query.isEmpty, includesSaved: query.isEmpty,
+                 readsText: readsText, appName: appName)
+    }
+
+    /// The Library's Clipboard page: saved clips stay among the copies (the owner, 2026-12-09), each once. An unsaved
+    /// copy of a saved clip's content, kept from before a copy found saved clips, is left out, and the saved clip shows
+    /// the later of their copy times. The data stays as it is.
+    static func onClipboardPage(_ entries: [ClipboardEntry]) -> [ClipboardEntry] {
+        struct Content: Hashable { let kind: ClipboardEntryKind, hash: String }
+        let saved = Set(entries.filter(\.isArchived).map { Content(kind: $0.kind, hash: $0.hash) })
+        var twins: [Content: Date] = [:]
+        let copies = entries.filter { entry in
+            let content = Content(kind: entry.kind, hash: entry.hash)
+            guard !entry.isArchived, entry.kind != .snippet, saved.contains(content) else { return true }
+            twins[content] = max(twins[content] ?? .distantPast, entry.lastCopiedAt)
+            return false
+        }
+        return copies.map { entry in
+            guard entry.isArchived, let twin = twins[Content(kind: entry.kind, hash: entry.hash)] else { return entry }
+            var entry = entry
+            entry.lastCopiedAt = max(entry.lastCopiedAt, twin)
+            return entry
+        }
     }
 
     static func numberedEntries(_ sections: [Section]) -> [ClipboardEntry] {
@@ -349,5 +381,42 @@ nonisolated struct LibraryDeletionPrompt {
         if history > 0 { parts.append("Selected entries will be deleted from clipboard history.") }
         if captures > 0 { parts.append("Selected captures and their edits will move to Trash. Exported copies and cloud links will remain available.") }
         return parts.joined(separator: " ")
+    }
+}
+
+/// What Send to Rex… sends for the chosen clips (sd-h6o3): image clips as pictures, in their order, and one plain-text
+/// clip or snippet as the message. Nil where it isn't offered: files, links, colours, several texts or a mix.
+nonisolated enum ClipboardRexSend: Equatable, Sendable {
+    case pictures([ClipboardEntry])
+    case text(String)
+
+    init?(_ entries: [ClipboardEntry]) {
+        if !entries.isEmpty, entries.allSatisfy({ $0.kind == .image && $0.imageURL != nil }) {
+            self = .pictures(entries)
+        } else if entries.count == 1, let entry = entries.first,
+                  entry.kind == .snippet || ClipboardList.textForm(of: entry) == .plain,
+                  // The text goes as it was copied: a code block's first indent counts (Sol's review).
+                  let text = entry.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self = .text(text)
+        } else {
+            return nil
+        }
+    }
+
+    /// The most text Send to Rex takes from a clip, in UTF-8 bytes. Rex gets a paste as one argument of the `rex`
+    /// command, which macOS caps near 1 MiB with the environment; JSON can double the text, as each line break does.
+    static let textLimit = 256 * 1024
+
+    /// A text clip longer than `textLimit`: offered, off, with the reason (Sol's review: a 2 MiB clip failed as
+    /// "Rex couldn't be started").
+    var isTooLong: Bool {
+        guard case .text(let text) = self else { return false }
+        return text.utf8.count > Self.textLimit
+    }
+
+    /// The message that goes: a text clip's own text, then, after a blank line, what was typed in the list.
+    func message(typed: String) -> String {
+        guard case .text(let text) = self else { return typed }
+        return typed.isEmpty ? text : text + "\n\n" + typed
     }
 }

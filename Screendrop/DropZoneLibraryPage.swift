@@ -28,6 +28,8 @@ struct DropZoneLibraryPage: View {
     @AppStorage(OptimizePreferences.jpegQualityKey) private var jpegQuality = OptimizePreferences.defaultQuality
     @CurrentTheme private var theme
     @FloatingGlassChrome private var floatingChrome
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var activePipeline: DropPipeline? { store.selectedPipeline }
 
@@ -167,11 +169,17 @@ struct DropZoneLibraryPage: View {
         .overlay {
             if isDropHovered {
                 shape.strokeBorder(Palette.onAccent.opacity(0.9), lineWidth: 2)
+            } else if isSelected, contrast == .increased {
+                shape.strokeBorder(Color.primary, lineWidth: 2)
             } else {
-                LibraryCardBorder(selected: isSelected, shape: shape)
+                LibraryCardBorder(selected: false, shape: shape)
+                // Selected as a Library card is: a faint light edge over a stronger shadow, with no ring.
+                if isSelected { shape.strokeBorder(.white.opacity(colorScheme == .dark ? 0.3 : 0.75), lineWidth: 1) }
             }
         }
-        .shadow(color: isDropHovered ? Palette.accent.opacity(0.42) : .clear, radius: 10)
+        .shadow(color: isDropHovered ? Palette.accent.opacity(0.42)
+                    : isSelected ? .black.opacity(min(1, theme.card.shadow * LibraryCardDepth.selected.shadowStrength)) : .clear,
+                radius: isDropHovered ? 10 : 8, y: isDropHovered ? 0 : 6)
         .contentShape(shape)
         .onTapGesture {
             store.selectedID = pipeline.id

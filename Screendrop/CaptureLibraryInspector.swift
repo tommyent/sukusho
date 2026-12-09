@@ -1,6 +1,27 @@
 import AppKit
 import SwiftUI
 
+/// The star, as on the card, then the trash can, at the end of an inspector's kind row.
+struct InspectorShelfButtons: View {
+    let isSaved: Bool
+    let busy: Bool
+    var trashHelp = "Move to Trash…"
+    let star: () -> Void
+    let trash: () -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach([LibraryInspectorShelfAction.star(isSaved: isSaved, busy: busy), .trash(busy: busy, help: trashHelp)], id: \.symbol) { action in
+                InspectorIconButton(systemName: action.symbol, help: action.help, role: action.isDestructive ? .destructive : nil,
+                                    tint: action.isDestructive ? nil : LibrarySaveStar.tint(isSaved: isSaved)) {
+                    if action.isDestructive { trash() } else { star() }
+                }
+                .disabled(!action.isEnabled)
+            }
+        }
+    }
+}
+
 struct CaptureLibraryInspector: View {
     let model: CaptureLibraryModel
     /// What the empty inspector asks for: Saved holds clips as well as captures (Fable 15).
@@ -103,15 +124,13 @@ struct CaptureLibraryInspector: View {
                     } else if item.hasEdits {
                         statusBadge("Edited", symbol: "slider.horizontal.3")
                     }
-                }
-                if item.isSaved {
-                    InspectorActionButton("Move to Trash…", systemImage: "trash", role: .destructive) {
+                    Spacer(minLength: 0)
+                    // The owner, 2026-12-09: the trash belongs at the end of this row, as an icon.
+                    InspectorShelfButtons(isSaved: item.isSaved, busy: model.isBusy) {
+                        model.toggleSaved(item)
+                    } trash: {
                         model.deleteSelection([.capture(item)])
                     }
-                    .disabled(model.isBusy)
-                } else {
-                    InspectorActionButton("Move to Saved", systemImage: "star") { model.moveToSaved() }
-                        .disabled(model.isBusy)
                 }
             }
         }

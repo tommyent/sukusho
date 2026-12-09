@@ -14,6 +14,7 @@ struct RexAgentPicker: View {
 
     @State private var pickedID: RexAgent.ID?
     @FocusState private var isMessageFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     /// `picked` and `list` are for drawings: in the app nothing is picked and the list is the shared one.
     init(message: Binding<String>, busy: String? = nil, picked: RexAgent.ID? = nil, list: RexAgentList? = nil,
@@ -25,11 +26,8 @@ struct RexAgentPicker: View {
         self.onSend = onSend
     }
 
-    /// The picked agent as Rex last listed it: one that closed or started waiting for an answer meanwhile
-    /// is no longer picked.
-    private var picked: RexAgent? {
-        list.hosts.flatMap(\.agents).first { $0.id == pickedID && $0.refusal == nil }
-    }
+    /// The picked agent as Rex last listed it: one that closed meanwhile is no longer picked.
+    private var picked: RexAgent? { list.agent(pickedID) }
 
     /// Fourteen agents on two Macs, or what the screen leaves beside the rest of the popover and its window's bars.
     private var listLimit: CGFloat {
@@ -82,17 +80,24 @@ struct RexAgentPicker: View {
             .frame(height: RexAgentList.shownHeight(of: list.rows, limit: listLimit))
             HStack(alignment: .bottom, spacing: DS.Space.m) {
                 // Return sends, as it does in the agent's own prompt; Option-Return starts a new line.
+                // The app's own field, as the inspectors draw theirs: no system bezel or focus ring (sd-b5n1).
                 TextField("Message", text: $message, prompt: Text("Message (optional)"), axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
+                    .font(DS.TypeScale.body)
                     .lineLimit(1...4)
                     .focused($isMessageFocused)
+                    .focusEffectDisabled()
                     .onSubmit(send)
+                    .padding(.horizontal, DS.Space.m)
+                    .padding(.vertical, 6)
+                    .frame(minHeight: InspectorMetrics.controlHeight)
+                    .inspectorField(height: nil, cornerRadius: 7)
                 Button("Send", action: send)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(RexSendButtonStyle())
                     .disabled(picked == nil || busy != nil)
                     .help(busy ?? (picked == nil
                         ? "Pick an agent first"
-                        : "Put it in that agent’s prompt with your message and press Return there"))
+                        : "Put it in that agent’s prompt with your message and press Return there, now or once it’s ready"))
             }
             .padding(.horizontal, DS.Space.m)
             if let busy {
@@ -130,8 +135,7 @@ private struct RexAgentRow: View {
                         .font(DS.TypeScale.body)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    // An agent that can't take a message says why in place of its state.
-                    Text("\(agent.appName) · \(agent.refusal ?? agent.stateName)")
+                    Text("\(agent.appName) · \(agent.stateName)")
                         .font(DS.TypeScale.secondary)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -151,9 +155,7 @@ private struct RexAgentRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(agent.refusal != nil)
-        .opacity(agent.refusal == nil ? 1 : 0.55)
-        .onHover { isHovering = $0 && agent.refusal == nil }
+        .onHover { isHovering = $0 }
         .accessibilityAddTraits(isPicked ? .isSelected : [])
     }
 
@@ -207,30 +209,6 @@ struct RexToolbarLabel: View {
     }
 }
 
-/// Where a toolbar button is drawn, to tell whether it's on screen: one the toolbar had no room for sits in its
-/// overflow (») menu, and a popover attached to it has nothing to open from.
-final class ToolbarButtonPlace {
-    fileprivate weak var view: NSView?
-
-    var isOnScreen: Bool {
-        guard let view, view.window != nil, !view.isHiddenOrHasHiddenAncestor else { return false }
-        return !view.visibleRect.isEmpty
-    }
-}
-
-/// Put behind a toolbar button's label, to keep its `ToolbarButtonPlace`.
-struct ToolbarButtonPlaceProbe: NSViewRepresentable {
-    let place: ToolbarButtonPlace
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        place.view = view
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) { place.view = view }
-}
-
 extension CaptureTextFeedbackPresenter {
     /// After a Send to Rex: where it went, or that Return is the owner's, as the agent's prompt held a draft or
     /// couldn't be read.
@@ -238,5 +216,29 @@ extension CaptureTextFeedbackPresenter {
         showDone(returnPressed ? "Sent to Rex" : "Added to the prompt in Rex",
                  detail: returnPressed ? "\(agent.name) on \(agent.place)" : "Press Return in \(agent.name) to send it",
                  displayID: ActiveDisplayResolver.activeDisplayID())
+    }
+}
+
+extension RexOutbox {
+    /// Send to Rex's sends: a held one gets its card where screenshot previews appear (`RexOutboxColumn`), and a
+    /// toast says when one goes in or stops waiting. They wait across a quit in the app's own support folder,
+    /// Sukusho Dev's for Sukusho Dev.
+    static let shared = RexOutbox(folder: ScreendropStorage.applicationSupportDirectory.appendingPathComponent(
+        "Rex Outbox", isDirectory: true), tell: { send, news in
+        let toast = CaptureTextFeedbackPresenter.shared
+        let reason = send.waitingFor.reason(for: send.agent)
+        switch news {
+        case .waiting: showCards()
+        case .sent(let returnPressed): toast.showSent(to: send.agent, returnPressed: returnPressed)
+        case .ended:
+            toast.showFailed("Couldn’t send to \(send.agent.name)", detail: reason,
+                             displayID: ActiveDisplayResolver.activeDisplayID())
+        }
+    })
+
+    /// Brings up the waiting sends' cards, as Sukusho opens with sends kept from before a quit.
+    static func showCards() {
+        guard !shared.sends.isEmpty else { return }
+        PreviewPanelPresenter.shared.show(displayID: ActiveDisplayResolver.activeDisplayID())
     }
 }

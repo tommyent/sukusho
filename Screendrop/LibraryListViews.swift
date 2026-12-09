@@ -529,6 +529,7 @@ struct LibraryListRightRail: View {
     let hovering: Bool
     let dateText: String
     var isDownloadingReceived: Bool = false
+    /// The star: adds to Saved, or takes a saved row out.
     var onMoveToSaved: (() -> Void)? = nil
     var onCloudAction: (() -> Void)? = nil
 
@@ -560,18 +561,20 @@ struct LibraryListRightRail: View {
                     .help("Download received file")
                     .accessibilityLabel("Download received file")
                 } else {
-                    if hovering && marks.showsHoverSave, let onMoveToSaved {
-                        Button(action: onMoveToSaved) {
-                            Image(systemName: "star")
+                    // A filled star stays while the Library is busy, dimmed, as on a grid card.
+                    if (hovering && marks.showsHoverSave && onMoveToSaved != nil) || marks.showsSavedStar {
+                        Button { onMoveToSaved?() } label: {
+                            Image(systemName: LibrarySaveStar.symbol(isSaved: marks.showsSavedStar))
                                 .font(.system(size: 12, weight: hoveringStar ? .semibold : .regular))
-                                .foregroundStyle(hoveringStar ? Color.primary : Color.secondary)
+                                .foregroundStyle(LibrarySaveStar.tint(isSaved: marks.showsSavedStar) ?? (hoveringStar ? Color.primary : Color.secondary))
                                 .frame(width: 20, height: 20)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(onMoveToSaved == nil)
                         .onHover { hoveringStar = $0 }
-                        .help("Move to Saved")
-                        .accessibilityLabel("Move to Saved")
+                        .help(LibrarySaveStar.title(isSaved: marks.showsSavedStar))
+                        .accessibilityLabel(LibrarySaveStar.title(isSaved: marks.showsSavedStar))
                     }
                     if marks.showsSharedCloud {
                         Button { onCloudAction?() } label: {

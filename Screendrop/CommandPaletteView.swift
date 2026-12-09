@@ -19,7 +19,6 @@ struct CommandPaletteView: View {
     @CurrentTheme private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @FocusState private var focused: Bool
 
     static let rowHeight = PaletteListHeight.row
@@ -30,9 +29,6 @@ struct CommandPaletteView: View {
 
     private var ink: Color { theme.ink.primary.color }
     private var increasedContrast: Bool { contrast == .increased }
-    private var frosted: Bool { theme.card.recipe.frost != nil && !reduceTransparency && !increasedContrast }
-    private var radius: CGFloat { theme.card.recipe.flatEdge != nil ? 0 : DS.Radius.sheet }
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .continuous) }
 
     var body: some View {
         let rows = model.rows
@@ -48,9 +44,7 @@ struct CommandPaletteView: View {
             keyLine
         }
         .frame(width: CommandPalettePresenter.width)
-        .background { surface }
-        .clipShape(shape)
-        .overlay { edge }
+        .themedPanelSurface()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { onSize($0) }
         .onAppear { focused = true }
         .onChange(of: model.steps) { _, _ in focused = true }
@@ -229,7 +223,7 @@ struct CommandPaletteView: View {
         .padding(.horizontal, 10)
         .frame(height: height(of: row))
         .background {
-            if selected { RoundedRectangle(cornerRadius: 7, style: .continuous).fill(liftedAccent) }
+            if selected { RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ThemedPanelSurface.liftedAccent) }
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
@@ -332,13 +326,32 @@ struct CommandPaletteView: View {
     private var hairline: some View {
         Rectangle().fill(ink.opacity(increasedContrast ? 0.4 : 0.1)).frame(height: 1)
     }
+}
+
+/// A floating panel drawn on the theme's own surface, as its cards are: Classic's stock face with its gloss, Chip's flat
+/// face, or Glass's frost over the window behind, each with the theme's edge. Reduce Transparency and Increase Contrast
+/// draw Glass's opaque face, Classic's. The command palette's and Send to Rex's list's.
+struct ThemedPanelSurface: ViewModifier {
+    @CurrentTheme private var theme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var increasedContrast: Bool { contrast == .increased }
+    private var frosted: Bool { theme.card.recipe.frost != nil && !reduceTransparency && !increasedContrast }
+    private var radius: CGFloat { theme.card.recipe.flatEdge != nil ? 0 : DS.Radius.sheet }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .continuous) }
+
+    func body(content: Content) -> some View {
+        content
+            .background { surface }
+            .clipShape(shape)
+            .overlay { edge }
+    }
 
     private var face: LinearGradient {
         LinearGradient(colors: theme.card.face.map(\.color), startPoint: .top, endPoint: .bottom)
     }
 
-    /// The theme's own surface, as its cards are drawn: Classic's stock face with its gloss, Chip's flat face, or Glass's
-    /// frost over the window behind. Reduce Transparency and Increase Contrast draw Glass's opaque face, Classic's.
     @ViewBuilder private var surface: some View {
         if frosted, let frost = theme.card.recipe.frost {
             ZStack {
@@ -358,7 +371,7 @@ struct CommandPaletteView: View {
 
     @ViewBuilder private var edge: some View {
         if increasedContrast {
-            shape.strokeBorder(ink.opacity(0.65), lineWidth: 1)
+            shape.strokeBorder(theme.ink.primary.color.opacity(0.65), lineWidth: 1)
         } else if let flat = theme.card.recipe.flatEdge {
             shape.strokeBorder(flat.color, lineWidth: 1)
         } else if frosted {
@@ -370,11 +383,16 @@ struct CommandPaletteView: View {
     }
 
     /// The accent, darkened until white text reads on it at 4.5:1.
-    private var liftedAccent: Color {
+    static var liftedAccent: Color {
         let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
         let lifted = PaletteAccent.liftedForWhiteText(.init(red: accent.redComponent, green: accent.greenComponent, blue: accent.blueComponent))
         return Color(red: lifted.red, green: lifted.green, blue: lifted.blue)
     }
+}
+
+extension View {
+    /// Draws the view on the theme's panel surface, clipped to it, with its edge (`ThemedPanelSurface`).
+    func themedPanelSurface() -> some View { modifier(ThemedPanelSurface()) }
 }
 
 // MARK: - Parts

@@ -161,7 +161,8 @@ struct ClipboardCard: View {
             face(swatch: swatch)
         } caption: {
             LibraryGridCaption(date: entry.kind == .snippet ? entry.snippetEditedAt ?? entry.firstCopiedAt : entry.lastCopiedAt,
-                               sourceIcon: model.libraryCardIcon(entry.sourceBundleID), saveAction: entry.canMoveToSaved ? { model.moveToSaved([entry]) } : nil) {
+                               sourceIcon: model.libraryCardIcon(entry.sourceBundleID),
+                               saveAction: entry.kind == .snippet ? nil : { model.toggleSaved(entry) }, isSaved: entry.isArchived) {
                 Text(ClipboardList.gridTitle(of: entry))
             }
         }
@@ -175,7 +176,7 @@ struct ClipboardCard: View {
         .accessibilityAction(named: "Copy") { select(); CaptureLibraryModel.shared.copySelection([.clip(entry)]) }
         .accessibilityAction(named: "Share") { select(); CaptureLibraryModel.shared.shareSelection([.clip(entry)]) }
         .accessibilityActions {
-            if entry.canMoveToSaved { Button("Move to Saved") { model.moveToSaved([entry]) } }
+            if entry.kind != .snippet { Button(LibrarySaveStar.title(isSaved: entry.isArchived)) { model.toggleSaved(entry) } }
             if !entry.cloudLinks.isEmpty {
                 Button("Copy Cloud Link") { select(); CloudShareLinks.copy(entry.cloudLinks, feedback: CaptureLibraryModel.shared.actionFeedback) }
             }
@@ -253,7 +254,8 @@ struct ClipboardListRow: View {
         let cardMarks = LibraryCardMarks(clip: entry, upload: upload)
         let rowMarks = LibraryListRowMarks(
             cardMarks: cardMarks,
-            canMoveToSaved: entry.canMoveToSaved && !inSavedPage,
+            canMoveToSaved: entry.canMoveToSaved,
+            isSaved: entry.isArchived,
             canShareToCloud: entry.cloudLinks.isEmpty && CloudUploader.shared.isConfigured,
             density: density
         )
@@ -301,7 +303,7 @@ struct ClipboardListRow: View {
                 density: density,
                 hovering: isHovering,
                 dateText: dateText,
-                onMoveToSaved: (entry.canMoveToSaved && !inSavedPage) ? { model.moveToSaved([entry]) } : nil,
+                onMoveToSaved: entry.kind == .snippet ? nil : { model.toggleSaved(entry) },
                 onCloudAction: {
                     select()
                     if !entry.cloudLinks.isEmpty {
@@ -324,7 +326,7 @@ struct ClipboardListRow: View {
         .accessibilityAction(named: "Copy") { select(); CaptureLibraryModel.shared.copySelection([.clip(entry)]) }
         .accessibilityAction(named: "Share") { select(); CaptureLibraryModel.shared.shareSelection([.clip(entry)]) }
         .accessibilityActions {
-            if entry.canMoveToSaved { Button("Move to Saved") { model.moveToSaved([entry]) } }
+            if entry.kind != .snippet { Button(LibrarySaveStar.title(isSaved: entry.isArchived)) { model.toggleSaved(entry) } }
             if !entry.cloudLinks.isEmpty {
                 Button("Copy Cloud Link") { select(); CloudShareLinks.copy(entry.cloudLinks, feedback: CaptureLibraryModel.shared.actionFeedback) }
             }
@@ -448,11 +450,14 @@ struct ClipboardLibraryInspector: View {
                             }
                             if entry.kind == .image {
                                 InspectorActionButton("Edit", systemImage: "pencil") { model.openInEditor(entry) }
-                            } else {
-                                savedAction(for: entry)
+                            }
+                            // As at the end of a capture's kind row: the card's star, then the trash.
+                            InspectorShelfButtons(isSaved: entry.isArchived, busy: false, trashHelp: "Delete…") {
+                                model.toggleSaved(entry)
+                            } trash: {
+                                CaptureLibraryModel.shared.deleteSelection([.clip(entry)])
                             }
                         }
-                        if entry.kind == .image { savedAction(for: entry) }
                         if !entry.earlierVersions.isEmpty { ClipboardVersionList(entry: entry, model: model) }
                         ClipboardInfo(entry: entry, model: model)
                     }
@@ -471,17 +476,6 @@ struct ClipboardLibraryInspector: View {
                 message: model.showsSnippets ? "Select a snippet\nto edit it." : "Select a copy\nto see it here."
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    @ViewBuilder
-    private func savedAction(for entry: ClipboardEntry) -> some View {
-        if entry.pinnedAt == nil {
-            InspectorActionButton("Move to Saved", systemImage: "star") { model.moveToSaved([entry]) }
-        } else {
-            InspectorActionButton("Delete…", systemImage: "trash", role: .destructive) {
-                CaptureLibraryModel.shared.deleteSelection([.clip(entry)])
-            }
         }
     }
 }
