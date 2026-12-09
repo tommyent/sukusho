@@ -61,6 +61,8 @@ nonisolated struct LinkedCapture: Sendable, Equatable {
     /// What it's called on a row: a ★ Saved row's title.
     var name: String? = nil
     var isVideo = false
+    /// A screenshot's cloud link, as History has it now: a clip offers it as the screenshot's, never as its own.
+    var cloudURL: String? = nil
 }
 
 /// An earlier version of an image entry: what was copied before an optimiser put its re-encode back.
@@ -574,6 +576,11 @@ actor ClipboardHistoryStore {
 
     func removeCloudLink(_ url: String) throws {
         try run("DELETE FROM clip_cloud_links WHERE url = ?", [url])
+    }
+
+    /// Every clip's cloud links, for a complete Cloud list to check.
+    func cloudLinkURLs() throws -> Set<String> {
+        Set(try query("SELECT DISTINCT url FROM clip_cloud_links", []) { $0.text(0) ?? "" })
     }
 
     func richText(for id: String) throws -> [String: Data] {

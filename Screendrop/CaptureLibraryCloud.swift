@@ -49,6 +49,7 @@ final class CloudLibraryModel {
     private(set) var isHistoryFallback = false
     private(set) var hasLoaded = false
     private(set) var isLoading = false
+    @ObservationIgnored private var refreshesAgain = false
     private(set) var loadError: String?
     /// The bucket's stored bytes for the storage bar; nil until known, or
     /// when the Worker predates GET /api/usage.
@@ -160,7 +161,8 @@ final class CloudLibraryModel {
     }
 
     func refresh() {
-        guard !isLoading else { return }
+        // The list out now may predate what this refresh was asked for, such as an upload: another follows it.
+        guard !isLoading else { refreshesAgain = true; return }
         guard CloudUploader.shared.isConfigured else {
             uploads = []
             hasLoaded = true
@@ -171,17 +173,25 @@ final class CloudLibraryModel {
             defer {
                 isLoading = false
                 hasLoaded = true
+                if refreshesAgain {
+                    refreshesAgain = false
+                    refresh()
+                }
             }
             do {
                 // First, so a Worker before galleries never gets asked for them.
                 if let owner = CloudUploader.shared.ownerAccess {
                     workerVersion = (owner.workerBase, await CloudGalleryAPI.workerVersion(workerBase: owner.workerBase))
                 }
+                // Held before the list is asked for, so a link an upload adds while it's in flight is never taken for gone.
+                let held = await Self.heldLinks()
                 let worker = CloudUploader.shared.workerBase
                 let listedSince = Date.now
                 var listed = try await CloudUploader.shared.listUploads()
-                // Only a complete list may say an upload is gone, and with it its key.
-                CloudShareLinks.prune(keeping: Set(listed.map(\.id)), worker: worker, listedSince: listedSince)
+                // Only a complete list may say an upload is gone, and with it its key and the cards' links (bug 10).
+                let listedIDs = Set(listed.map(\.id))
+                CloudShareLinks.prune(keeping: listedIDs, worker: worker, listedSince: listedSince)
+                await Self.dropLinks(CloudUploadList.goneLinks(held, listed: listedIDs, workerBase: worker))
                 if supportsGalleries, let owner = CloudUploader.shared.ownerAccess {
                     listed += try await CloudGalleryAPI.list(workerBase: owner.workerBase, token: owner.token).map(\.upload)
                 }
@@ -216,6 +226,21 @@ final class CloudLibraryModel {
         }
     }
 
+    /// The captures' and clips' cloud links.
+    private static func heldLinks() async -> Set<String> {
+        let clips = (try? await ClipboardMonitor.shared.store?.cloudLinkURLs()) ?? nil
+        return Set(ScreenshotHistoryStore.shared.items.compactMap(\.cloudURL)).union(clips ?? [])
+    }
+
+    /// Takes links whose upload is gone off the captures' and clips' cards; a clip's that fails goes at a later refresh.
+    private static func dropLinks(_ gone: Set<String>) async {
+        guard !gone.isEmpty else { return }
+        ScreenshotHistoryStore.shared.clearCloudURLs(gone)
+        guard let store = ClipboardMonitor.shared.store else { return }
+        for link in gone { try? await store.removeCloudLink(link) }
+        ClipboardHistoryModel.shared.refresh()
+    }
+
     /// Uploads whose capture is still in History, newest first.
     private static func historyUploads() -> [CloudUpload] {
         var seen: Set<String> = []
@@ -237,7 +262,7 @@ final class CloudLibraryModel {
 
     func copyLinks(_ uploads: [CloudUpload]) {
         guard !uploads.isEmpty else { return }
-        CloudShareLinks.copy(uploads.map { ($0.url, $0.id, $0.encrypted == true) }, feedback: CaptureLibraryModel.shared.actionFeedback)
+        CloudShareLinks.copy(uploads.map(CloudShareLinks.item), feedback: CaptureLibraryModel.shared.actionFeedback)
     }
 
     /// Whether the Worker says this upload is sealed, so a link without its key needs a warning.
@@ -587,7 +612,8 @@ final class CloudLibraryModel {
                         guard let owner = CloudUploader.shared.ownerAccess else { throw CloudUploadError.notConfigured }
                         try await CloudGalleryAPI.delete(galleryID: upload.id, workerBase: owner.workerBase, token: owner.token)
                     } else {
-                        try await CloudUploader.shared.deleteFromCloud(uploadID: upload.id)
+                        // A row from History's links (a Worker that can't list) may be on another Worker.
+                        try await CloudUploader.shared.deleteFromCloud(link: upload.url)
                     }
                     let history = ScreenshotHistoryStore.shared
                     for item in history.items where CloudUploadList.uploadID(of: item.cloudURL).map(removed.contains) == true {
@@ -1330,7 +1356,15 @@ struct CloudUploadInspector: View {
                     VStack(alignment: .leading, spacing: InspectorMetrics.headerSpacing) {
                         sectionTitle("Information")
                         VStack(spacing: InspectorMetrics.rowSpacing) {
-                            if !upload.isReceived { detailRow("Link", value: upload.url) }
+                            if !upload.isReceived {
+                                let link = CloudShareLinks.shown(upload)
+                                detailRow("Link", value: link.link)
+                                if link.missingKey {
+                                    Label("Key unavailable", systemImage: "key.slash").font(.system(size: 12)).foregroundStyle(.orange)
+                                        .frame(maxWidth: .infinity, alignment: .trailing)
+                                        .help("Check the Worker in Settings and copy the link on the Mac that shared the upload.")
+                                }
+                            }
                             detailRow(upload.isReceived ? "Received" : "Uploaded", value: upload.createdAt.formatted(date: .abbreviated, time: .shortened))
                             if upload.isVideo, let duration = upload.duration {
                                 detailRow("Duration", value: CloudUploadText.duration(duration))

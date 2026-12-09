@@ -204,6 +204,31 @@ nonisolated enum CloudUploadList {
         return try decodeUpdatedUpload(data, id: id, password: password)
     }
 
+    /// DELETE /api/upload/:id: the upload's files, its row, its comments, likes and views. True when the Worker had it;
+    /// false when it says it has no such upload (expired, or deleted from the other Mac), which counts as deleted for a
+    /// link on this Worker (bug 9). Any other answer, a bare 404 included, throws.
+    @discardableResult
+    static func delete(uploadID: String, workerBase: String, token: String, session: URLSession = .shared) async throws -> Bool {
+        guard CloudPreviewCache.isSafeID(uploadID), let url = URL(string: "\(workerBase)/api/upload/\(uploadID)") else {
+            throw CloudUploadError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        request.timeoutInterval = 30
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await CloudTransport.data(for: request, session: session)
+        guard let http = response as? HTTPURLResponse else { throw CloudUploadError.invalidResponse }
+        if http.statusCode == 200 { return true }
+        // Only the Worker's own answer, from the address asked, as CloudGalleryAPI.verifiedDeletion takes it: a route
+        // this address doesn't serve answers 404 too.
+        struct Reply: Decodable { let error: String? }
+        if http.statusCode == 404, http.url == request.url,
+           (try? JSONDecoder().decode(Reply.self, from: data))?.error == "Upload not found" {
+            return false
+        }
+        throw CloudUploadError.serverError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+    }
+
     static func shouldApplySettingsReply(from worker: String?, currentWorker: String?, password: String??) throws -> Bool {
         guard worker != currentWorker else { return true }
         if password != nil { throw CloudUploadError.passwordChangeWorkerChanged }
@@ -308,11 +333,19 @@ nonisolated enum CloudUploadList {
 
     /// A saved link may belong to a previously configured Worker.
     static func replacementID(of link: String?, workerBase: String?) -> String? {
+        // The Worker's links leave out its scheme's own port, which an address in Settings may spell out.
+        func port(_ url: URL) -> Int? { url.port ?? ["https": 443, "http": 80][url.scheme?.lowercased() ?? ""] }
         guard let link, let workerBase, let url = URL(string: link), let base = URL(string: workerBase),
               url.scheme?.lowercased() == base.scheme?.lowercased(),
-              url.host?.lowercased() == base.host?.lowercased(), url.port == base.port,
+              url.host?.lowercased() == base.host?.lowercased(), port(url) == port(base),
               let id = uploadID(of: link), CloudPreviewCache.isSafeID(id), url.path == "/" + id else { return nil }
         return id
+    }
+
+    /// After a complete list of `workerBase`'s uploads: which of the links held before it was asked for are gone
+    /// (expired, or deleted elsewhere). A link on another Worker isn't this list's to judge.
+    static func goneLinks(_ held: Set<String>, listed: Set<String>, workerBase: String?) -> Set<String> {
+        held.filter { link in replacementID(of: link, workerBase: workerBase).map { !listed.contains($0) } ?? false }
     }
 
     /// Whether the Uploads page lists this upload on the page for `files` or `received`. A gallery's
@@ -331,6 +364,7 @@ enum CloudUploadError: LocalizedError {
     case serverError(Int, String)
     case invalidResponse
     case listUnavailable
+    case otherWorker
     case shareSettingsUnavailable
     case passwordUnsupported
     case passwordChangeUnconfirmed
@@ -362,6 +396,8 @@ enum CloudUploadError: LocalizedError {
             "Invalid response from server."
         case .listUnavailable:
             "This Worker can't list uploads yet. Update it to manage every upload from the Library."
+        case .otherWorker:
+            "The Worker in Settings › Cloud doesn’t have this upload. Its link is on another address, so it may still be shared there: to delete it, set Settings › Cloud to the address in its link."
         case .commentsUnavailable:
             "This Worker can’t list comments yet. Update it to read your share pages’ comments in the Library."
         case .likesUnavailable:

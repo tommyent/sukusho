@@ -245,9 +245,8 @@ final class CloudUploader: NSObject {
             }
             ScreenshotHistoryStore.shared.recordCloudUpload(id: itemID, fileURL: fileURL, cloudURL: result.url,
                                                            redactions: redactions, omitsNarration: result.omitsNarration)
-            // The Library's storage bar; a video's sidecars land in the next reading.
-            if replacingUploadID != nil { CloudLibraryModel.shared.refresh() }
-            else { CloudLibraryModel.shared.refreshUsage() }
+            // The Uploads list and the storage bar (bug 18); a video's sidecars land in the next reading.
+            CloudLibraryModel.shared.refresh()
             return result
         } catch {
             switch error as? CloudUploadError {
@@ -317,13 +316,27 @@ final class CloudUploader: NSObject {
     /// Deletes an upload from the cloud entirely: R2 files (main file, poster,
     /// transcript, storyboard) plus its D1 row and comments/likes/view events.
     /// Irreversible - the share link 404s immediately after.
-    func deleteFromCloud(uploadID: String) async throws {
+    /// Deletes the upload behind `link` on the Worker in Settings. A link on another address may be this Worker under
+    /// another name (its workers.dev address beside a custom domain) or another Worker, so when this one has no such
+    /// upload, the link isn't taken for gone.
+    func deleteFromCloud(link: String) async throws {
+        guard let uploadID = CloudUploadList.uploadID(of: link) else { throw CloudUploadError.invalidURL }
+        guard try await deleteFromCloud(uploadID: uploadID)
+                || CloudUploadList.replacementID(of: link, workerBase: workerBase) != nil else {
+            throw CloudUploadError.otherWorker
+        }
+    }
+
+    /// True when the Worker had the upload; false when it says it has none (`CloudUploadList.delete`).
+    @discardableResult
+    func deleteFromCloud(uploadID: String) async throws -> Bool {
         let creds = CloudCredentialStore.shared.snapshot()
         guard creds.isConfigured else {
             throw CloudUploadError.notConfigured
         }
-        try await Self.performDelete(uploadID: uploadID, creds: creds)
+        let existed = try await Self.performDelete(uploadID: uploadID, creds: creds)
         CloudShareLinks.forget(uploadID: uploadID, worker: Self.normalizeWorkerURL(creds.workerURL))
+        return existed
     }
 
     /// The link is up and works, but an older Worker dropped its expiry.
@@ -485,29 +498,10 @@ final class CloudUploader: NSObject {
         return creds.isConfigured ? Self.normalizeWorkerURL(creds.workerURL) : nil
     }
 
-    nonisolated private static func performDelete(uploadID: String, creds: CloudCredentials) async throws {
-        let workerBase = normalizeWorkerURL(creds.workerURL)
-        let token = creds.uploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard CloudPreviewCache.isSafeID(uploadID), let url = URL(string: "\(workerBase)/api/upload/\(uploadID)") else {
-            throw CloudUploadError.invalidURL
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
-        request.timeoutInterval = 30
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-
-        let (responseData, response) = try await CloudTransport.data(for: request)
-
-        guard let http = response as? HTTPURLResponse else {
-            throw CloudUploadError.invalidResponse
-        }
-
-        guard http.statusCode == 200 else {
-            let body = String(data: responseData, encoding: .utf8) ?? ""
-            throw CloudUploadError.serverError(http.statusCode, body)
-        }
+    @discardableResult
+    nonisolated private static func performDelete(uploadID: String, creds: CloudCredentials) async throws -> Bool {
+        try await CloudUploadList.delete(uploadID: uploadID, workerBase: normalizeWorkerURL(creds.workerURL),
+                                         token: creds.uploadToken.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     // MARK: - Streaming Upload
@@ -682,7 +676,7 @@ final class CloudUploader: NSObject {
                 abort.timeoutInterval = 30
                 abort.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 _ = try? await CloudTransport.data(for: abort)
-                if completionSent { try? await performDelete(uploadID: id, creds: creds) }
+                if completionSent { _ = try? await performDelete(uploadID: id, creds: creds) }
             }
             throw error
         }

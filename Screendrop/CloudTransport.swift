@@ -176,6 +176,9 @@ nonisolated enum CloudTransport {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         if let resourceTimeout { config.timeoutIntervalForResource = resourceTimeout }
+        #if DEBUG
+        if CloudCheckSeam.isOn, let worker = CloudCheckSeam.worker { config.protocolClasses = [worker] }
+        #endif
         return URLSession(configuration: config)
     }
 
@@ -316,3 +319,25 @@ nonisolated final class CloudResponseTransfer: NSObject, URLSessionDataDelegate,
         continuation = nil
     }
 }
+
+#if DEBUG
+/// scripts/check-cloud-links.swift's way in, compiled only into Debug builds. On only when its script starts the
+/// process with SUKUSHO_CLOUD_CHECK_HOME naming the throwaway home under /private/tmp it also gives the process
+/// (CFFIXED_USER_HOME), so Sukusho Dev, whose home is the real one, never turns it on. While on, the Keychain is a
+/// dictionary in memory, and `worker`, the check's stand-in Worker, answers every Cloud request.
+nonisolated enum CloudCheckSeam {
+    static let isOn: Bool = {
+        guard let home = ProcessInfo.processInfo.environment["SUKUSHO_CLOUD_CHECK_HOME"], home.hasPrefix("/private/tmp/") else {
+            return false
+        }
+        let fixed = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path
+        return fixed == URL(fileURLWithPath: home).resolvingSymlinksInPath().path
+    }()
+
+    /// The stand-in Worker, a URLProtocol the check sets before its first request.
+    nonisolated(unsafe) static var worker: AnyClass?
+
+    /// Account → value, label, creation date.
+    nonisolated(unsafe) static var keychain: [String: (value: String, label: String, created: Date)] = [:]
+}
+#endif

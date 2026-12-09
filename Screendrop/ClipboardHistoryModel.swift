@@ -99,7 +99,7 @@ final class ClipboardHistoryModel {
             // Only a name the user gave it: a copy keeps its own title otherwise (bug 13).
             let name = row.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
             return LinkedCapture(id: row.id.uuidString, path: row.url.standardizedFileURL.path, savedAt: row.librarySavedAt,
-                                 name: name?.isEmpty == false ? name : nil)
+                                 name: name?.isEmpty == false ? name : nil, cloudURL: row.cloudURL)
         }
     }
 
