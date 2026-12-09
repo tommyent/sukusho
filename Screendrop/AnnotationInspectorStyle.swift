@@ -452,6 +452,8 @@ struct InspectorIconButton: View {
     let systemName: String
     let help: String
     var role: ButtonRole? = nil
+    /// In place of the quiet gray, as the Library's filled star has.
+    var tint: Color? = nil
     let action: () -> Void
 
     var body: some View {
@@ -461,7 +463,7 @@ struct InspectorIconButton: View {
                 .frame(width: 24, height: 24)
                 .contentShape(Circle())
         }
-        .buttonStyle(InspectorIconButtonStyle())
+        .buttonStyle(InspectorIconButtonStyle(tint: tint))
         .help(help)
         .accessibilityLabel(help)
     }
@@ -488,13 +490,14 @@ struct PresetBarIconButton: View {
 }
 
 private struct InspectorIconButtonStyle: ButtonStyle {
+    var tint: Color? = nil
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(configuration.role == .destructive ? Palette.record
-                             : isEnabled && (isHovering || configuration.isPressed) ? Color.primary : Color.secondary)
+                             : tint ?? (isEnabled && (isHovering || configuration.isPressed) ? Color.primary : Color.secondary))
             .background {
                 Circle().fill(Color.primary.opacity(
                     isEnabled ? (configuration.isPressed ? 0.12 : isHovering ? 0.08 : 0) : 0

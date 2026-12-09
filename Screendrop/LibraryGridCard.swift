@@ -321,7 +321,7 @@ struct LibraryGridCaption<Title: View>: View {
                     Button(action: saveAction) {
                         Image(systemName: LibrarySaveStar.symbol(isSaved: isSaved))
                             .font(.system(size: 11, weight: hoveringStar ? .semibold : .regular))
-                            .foregroundStyle(hoveringStar ? Color.primary : Color.secondary)
+                            .foregroundStyle(LibrarySaveStar.tint(isSaved: isSaved) ?? (hoveringStar ? Color.primary : Color.secondary))
                             .libraryRaisedIcon()
                             .frame(width: 22, height: 22)
                             .contentShape(Rectangle())

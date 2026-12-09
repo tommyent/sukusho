@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 
 /// What the Library offers for a capture or a clip: the inspector's action at the end of the kind row (sd-k8xx), Send
@@ -15,6 +16,9 @@ import Testing
         #expect(!LibraryInspectorShelfAction.trash(busy: true).isEnabled)
         #expect(!LibraryInspectorShelfAction.star(isSaved: true, busy: true).isEnabled)
         #expect(!LibraryInspectorShelfAction.star(isSaved: false, busy: true).isEnabled)
+        // The owner, 2026-12-09: the filled star is the system yellow; the outline keeps the quiet gray.
+        #expect(LibrarySaveStar.tint(isSaved: true) == .yellow)
+        #expect(LibrarySaveStar.tint(isSaved: false) == nil)
     }
 
     private static func clip(_ kind: ClipboardEntryKind, _ text: String? = nil, image: String? = nil) -> ClipboardEntry {

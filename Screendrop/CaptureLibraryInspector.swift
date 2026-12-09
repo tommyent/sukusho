@@ -12,7 +12,8 @@ struct InspectorShelfButtons: View {
     var body: some View {
         HStack(spacing: 2) {
             ForEach([LibraryInspectorShelfAction.star(isSaved: isSaved, busy: busy), .trash(busy: busy, help: trashHelp)], id: \.symbol) { action in
-                InspectorIconButton(systemName: action.symbol, help: action.help, role: action.isDestructive ? .destructive : nil) {
+                InspectorIconButton(systemName: action.symbol, help: action.help, role: action.isDestructive ? .destructive : nil,
+                                    tint: action.isDestructive ? nil : LibrarySaveStar.tint(isSaved: isSaved)) {
                     if action.isDestructive { trash() } else { star() }
                 }
                 .disabled(!action.isEnabled)

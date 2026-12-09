@@ -565,7 +565,7 @@ struct LibraryListRightRail: View {
                         Button(action: onMoveToSaved) {
                             Image(systemName: LibrarySaveStar.symbol(isSaved: marks.showsSavedStar))
                                 .font(.system(size: 12, weight: hoveringStar ? .semibold : .regular))
-                                .foregroundStyle(hoveringStar ? Color.primary : Color.secondary)
+                                .foregroundStyle(LibrarySaveStar.tint(isSaved: marks.showsSavedStar) ?? (hoveringStar ? Color.primary : Color.secondary))
                                 .frame(width: 20, height: 20)
                                 .contentShape(Rectangle())
                         }
