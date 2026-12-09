@@ -39,6 +39,10 @@ extension CloudShareLinks {
         shown(url, uploadID: uploadID, encrypted: encrypted, context: liveContext)
     }
 
+    static func shown(_ upload: CloudUpload) -> (link: String, missingKey: Bool) {
+        shown(upload, context: liveContext)
+    }
+
     private static var liveContext: Context {
         Context(worker: CloudUploader.shared.workerBase, sealed: CloudSealedUploads(), keys: .live,
                 unsavedKey: { unsavedKeys[$0] }, isEncrypted: CloudLibraryModel.shared.isEncrypted)

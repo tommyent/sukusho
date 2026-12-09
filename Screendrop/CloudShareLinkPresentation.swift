@@ -39,6 +39,16 @@ enum CloudShareLinks {
         return (CloudShareSeal.withoutFragment(url), needsKey)
     }
 
+    /// An upload as the Uploads page's Copy Link hands it out.
+    static func item(_ upload: CloudUpload) -> Item { (upload.url, upload.id, upload.encrypted == true) }
+
+    /// The Uploads inspector's Link row: what Copy Link copies, the key included when this Mac has it, or the bare
+    /// address and a note that it's missing, as the Comments and Likes inspectors show it (bug 17).
+    static func shown(_ upload: CloudUpload, context: Context) -> (link: String, missingKey: Bool) {
+        let item = item(upload)
+        return shown(item.url, uploadID: item.uploadID, encrypted: item.encrypted, context: context)
+    }
+
     static func prune(keeping uploadIDs: Set<String>, worker: String?, listedSince: Date,
                       keys: CloudShareKeys, sealed: CloudSealedUploads) {
         guard let origin = worker.flatMap(CloudShareID.origin(of:)) else { return }

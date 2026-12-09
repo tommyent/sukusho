@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 
@@ -109,6 +110,39 @@ struct CloudLinksTests {
         let complete = try await CloudUploadList.list(workerBase: Self.worker, token: "t", received: false,
                                                       session: LinksURLProtocol.session)
         #expect(complete.map(\.id) == ["shot2"])
+    }
+
+    // MARK: Bug 17
+
+    /// The Uploads inspector's Link row shows what Copy Link copies: a sealed link with its key, and without one
+    /// when this Mac doesn't have it, saying so.
+    @Test func theUploadsInspectorShowsTheLinkCopyLinkCopies() throws {
+        let suite = "sukusho.cloud-links-tests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var items: [String: String] = [:]
+        let keys = CloudShareKeys(read: { items[$0] }, write: { items[$0] = $1; _ = $2; return true },
+                                  delete: { items[$0] = nil }, list: { [] })
+        let context = CloudShareLinks.Context(worker: Self.worker, sealed: CloudSealedUploads(defaults: defaults), keys: keys,
+                                              unsavedKey: { _ in nil }, isEncrypted: { _ in false })
+        let key = CloudShareSeal.encodedKey(SymmetricKey(data: Data(repeating: 3, count: 32)))
+        #expect(keys.save(key, for: try #require(CloudShareID(worker: Self.worker, uploadID: "sealed1"))))
+        func upload(_ id: String, encrypted: Bool) throws -> CloudUpload {
+            try CloudUploadList.decodeUpload(Data(#"""
+                {"id":"\#(id)","url":"\#(Self.worker)/\#(id)","filename":"a.png","mediaType":"image",
+                 "createdAt":"2026-12-01T10:00:00Z","encrypted":\#(encrypted)}
+                """#.utf8))
+        }
+        for (upload, missing) in [(try upload("sealed1", encrypted: true), false), (try upload("sealed2", encrypted: true), true),
+                                  (try upload("plain1", encrypted: false), false)] {
+            var warned = 0
+            let copied = CloudShareLinks.links([CloudShareLinks.item(upload)], context: context) { warned += $0 }
+            let shown = CloudShareLinks.shown(upload, context: context)
+            #expect(shown.link == copied.first)
+            #expect(shown.missingKey == missing && warned == (missing ? 1 : 0))
+        }
+        #expect(CloudShareLinks.shown(try upload("sealed1", encrypted: true), context: context).link
+                    == Self.worker + "/sealed1#" + key)
     }
 
     @Test func aDeleteTheWorkerRefusesStillFails() async {

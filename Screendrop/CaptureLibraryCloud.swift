@@ -256,7 +256,7 @@ final class CloudLibraryModel {
 
     func copyLinks(_ uploads: [CloudUpload]) {
         guard !uploads.isEmpty else { return }
-        CloudShareLinks.copy(uploads.map { ($0.url, $0.id, $0.encrypted == true) }, feedback: CaptureLibraryModel.shared.actionFeedback)
+        CloudShareLinks.copy(uploads.map(CloudShareLinks.item), feedback: CaptureLibraryModel.shared.actionFeedback)
     }
 
     /// Whether the Worker says this upload is sealed, so a link without its key needs a warning.
@@ -1349,7 +1349,15 @@ struct CloudUploadInspector: View {
                     VStack(alignment: .leading, spacing: InspectorMetrics.headerSpacing) {
                         sectionTitle("Information")
                         VStack(spacing: InspectorMetrics.rowSpacing) {
-                            if !upload.isReceived { detailRow("Link", value: upload.url) }
+                            if !upload.isReceived {
+                                let link = CloudShareLinks.shown(upload)
+                                detailRow("Link", value: link.link)
+                                if link.missingKey {
+                                    Label("Key unavailable", systemImage: "key.slash").font(.system(size: 12)).foregroundStyle(.orange)
+                                        .frame(maxWidth: .infinity, alignment: .trailing)
+                                        .help("Check the Worker in Settings and copy the link on the Mac that shared the upload.")
+                                }
+                            }
                             detailRow(upload.isReceived ? "Received" : "Uploaded", value: upload.createdAt.formatted(date: .abbreviated, time: .shortened))
                             if upload.isVideo, let duration = upload.duration {
                                 detailRow("Duration", value: CloudUploadText.duration(duration))
