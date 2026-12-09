@@ -36,7 +36,7 @@ nonisolated struct RexAgent: Sendable, Equatable, Identifiable, Codable {
     }
 
     var stateName: String {
-        state == "blocked" ? "Waiting for You" : state.capitalized
+        state == "blocked" ? "Waiting for you" : state.capitalized
     }
 
     /// Where it runs, for a sentence: "this Mac" or the host's label.

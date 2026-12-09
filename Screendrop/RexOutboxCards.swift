@@ -53,6 +53,7 @@ struct RexOutboxCard: View {
     @State private var draft: String
     @State private var isSending = false
     @FocusState private var isEditing: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     init(send: RexHeldSend, outbox: RexOutbox, editing: Bool = false, standInForGlass: Color? = nil) {
         self.send = send
@@ -168,12 +169,11 @@ struct RexOutboxCard: View {
             .onDisappear { outbox.editing.remove(send.id) }
             .padding(.horizontal, DS.Space.m)
             .padding(.vertical, DS.Space.s)
-            .background(.primary.opacity(isEditing || editing ? 0.08 : 0.04), in: .rect(cornerRadius: DS.Radius.m))
-            .overlay {
-                if isEditing || editing {
-                    RoundedRectangle(cornerRadius: DS.Radius.m).strokeBorder(Palette.accent, lineWidth: 1)
-                }
-            }
+            // The app's own field, a shade deeper while it's being changed, with no focus ring (sd-b5n1).
+            .focusEffectDisabled()
+            .background(isEditing || editing ? InspectorControlPalette.selectionFill(for: colorScheme)
+                                             : InspectorControlPalette.trackFill(for: colorScheme),
+                        in: .rect(cornerRadius: DS.Radius.m, style: .continuous))
             .help("Click to change the message")
     }
 

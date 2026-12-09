@@ -734,21 +734,13 @@ struct CaptureNameField: View {
 
 /// The right-click menu's Send to Rex…: the list of agents, on the card the menu was opened on.
 enum LibraryRexAgents {
-    private static var shown: NSPopover?
-
-    static func show(on card: NSView, send: @escaping (RexAgent) -> Void) {
-        shown?.close()
-        let popover = NSPopover()
-        popover.behavior = .transient
-        let host = NSHostingController(rootView: LibraryRexAgentList { [weak popover] agent in
-            popover?.close()
-            send(agent)
-        })
-        host.sizingOptions = .preferredContentSize
-        popover.contentViewController = host
-        // Under the card, as the editor's and the circle's lists open under their buttons.
-        popover.show(relativeTo: card.bounds, of: card, preferredEdge: card.isFlipped ? .maxY : .minY)
-        shown = popover
+    static func show(on card: NSView?, send: @escaping (RexAgent) -> Void) {
+        RexAgentPanel.shared.show(on: card, destination: .app) {
+            LibraryRexAgentList { agent in
+                RexAgentPanel.shared.close()
+                send(agent)
+            }
+        }
     }
 }
 
@@ -757,32 +749,31 @@ enum LibraryRexAgents {
 struct LibraryRexButton: View {
     let pictures: [CaptureLibraryItem]
     let diameter: CGFloat
-    @Bindable private var model = CaptureLibraryModel.shared
-    @State private var showsAgents = false
+    @State private var anchor = RexAnchor()
 
     var body: some View {
-        Button { showsAgents = true } label: {
+        Button {
+            LibraryRexAgents.show(on: anchor.view) { CaptureLibraryModel.shared.sendToRex(pictures, to: $0) }
+        } label: {
             RexToolbarLabel()
                 .frame(width: diameter, height: diameter)
                 .contentShape(Circle())
+                .background(RexAnchorProbe(anchor: anchor))
         }
         .buttonStyle(.plain)
         .help(pictures.count == 1 ? "Send to Rex" : "Send \(pictures.count) pictures to Rex")
-        .popover(isPresented: $showsAgents, arrowEdge: .bottom) {
-            RexAgentPicker(message: $model.rexMessage, busy: model.rexBusy) { agent in
-                showsAgents = false
-                model.sendToRex(pictures, to: agent)
-            }
-        }
     }
 }
 
-private struct LibraryRexAgentList: View {
+/// The list with the Library's own busy reason, read as it changes, and its message, or `message` for the Agent
+/// Prompt circle's own.
+struct LibraryRexAgentList: View {
     @Bindable private var model = CaptureLibraryModel.shared
+    var message: Binding<String>?
     let send: (RexAgent) -> Void
 
     var body: some View {
-        RexAgentPicker(message: $model.rexMessage, busy: model.rexBusy, onSend: send)
+        RexAgentPicker(message: message ?? $model.rexMessage, busy: model.rexBusy, onSend: send)
     }
 }
 

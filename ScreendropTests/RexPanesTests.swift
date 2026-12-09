@@ -1,5 +1,6 @@
 // Send to Rex without Rex: a stand-in `rex` (a shell script that answers with Rex's own JSON, as rex
 // 1.0.2-preview.2 printed it, and writes down how it was called) stands where the real command would.
+import CoreGraphics
 import Foundation
 import Testing
 
@@ -990,5 +991,26 @@ import Testing
         try await outbox.sendNow(held.id)
         #expect(outbox.sends.isEmpty)
         #expect(try Self.typed(try calls()) == [#"input paste "after""#, #"input key "enter""#])
+    }
+
+    @Test func anAgentWaitingOnAnAnswerSaysSoInSentenceCase() {
+        let agent = { (state: String) in RexAgent(host: nil, session: "s", block: "b", title: "", app: "codex", state: state) }
+        #expect(agent("blocked").stateName == "Waiting for you")
+        #expect(agent("working").stateName == "Working")
+    }
+
+    /// The list opens under what was clicked, as a popover did, and stays on the screen at its edges (sd-b5n1).
+    @Test func theAgentListOpensUnderItsAnchorAndStaysOnScreen() {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 875), size = CGSize(width: 340, height: 300)
+        // Centered under a button in the middle of the screen, 4 pt below it.
+        #expect(CommandPalettePanel.place(size: size, under: NSRect(x: 700, y: 600, width: 40, height: 30), visible: screen)
+            == NSRect(x: 550, y: 296, width: 340, height: 300))
+        // A card at the right edge: moved in, 8 pt from the edge.
+        #expect(CommandPalettePanel.place(size: size, under: NSRect(x: 1400, y: 600, width: 40, height: 30), visible: screen).maxX == 1432)
+        // A card near the bottom: over it, where there's room.
+        #expect(CommandPalettePanel.place(size: size, under: NSRect(x: 700, y: 100, width: 40, height: 30), visible: screen).minY == 134)
+        // Taller than the screen: its top, with the title, stays on it.
+        #expect(CommandPalettePanel.place(size: CGSize(width: 340, height: 900), under: NSRect(x: 700, y: 400, width: 40, height: 30),
+                                          visible: screen).maxY == 867)
     }
 }

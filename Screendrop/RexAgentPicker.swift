@@ -14,6 +14,7 @@ struct RexAgentPicker: View {
 
     @State private var pickedID: RexAgent.ID?
     @FocusState private var isMessageFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     /// `picked` and `list` are for drawings: in the app nothing is picked and the list is the shared one.
     init(message: Binding<String>, busy: String? = nil, picked: RexAgent.ID? = nil, list: RexAgentList? = nil,
@@ -79,13 +80,20 @@ struct RexAgentPicker: View {
             .frame(height: RexAgentList.shownHeight(of: list.rows, limit: listLimit))
             HStack(alignment: .bottom, spacing: DS.Space.m) {
                 // Return sends, as it does in the agent's own prompt; Option-Return starts a new line.
+                // The app's own field, as the inspectors draw theirs: no system bezel or focus ring (sd-b5n1).
                 TextField("Message", text: $message, prompt: Text("Message (optional)"), axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
+                    .font(DS.TypeScale.body)
                     .lineLimit(1...4)
                     .focused($isMessageFocused)
+                    .focusEffectDisabled()
                     .onSubmit(send)
+                    .padding(.horizontal, DS.Space.m)
+                    .padding(.vertical, 6)
+                    .frame(minHeight: InspectorMetrics.controlHeight)
+                    .inspectorField(height: nil, cornerRadius: 7)
                 Button("Send", action: send)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(RexSendButtonStyle())
                     .disabled(picked == nil || busy != nil)
                     .help(busy ?? (picked == nil
                         ? "Pick an agent first"
@@ -199,30 +207,6 @@ struct RexToolbarLabel: View {
                 .padding(.horizontal, 6)
         }
     }
-}
-
-/// Where a toolbar button is drawn, to tell whether it's on screen: one the toolbar had no room for sits in its
-/// overflow (») menu, and a popover attached to it has nothing to open from.
-final class ToolbarButtonPlace {
-    fileprivate weak var view: NSView?
-
-    var isOnScreen: Bool {
-        guard let view, view.window != nil, !view.isHiddenOrHasHiddenAncestor else { return false }
-        return !view.visibleRect.isEmpty
-    }
-}
-
-/// Put behind a toolbar button's label, to keep its `ToolbarButtonPlace`.
-struct ToolbarButtonPlaceProbe: NSViewRepresentable {
-    let place: ToolbarButtonPlace
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        place.view = view
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) { place.view = view }
 }
 
 extension CaptureTextFeedbackPresenter {

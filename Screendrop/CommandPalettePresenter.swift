@@ -266,7 +266,8 @@ final class CommandPalettePresenter {
         panel.makeFirstResponder(field)
     }
 
-    private static func field(in view: NSView?) -> NSTextField? {
+    /// The first editable field in `view`, as SwiftUI draws a TextField.
+    static func field(in view: NSView?) -> NSTextField? {
         guard let view else { return nil }
         if let field = view as? NSTextField, field.isEditable { return field }
         return view.subviews.lazy.compactMap { field(in: $0) }.first

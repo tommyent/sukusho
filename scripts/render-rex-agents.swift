@@ -83,7 +83,7 @@ struct RenderRexAgents {
     /// one under the button, or under the toolbar's end); with it in the overflow menu, that menu's item is chosen.
     @MainActor static func toolbar(width: CGFloat, icon: NSImage?, uploadTitle: String, dark: Bool)
         -> (png: Data?, overflowed: Int, rex: String) {
-        let place = ToolbarButtonPlace()
+        let place = RexAnchor()
         var opened = "nothing"
         let content = Color(nsColor: .windowBackgroundColor)
             .frame(width: width, height: 20)
@@ -106,7 +106,7 @@ struct RenderRexAgents {
                         opened = place.isOnScreen ? "the list under the button" : "the list under the toolbar's end"
                     } label: {
                         RexToolbarLabel(icon: icon)
-                            .background(ToolbarButtonPlaceProbe(place: place))
+                            .background(RexAnchorProbe(anchor: place))
                     }
                     .help("Send to Rex")
                     InspectorToolbarToggle(isPresented: false, floatingChrome: true,
@@ -264,15 +264,26 @@ struct RenderRexAgents {
     /// The Library inspector's top, mocked at its ideal 280 pt: the real hide button and the real Send to Rex button,
     /// placed as CaptureLibraryView places them with the floating chrome's fallback metrics, above a stand-in for the
     /// selected picture's thumbnail (the real inspector needs the Library's data, and its glass doesn't draw here).
-    @MainActor static func inspector(dark: Bool, out: URL) -> Bool {
+    /// The kind row ends in the real icon button for `shelf`, as CaptureLibraryInspector's header draws it (sd-k8xx).
+    @MainActor static func inspectorMock(dark: Bool, shelf: LibraryInspectorShelfAction = .init(isSaved: true, busy: false))
+        -> some View {
         let metrics = GlassWindowButtonMetrics.fallback
-        let view = VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 14) {
             RoundedRectangle(cornerRadius: 11)
                 .fill(LinearGradient(colors: [.teal, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing))
                 .aspectRatio(1.45, contentMode: .fit)
                 .overlay { Text("Selected picture (stand-in)").font(.system(size: 12)).foregroundStyle(.white) }
-            Text("Screenshot 2026-12-09 at 5.31 AM").font(DS.TypeScale.inspectorTitle)
-            Text("PNG Image").font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Screenshot 2026-12-09 at 5.31 AM").font(DS.TypeScale.inspectorTitle)
+                HStack(spacing: 8) {
+                    Text("Screenshot").font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    InspectorIconButton(systemName: shelf.symbol, help: shelf.help,
+                                        role: shelf.isDestructive ? .destructive : nil) {}
+                        .disabled(!shelf.isEnabled)
+                }
+            }
+            Text("The next section (stand-in) starts here.").font(.caption).foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 16)
         .padding(.top, 52)
@@ -289,11 +300,115 @@ struct RenderRexAgents {
                 .padding(.top, metrics.topInsideFloatingPane)
                 .padding(.trailing, metrics.paneTrailingInset)
         }
+    }
+
+    /// The inspector for a saved capture (the trash can), one that isn't saved (a star), and a saved one while the
+    /// Library is busy (the trash, off), side by side.
+    @MainActor static func inspector(dark: Bool, out: URL) -> Bool {
+        let view = HStack(alignment: .top, spacing: 20) {
+            inspectorMock(dark: dark, shelf: .init(isSaved: true, busy: false))
+            inspectorMock(dark: dark, shelf: .init(isSaved: false, busy: false))
+            inspectorMock(dark: dark, shelf: .init(isSaved: true, busy: true))
+        }
         .padding(20)
         .background(dark ? Color(white: 0.08) : Color(white: 0.80))
         guard let png = png(view, dark: dark) else { return false }
-        try? png.write(to: out.appendingPathComponent("9-inspector-send-to-rex-\(dark ? "dark" : "light").png"))
+        try? png.write(to: out.appendingPathComponent("11-inspector-kind-row-\(dark ? "dark" : "light").png"))
         return true
+    }
+
+    static let themes: [(name: String, light: AppTheme, dark: AppTheme)] = [
+        ("glass", .glassLight, .glassDark), ("classic", .classicLight, .classicDark), ("chip", .chipLight, .chipDark),
+    ]
+
+    /// A theme's ground as the Library shows it: Glass's picture, blurred and dimmed, else the workspace colour.
+    @MainActor static func ground(_ theme: AppTheme) -> some View {
+        ZStack {
+            if theme.chrome.glass, let backdrop = theme.ground.backdrop,
+               let picture = NSImage(contentsOfFile: "Screendrop/Glass\(theme.isDark ? "Dark" : "Light").heic") {
+                Image(nsImage: picture).resizable().aspectRatio(contentMode: .fill)
+                    .blur(radius: backdrop.blur).overlay(Color.black.opacity(backdrop.dim))
+            } else {
+                theme.ground.workspace.color
+            }
+        }
+        .clipped()
+    }
+
+    /// The list as RexAgentPanel shows it, on the theme's panel surface, an agent picked and a message typed.
+    @MainActor static func themedList(_ theme: AppTheme, message: String, hosts: [RexAgentList.Host] = thirteen) -> some View {
+        RexAgentPicker(message: .constant(message), picked: thirteen[0].agents[1].id,
+                       list: RexAgentList(rex: { nil }, hosts: hosts)) { _ in }
+            .themedPanelSurface()
+            .environment(\.appearanceThemeID, theme.id)
+    }
+
+    /// The window server's shadow under the panel, which a drawing made here doesn't have: a SwiftUI one stands in.
+    static func standInShadow(_ theme: AppTheme) -> Color { .black.opacity(theme.isDark ? 0.55 : 0.28) }
+
+    /// A screen `screen` big (top-left origin, as SwiftUI lays it out) with `around` on it, and the list where
+    /// RexAgentPanel puts it against `anchor`: CommandPalettePanel.place, in AppKit's bottom-up screen space.
+    @MainActor static func anchored(_ theme: AppTheme, screen: CGSize, anchor: CGRect, around: some View,
+                                    hosts: [RexAgentList.Host] = thirteen) -> some View {
+        let list = themedList(theme, message: "", hosts: hosts)
+        let measure = NSHostingView(rootView: list)
+        measure.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        measure.sizingOptions = [.intrinsicContentSize]
+        let size = measure.fittingSize
+        let up = CGRect(x: anchor.minX, y: screen.height - anchor.maxY, width: anchor.width, height: anchor.height)
+        let placed = CommandPalettePanel.place(size: size, under: up, visible: CGRect(origin: .zero, size: screen))
+        return ZStack(alignment: .topLeading) {
+            ground(theme)
+            around
+            list.shadow(color: standInShadow(theme), radius: 18, y: 8)
+                .offset(x: placed.minX, y: screen.height - placed.maxY)
+        }
+        .frame(width: screen.width, height: screen.height, alignment: .topLeading)
+        .clipped()
+        .environment(\.appearanceThemeID, theme.id)
+    }
+
+    /// Send to Rex's list in Glass, Classic and Chip, light and dark (sd-b5n1): alone over the theme's ground, under
+    /// the inspector's Send to Rex button, and, near the screen's corner, over a card and moved in.
+    @MainActor static func themed(out: URL) -> Int {
+        var written = 0
+        func write(_ name: String, _ view: some View, dark: Bool) {
+            guard let png = png(view, dark: dark) else { print("could not render \(name)"); return }
+            try? png.write(to: out.appendingPathComponent("\(name).png"))
+            written += 1
+        }
+        let metrics = GlassWindowButtonMetrics.fallback
+        for (name, light, dark) in themes {
+            for theme in [light, dark] {
+                let mode = theme.isDark ? "dark" : "light"
+                WindowAppearanceStore.shared.preferences.app.theme.mode = theme.isDark ? .dark : .light
+                write("14-list-\(name)-\(mode)", themedList(theme, message: "The arrow points at the button that does nothing.")
+                    .shadow(color: standInShadow(theme), radius: 18, y: 8)
+                    .padding(40)
+                    .background(ground(theme))
+                    .environment(\.appearanceThemeID, theme.id), dark: theme.isDark)
+                // The inspector at a 820 × 720 screen's top right; its Rex button is the anchor.
+                let screen = CGSize(width: 820, height: 720), inspectorX = screen.width - 280 - 20, inspectorY: CGFloat = 20
+                let button = CGRect(x: inspectorX + 280 - metrics.paneTrailingInset - metrics.diameter,
+                                    y: inspectorY + metrics.topInsideFloatingPane, width: metrics.diameter, height: metrics.diameter)
+                write("14-anchored-inspector-button-\(name)-\(mode)", anchored(theme, screen: screen, anchor: button,
+                    around: inspectorMock(dark: theme.isDark).offset(x: inspectorX, y: inspectorY)), dark: theme.isDark)
+            }
+        }
+        // A card in the corner of a 900 × 600 screen: no room under it, so the list opens over it, moved in.
+        for theme in [AppTheme.classicLight, .glassDark] {
+            WindowAppearanceStore.shared.preferences.app.theme.mode = theme.isDark ? .dark : .light
+            let screen = CGSize(width: 900, height: 600)
+            let card = CGRect(x: screen.width - 200 - 12, y: screen.height - 150 - 12, width: 200, height: 150)
+            let stand = RoundedRectangle(cornerRadius: 10)
+                .fill(LinearGradient(colors: [.indigo, .teal], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay { Text("Card (stand-in)").font(.system(size: 12)).foregroundStyle(.white) }
+                .frame(width: card.width, height: card.height)
+                .offset(x: card.minX, y: card.minY)
+            write("14-anchored-card-in-corner-\(theme.id)", anchored(theme, screen: screen, anchor: card, around: stand,
+                  hosts: [.init(label: nil, agents: Array(thirteen[0].agents.prefix(4)))]), dark: theme.isDark)
+        }
+        return written
     }
 
     /// More than the list shows at once: it ends halfway down an agent.
@@ -338,6 +453,10 @@ struct RenderRexAgents {
             }
         }
         print("Wrote \(written) renders to \(out.path)")
+        if CommandLine.arguments.contains("--themes") {
+            print("Wrote \(themed(out: out)) themed renders")
+            return
+        }
         if CommandLine.arguments.contains("--cards") {
             var cards = 0
             for dark in [false, true] {
