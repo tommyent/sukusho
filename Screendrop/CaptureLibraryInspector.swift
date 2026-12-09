@@ -103,15 +103,13 @@ struct CaptureLibraryInspector: View {
                     } else if item.hasEdits {
                         statusBadge("Edited", symbol: "slider.horizontal.3")
                     }
-                }
-                if item.isSaved {
-                    InspectorActionButton("Move to Trash…", systemImage: "trash", role: .destructive) {
-                        model.deleteSelection([.capture(item)])
+                    Spacer(minLength: 0)
+                    // The owner, 2026-12-09: the trash belongs at the end of this row, as an icon.
+                    let shelf = LibraryInspectorShelfAction(isSaved: item.isSaved, busy: model.isBusy)
+                    InspectorIconButton(systemName: shelf.symbol, help: shelf.help, role: shelf.isDestructive ? .destructive : nil) {
+                        if item.isSaved { model.deleteSelection([.capture(item)]) } else { model.moveToSaved() }
                     }
-                    .disabled(model.isBusy)
-                } else {
-                    InspectorActionButton("Move to Saved", systemImage: "star") { model.moveToSaved() }
-                        .disabled(model.isBusy)
+                    .disabled(!shelf.isEnabled)
                 }
             }
         }
