@@ -53,6 +53,64 @@ struct CloudLinksTests {
         try await CloudUploadList.delete(uploadID: "live1", workerBase: Self.worker, token: "t", session: LinksURLProtocol.session)
     }
 
+    // MARK: Bug 10
+
+    /// A screenshot's link and a clip's link whose uploads the complete list no longer has go; live ones, links on
+    /// another Worker and links added while the list was in flight stay.
+    @Test func aCompleteListDropsTheLinksItNoLongerHas() async throws {
+        let captureGone = Self.worker + "/shot1", captureLive = Self.worker + "/shot2"
+        let clipGone = Self.worker + "/clip1", clipLive = Self.worker + "/clip2"
+        let otherWorker = "https://old.example.com/shot3"
+        let listed: Set<String> = ["shot2", "clip2", "new1"]
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("CloudLinksTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try ClipboardHistoryStore(directory: directory, deviceID: "test-mac")
+        let gone = try await store.addSnippet(title: "gone", text: "a")
+        let live = try await store.addSnippet(title: "live", text: "b")
+        try await store.setCloudLink(clipGone, entry: gone, position: 0)
+        try await store.setCloudLink(clipLive, entry: live, position: 0)
+
+        let held = try await store.cloudLinkURLs().union([captureGone, captureLive, otherWorker])
+        // An upload that finishes while the list is in flight: its link isn't held, and isn't in the list either.
+        try await store.setCloudLink(Self.worker + "/late1", entry: live, position: 1)
+
+        let dropped = CloudUploadList.goneLinks(held, listed: listed, workerBase: Self.worker)
+        #expect(dropped == [captureGone, clipGone])
+        for link in dropped { try await store.removeCloudLink(link) }
+        let links = try await store.entries().reduce(into: [String: [String]]()) { $0[$1.id] = $1.cloudLinks }
+        #expect(links[gone] == [])
+        #expect(links[live] == [clipLive, Self.worker + "/late1"])
+    }
+
+    /// The refresh prunes only after `list` returns: a page that fails, or a Worker that can't list (History's
+    /// links stand in), throws first, so nothing is judged gone.
+    @Test func aPartialListPrunesNothing() async throws {
+        let page = { (ids: [String], next: Int?) in
+            let uploads = ids.map {
+                #"{"id":"\#($0)","url":"\#(Self.worker)/\#($0)","filename":"a.png","mediaType":"image","createdAt":"2026-12-01T10:00:00Z"}"#
+            }
+            return #"{"uploads":[\#(uploads.joined(separator: ","))],"next":\#(next.map(String.init) ?? "null")}"#
+        }
+        LinksURLProtocol.configure { request in
+            request.url?.query?.contains("offset=0") == true ? (200, page(["shot2"], 1)) : (500, #"{"error":"busy"}"#)
+        }
+        await #expect(throws: (any Error).self) {
+            try await CloudUploadList.list(workerBase: Self.worker, token: "t", received: false, session: LinksURLProtocol.session)
+        }
+        #expect(LinksURLProtocol.calls.count == 2)
+
+        LinksURLProtocol.configure { _ in (404, "Not found") }
+        await #expect(throws: CloudUploadError.self) {
+            try await CloudUploadList.list(workerBase: Self.worker, token: "t", received: false, session: LinksURLProtocol.session)
+        }
+
+        LinksURLProtocol.configure { _ in (200, page(["shot2"], nil)) }
+        let complete = try await CloudUploadList.list(workerBase: Self.worker, token: "t", received: false,
+                                                      session: LinksURLProtocol.session)
+        #expect(complete.map(\.id) == ["shot2"])
+    }
+
     @Test func aDeleteTheWorkerRefusesStillFails() async {
         for status in [401, 500] {
             LinksURLProtocol.configure { _ in (status, #"{"error":"no"}"#) }

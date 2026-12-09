@@ -576,6 +576,11 @@ actor ClipboardHistoryStore {
         try run("DELETE FROM clip_cloud_links WHERE url = ?", [url])
     }
 
+    /// Every clip's cloud links, for a complete Cloud list to check.
+    func cloudLinkURLs() throws -> Set<String> {
+        Set(try query("SELECT DISTINCT url FROM clip_cloud_links", []) { $0.text(0) ?? "" })
+    }
+
     func richText(for id: String) throws -> [String: Data] {
         Dictionary(uniqueKeysWithValues: try query("SELECT type, data FROM rich_text WHERE entry_id = ?", [id]) {
             ($0.text(0) ?? "", $0.data(1))

@@ -506,6 +506,16 @@ final class ScreenshotHistoryStore {
         saveMetadata()
     }
 
+    /// Clears these links from every capture that holds one, in one save.
+    func clearCloudURLs(_ links: Set<String>) {
+        var changed = false
+        for index in items.indices where items[index].cloudURL.map(links.contains) == true {
+            items[index].setLibraryCloudURL(nil)
+            changed = true
+        }
+        if changed { saveMetadata() }
+    }
+
     func recordCloudUpload(id: UUID, fileURL: URL, cloudURL: String,
                            redactions: [RecordingRedaction]?, omitsNarration: Bool) {
         // Preview uploads use the card’s ID, so fall back to the recording package’s History row.

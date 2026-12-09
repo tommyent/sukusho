@@ -332,6 +332,12 @@ nonisolated enum CloudUploadList {
         return id
     }
 
+    /// After a complete list of `workerBase`'s uploads: which of the links held before it was asked for are gone
+    /// (expired, or deleted elsewhere). A link on another Worker isn't this list's to judge.
+    static func goneLinks(_ held: Set<String>, listed: Set<String>, workerBase: String?) -> Set<String> {
+        held.filter { link in replacementID(of: link, workerBase: workerBase).map { !listed.contains($0) } ?? false }
+    }
+
     /// Whether the Uploads page lists this upload on the page for `files` or `received`. A gallery's
     /// images show inside their gallery, not on their own.
     static func isListed(_ upload: CloudUpload, files: Bool, received: Bool) -> Bool {

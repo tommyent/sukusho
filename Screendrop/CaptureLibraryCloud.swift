@@ -177,11 +177,15 @@ final class CloudLibraryModel {
                 if let owner = CloudUploader.shared.ownerAccess {
                     workerVersion = (owner.workerBase, await CloudGalleryAPI.workerVersion(workerBase: owner.workerBase))
                 }
+                // Held before the list is asked for, so a link an upload adds while it's in flight is never taken for gone.
+                let held = await Self.heldLinks()
                 let worker = CloudUploader.shared.workerBase
                 let listedSince = Date.now
                 var listed = try await CloudUploader.shared.listUploads()
-                // Only a complete list may say an upload is gone, and with it its key.
-                CloudShareLinks.prune(keeping: Set(listed.map(\.id)), worker: worker, listedSince: listedSince)
+                // Only a complete list may say an upload is gone, and with it its key and the cards' links (bug 10).
+                let listedIDs = Set(listed.map(\.id))
+                CloudShareLinks.prune(keeping: listedIDs, worker: worker, listedSince: listedSince)
+                await Self.dropLinks(CloudUploadList.goneLinks(held, listed: listedIDs, workerBase: worker))
                 if supportsGalleries, let owner = CloudUploader.shared.ownerAccess {
                     listed += try await CloudGalleryAPI.list(workerBase: owner.workerBase, token: owner.token).map(\.upload)
                 }
@@ -214,6 +218,21 @@ final class CloudLibraryModel {
                 self.usage = usage
             }
         }
+    }
+
+    /// The captures' and clips' cloud links.
+    private static func heldLinks() async -> Set<String> {
+        let clips = (try? await ClipboardMonitor.shared.store?.cloudLinkURLs()) ?? nil
+        return Set(ScreenshotHistoryStore.shared.items.compactMap(\.cloudURL)).union(clips ?? [])
+    }
+
+    /// Takes links whose upload is gone off the captures' and clips' cards; a clip's that fails goes at a later refresh.
+    private static func dropLinks(_ gone: Set<String>) async {
+        guard !gone.isEmpty else { return }
+        ScreenshotHistoryStore.shared.clearCloudURLs(gone)
+        guard let store = ClipboardMonitor.shared.store else { return }
+        for link in gone { try? await store.removeCloudLink(link) }
+        ClipboardHistoryModel.shared.refresh()
     }
 
     /// Uploads whose capture is still in History, newest first.
