@@ -245,9 +245,8 @@ final class CloudUploader: NSObject {
             }
             ScreenshotHistoryStore.shared.recordCloudUpload(id: itemID, fileURL: fileURL, cloudURL: result.url,
                                                            redactions: redactions, omitsNarration: result.omitsNarration)
-            // The Library's storage bar; a video's sidecars land in the next reading.
-            if replacingUploadID != nil { CloudLibraryModel.shared.refresh() }
-            else { CloudLibraryModel.shared.refreshUsage() }
+            // The Uploads list and the storage bar (bug 18); a video's sidecars land in the next reading.
+            CloudLibraryModel.shared.refresh()
             return result
         } catch {
             switch error as? CloudUploadError {

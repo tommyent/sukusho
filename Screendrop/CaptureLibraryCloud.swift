@@ -49,6 +49,7 @@ final class CloudLibraryModel {
     private(set) var isHistoryFallback = false
     private(set) var hasLoaded = false
     private(set) var isLoading = false
+    @ObservationIgnored private var refreshesAgain = false
     private(set) var loadError: String?
     /// The bucket's stored bytes for the storage bar; nil until known, or
     /// when the Worker predates GET /api/usage.
@@ -160,7 +161,8 @@ final class CloudLibraryModel {
     }
 
     func refresh() {
-        guard !isLoading else { return }
+        // The list out now may predate what this refresh was asked for, such as an upload: another follows it.
+        guard !isLoading else { refreshesAgain = true; return }
         guard CloudUploader.shared.isConfigured else {
             uploads = []
             hasLoaded = true
@@ -171,6 +173,10 @@ final class CloudLibraryModel {
             defer {
                 isLoading = false
                 hasLoaded = true
+                if refreshesAgain {
+                    refreshesAgain = false
+                    refresh()
+                }
             }
             do {
                 // First, so a Worker before galleries never gets asked for them.
