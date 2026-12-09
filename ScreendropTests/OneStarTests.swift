@@ -168,6 +168,35 @@ struct OneStarTests {
         #expect(ClipboardList.starChange([note], captures: [plainShot], saving: false).isEmpty)
     }
 
+    /// Bug 13: a copy of a capture the user named shows that name in the popup, on its card and in its row, and both
+    /// searches find it by it; a copy of an unnamed capture keeps its own title.
+    @Test func aCopyOfANamedCaptureShowsAndIsFoundByItsName() {
+        var named = capture("/History/named.png")
+        named.name = "Checkout bug"
+        var copy = clip(library: named.path)
+        copy.modelTitle = "A web page"
+        let linked = ClipboardList.linked([copy, clip(library: "/History/unnamed.png")], to: [named, capture("/History/unnamed.png")])
+        #expect(ClipboardList.title(of: linked[0]) == "Checkout bug")
+        #expect(ClipboardList.cardTitle(of: linked[0]) == "Checkout bug")
+        #expect(ClipboardList.gridTitle(of: linked[0]) == "Checkout bug")
+        #expect(ClipboardList.title(of: linked[1]) == "Image (1440 × 900)")
+        let query = CaptureLibraryQuery("checkout")
+        #expect(ClipboardList.popupSections(linked, filter: .all, query: query).flatMap(\.entries).map(\.id) == [copy.id])
+        #expect(ClipboardList.sections(linked, filter: .all, query: query, includesSaved: true).flatMap(\.entries).map(\.id) == [copy.id])
+    }
+
+    /// The describer leaves a copy of a Library capture alone, as its doc says: the capture has its name and text.
+    @Test func theDescriberSkipsACopyOfACapture() {
+        let shot = capture("/History/shot.png")
+        var copy = clip(library: shot.path)
+        copy.imageURL = URL(fileURLWithPath: "/Clips/copy.png")
+        var other = clip()
+        other.imageURL = URL(fileURLWithPath: "/Clips/other.png")
+        let linked = ClipboardList.linked([copy, other], to: [shot])
+        #expect(ClipboardList.nextToDescribe(linked, reads: true, describes: true)?.id == other.id)
+        #expect(ClipboardList.nextToDescribe([linked[0]], reads: true, describes: true) == nil)
+    }
+
     /// The sweep stays on the clip's own mark: a copy of a starred screenshot still ages out, as it did.
     @Test func theSweepStillRemovesALinkedClipOfAStarredCapture() async throws {
         let store = try ClipboardHistoryStore(directory: directory, deviceID: "test-mac")

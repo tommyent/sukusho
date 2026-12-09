@@ -68,7 +68,8 @@ final class ClipboardHistoryModel {
                 guard !Task.isCancelled else { return }
                 self.loaded = presented(loaded)
                 relink()
-                ClipboardDescriber.shared.update(loaded, store: store)
+                // Linked, so it leaves copies of Library captures alone.
+                ClipboardDescriber.shared.update(ClipboardList.linked(loaded, to: captures), store: store)
             } catch {
                 logger.error("Clipboard history can't be read: \(String(describing: error), privacy: .public)")
             }
@@ -95,7 +96,10 @@ final class ClipboardHistoryModel {
     private func libraryCaptures() -> [LinkedCapture] {
         ScreenshotHistoryStore.shared.items.compactMap { row in
             guard row.recordingSessionPath == nil, !row.isVideo else { return nil }
-            return LinkedCapture(id: row.id.uuidString, path: row.url.standardizedFileURL.path, savedAt: row.librarySavedAt)
+            // Only a name the user gave it: a copy keeps its own title otherwise (bug 13).
+            let name = row.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return LinkedCapture(id: row.id.uuidString, path: row.url.standardizedFileURL.path, savedAt: row.librarySavedAt,
+                                 name: name?.isEmpty == false ? name : nil)
         }
     }
 

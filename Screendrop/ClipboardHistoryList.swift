@@ -188,6 +188,16 @@ nonisolated enum ClipboardList {
         entry.isCaptureRow ? entry.capture : nil
     }
 
+    /// The image the describer reads or asks the model about next: not a copy of a Library capture, which keeps the
+    /// Library's name and text (`ClipboardDescriber`).
+    static func nextToDescribe(_ entries: [ClipboardEntry], reads: Bool, describes: Bool,
+                               skipping skipped: Set<String> = []) -> ClipboardEntry? {
+        entries.first { entry in
+            entry.kind == .image && entry.imageURL != nil && entry.capture == nil && !skipped.contains(entry.hash)
+                && ((reads && entry.readText == nil) || (describes && !entry.isDescribed))
+        }
+    }
+
     /// What ⌘., the ⌘K menu's star item and a clip's star do to the star it shows: add it (true) or take it off
     /// (false); nil for a snippet, which has none.
     static func starToggle(of entry: ClipboardEntry) -> Bool? {
@@ -238,9 +248,9 @@ nonisolated enum ClipboardList {
     static func title(of entry: ClipboardEntry, usesModelTitle: Bool = true) -> String {
         switch entry.kind {
         case .image:
-            // A ★ Saved row's capture is called as the Library calls it.
+            // A copy of a capture the user named, or a ★ Saved capture, is called as the Library calls it (bug 13).
             if let name = entry.capture?.name, !name.isEmpty { return name }
-            // The model's title, or the Library's name for a capture; plain without them.
+            // The model's title; plain without one.
             if usesModelTitle, let title = entry.modelTitle, !title.isEmpty { return title }
             return entry.pixelWidth > 0 ? "Image (\(entry.pixelWidth) × \(entry.pixelHeight))" : "Image"
         case .files:
@@ -357,6 +367,7 @@ nonisolated enum ClipboardList {
             if case .color = textForm(of: entry) { return (entry.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
             return nil
         case .image:
+            if let name = entry.capture?.name, !name.isEmpty { return name }
             if let title = entry.modelTitle, !title.isEmpty { return title }
             return imageSizeTitle(of: entry)
         case .files, .snippet:
@@ -369,7 +380,7 @@ nonisolated enum ClipboardList {
     }
 
     static func gridTitle(of entry: ClipboardEntry) -> String {
-        for candidate in [entry.title, entry.modelTitle] {
+        for candidate in [entry.capture?.name, entry.title, entry.modelTitle] {
             if let name = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
         }
         let body = (entry.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
