@@ -497,10 +497,13 @@ nonisolated struct Rex: Sendable {
         return true
     }
 
-    /// The agent's state as Rex reports it now, and when Rex last saw it change; nil with no agent in its pane.
+    /// The agent's state as Rex reports it now, and when Rex last saw it change; nil when it no longer runs in its
+    /// pane: no agent there, or another one, as when Codex is started where Claude Code was.
     func status(of agent: RexAgent) async throws -> (state: String, updated: String?)? {
-        try Self.agentStatus(try await run(
-            Self.call("program_status", host: agent.host, session: agent.session, block: agent.block))).map { ($0.state, $0.updated) }
+        guard let status = try Self.agentStatus(try await run(
+            Self.call("program_status", host: agent.host, session: agent.session, block: agent.block))),
+            status.app == agent.app else { return nil }
+        return (status.state, status.updated)
     }
 
     /// Whether Rex can read the agent's prompt, and whether it holds a draft of the owner's there. Rex 1.0.1
@@ -532,7 +535,7 @@ nonisolated struct Rex: Sendable {
 
     /// Why nothing can be sent to the agent as Rex reports it now, nil when it can take a message.
     private func refusal(now agent: RexAgent) async throws -> String? {
-        guard let status = try await status(of: agent) else { return "No agent is running in that pane anymore." }
+        guard let status = try await status(of: agent) else { return "\(agent.appName) isn’t running in that pane anymore." }
         var now = agent
         now.state = status.state
         return now.refusal

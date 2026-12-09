@@ -37,9 +37,11 @@ import Testing
             echo 'Error: connecting to Rex server: probing https://mini: connecting to API control: failed' >&2; exit 4;;
         esac; fi
         # The pane called: a file named gone-<the last part of its ID> closes it, and one named status-<that part>
-        # holds its state record, which a test changes as its agent would.
+        # holds its state record, which a test changes as its agent would; one named slow-<that part> makes the
+        # next call to that pane take a second, as a Mac far away may.
         b=; prev=; for a in "$@"; do [ "$prev" = "-b" ] && b=$a; prev=$a; done
         if [ -n "$b" ]; then
+            [ -e "$here/slow-${b##*-}" ] && { mv "$here/slow-${b##*-}" "$here/slowed-${b##*-}"; sleep 1; }
             [ -e "$here/gone-${b##*-}" ] && { echo "Error: block target $b not found" >&2; exit 3; }
             case "$*" in *" program_status") [ -e "$here/status-${b##*-}" ] && { cat "$here/status-${b##*-}"; exit 0; };; esac
         fi
@@ -101,8 +103,10 @@ import Testing
         return (Rex(command: script, pictureWait: .milliseconds(400)), calls, folder)
     }
 
+    /// The pane's agent as the list gives it: the program its pane reports.
     private static func agent(_ block: String, host: String? = nil, state: String = "idle") -> RexAgent {
-        RexAgent(host: host, session: session, block: block, title: "", app: "claude-code", state: state)
+        let app = [codex: "codex", turning: "codex", failed: "grok"][block] ?? "claude-code"
+        return RexAgent(host: host, session: session, block: block, title: "", app: app, state: state)
     }
 
     /// What each call to a pane was: its method and, for input and write, what it carried.
@@ -431,7 +435,7 @@ import Testing
             try await rex.send(pictures: ["/tmp/shot.png"], text: "hello", to: Self.agent(Self.asking))
         }
         await #expect(throws: Rex.Failure("It stopped with an error.")) { try await rex.send(text: "hello", to: Self.agent(Self.failed)) }
-        await #expect(throws: Rex.Failure("No agent is running in that pane anymore.")) {
+        await #expect(throws: Rex.Failure("Claude Code isn’t running in that pane anymore.")) {
             try await rex.send(text: "hello", to: Self.agent(Self.shell))
         }
         #expect(try Self.steps(try calls()) == ["program_status", "program_status", "program_status"])
@@ -512,8 +516,9 @@ import Testing
 
     /// Sets a pane's state record as its agent would: its state, and Rex's stamp of when it changed. Without a
     /// state, the pane has no agent.
-    private static func set(_ block: String, _ state: String?, at stamp: String = "", in folder: URL) throws {
-        let record = state.map { #"{"state":"\#($0)","app":"claude-code","updated_at":"\#(stamp)"}"# } ?? ""
+    private static func set(_ block: String, _ state: String?, at stamp: String = "", app: String = "claude-code",
+                            in folder: URL) throws {
+        let record = state.map { #"{"state":"\#($0)","app":"\#(app)","updated_at":"\#(stamp)"}"# } ?? ""
         try Data(#"{"records":[\#(record)]}"#.utf8).write(to: folder.appendingPathComponent("status-" + block.split(separator: "-").last!))
     }
 
@@ -733,5 +738,74 @@ import Testing
         #expect(try Self.typed(try calls()).filter { $0.hasPrefix("write") } == [
             #"write "\u{1B}[200~first\u{1B}[201~""#, #"write "\u{1B}[200~second\u{1B}[201~""#,
         ])
+    }
+
+    @Test @MainActor func aSendGoesOnlyToTheAgentItWasSentTo() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let told = Told()
+        let outbox = Self.outbox(rex, told)
+        try Self.set(Self.ready, "working", at: "1", in: folder)
+        try await outbox.submit(RexHeldSend(agent: Self.agent(Self.ready), message: "for Claude"))
+
+        // Claude Code quits and Codex starts in its pane: the send isn't Codex's, now or with Send Now.
+        try Self.set(Self.ready, "idle", at: "2", app: "codex", in: folder)
+        await Self.tick(outbox)
+        #expect(outbox.sends.map(\.waitingFor) == [.agent])
+        #expect(RexWait.agent.reason(for: Self.agent(Self.ready)) == "Claude Code isn’t running in its pane.")
+        let held = try #require(outbox.sends.first)
+        await #expect(throws: Rex.Failure("Claude Code isn’t running in that pane anymore.")) { try await outbox.sendNow(held.id) }
+        #expect(try Self.typed(try calls()) == [])
+        // Claude Code back in it, done: the send goes.
+        try Self.set(Self.ready, "done", at: "3", in: folder)
+        await Self.tick(outbox)
+        #expect(outbox.sends.isEmpty && told.news.last == "sent(returnPressed: true) for Claude")
+    }
+
+    @Test @MainActor func aSendWhoseFileIsGoneEndsItsWaitUnsent() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let told = Told()
+        let agent = Self.agent(Self.ready)
+        let picture = folder.appendingPathComponent("shot.png")
+        try Data().write(to: picture)
+        let prompt = folder.appendingPathComponent("Login fails_906A6C_agent-prompt", isDirectory: true)
+        try FileManager.default.createDirectory(at: prompt, withIntermediateDirectories: true)
+        try Data().write(to: prompt.appendingPathComponent("prompt.md"))
+
+        // A recording moved to the Trash takes its Agent Prompt along; the agent would get a path to nothing.
+        for (send, file, reason) in [
+            (RexHeldSend(agent: agent, pictures: [picture], message: "look"), picture, "Its picture is gone."),
+            (RexHeldSend(agent: agent, prompt: prompt, message: "read"), prompt, "Its Agent Prompt is gone."),
+        ] {
+            let outbox = Self.outbox(rex, told)
+            try Self.set(Self.ready, "working", at: "1", in: folder)
+            try await outbox.submit(send)
+            try FileManager.default.moveItem(at: file, to: folder.appendingPathComponent("trashed " + file.lastPathComponent))
+            try Self.set(Self.ready, "done", at: "2", in: folder)
+            await Self.tick(outbox)
+            #expect(outbox.sends.map(\.waitingFor) == [.failed(reason)])
+            #expect(told.news.last == "ended \(send.message)")
+        }
+        #expect(try Self.typed(try calls()) == [])
+    }
+
+    @Test @MainActor func twoSendsStartedTogetherKeepTheirOrder() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let outbox = Self.outbox(rex, Told())
+        let agent = Self.agent(Self.ready)
+        try Self.set(Self.ready, "working", at: "1", in: folder)
+
+        // The first's read of its agent takes a second, as on a Mac far away; the second is sent meanwhile.
+        try Data().write(to: folder.appendingPathComponent("slow-000000000014"))
+        async let first: Void = outbox.submit(RexHeldSend(agent: agent, message: "first"))
+        try await Task.sleep(for: .milliseconds(300))
+        try await outbox.submit(RexHeldSend(agent: agent, message: "second"))
+        try await first
+        #expect(outbox.sends.map(\.message) == ["first", "second"])
+        try Self.set(Self.ready, "done", at: "2", in: folder)
+        await Self.tick(outbox)
+        #expect(try Self.typed(try calls()) == [#"input paste "first""#, #"input key "enter""#])
     }
 }

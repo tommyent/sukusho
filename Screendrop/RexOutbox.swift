@@ -8,7 +8,7 @@ nonisolated enum RexWait: Error, Codable, Equatable, Sendable {
     /// It waits for the owner's answer in Rex: a question, or a permission.
     case answer
     case error
-    /// No agent runs in its pane now; one started there again gets it.
+    /// Its agent doesn't run in its pane now (none does, or another); started there again, it gets it.
     case agent
     /// The owner's text in its prompt.
     case draft
@@ -48,7 +48,7 @@ nonisolated enum RexWait: Error, Codable, Equatable, Sendable {
         case .work: "It goes in once the agent is done."
         case .answer: "It’s waiting for your answer in Rex."
         case .error: "It stopped with an error."
-        case .agent: "No agent is running in its pane."
+        case .agent: "\(agent.appName) isn’t running in its pane."
         case .draft: "Send or clear the draft in its prompt."
         case .turn: "It goes after the one before it."
         case .reach: "Rex on \(agent.place) doesn’t answer."
@@ -187,7 +187,9 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
     }
 
     private func hold(_ send: RexHeldSend) {
-        sends.append(send)
+        // In the order they were made, for one agent: one sent while an older one was still being tried is held
+        // first.
+        sends.insert(send, at: sends.firstIndex { $0.agent.id == send.agent.id && $0.made > send.made } ?? sends.count)
         tell(send, .waiting)
         guard polling == nil, interval > .zero else { return }
         polling = Task {
@@ -234,6 +236,11 @@ nonisolated struct RexHeldSend: Codable, Equatable, Identifiable, Sendable {
     }
 
     private func deliver(_ send: RexHeldSend, with rex: Rex, hold: Bool) async throws -> Bool {
+        // A file gone while the send waited (a recording moved to the Trash takes its Agent Prompt along) would
+        // reach the agent as a path to nothing.
+        let files = FileManager.default
+        if let folder = send.prompt, !files.fileExists(atPath: folder.path) { throw Rex.Failure("Its Agent Prompt is gone.") }
+        if send.pictures.contains(where: { !files.fileExists(atPath: $0.path) }) { throw Rex.Failure("Its picture is gone.") }
         if let folder = send.prompt {
             return try await rex.send(prompt: folder, message: send.message, to: send.agent, hold: hold)
         }
