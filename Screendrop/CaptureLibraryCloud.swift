@@ -404,31 +404,21 @@ final class CloudLibraryModel {
         previewFetch?.fraction = fraction
     }
 
-    /// Shows the Cloud or Files page with one upload selected, as from a comment.
+    /// Shows the Cloud or Files page with one upload selected, as from a comment. As a click on its sidebar row, so it
+    /// leaves every other page, Clipboard and Snippets too, which stayed in front of it (bug 11).
     func showUpload(id: String, mediaType: String) {
         CaptureLibraryModel.shared.searchText = ""
-        CommentsLibraryModel.shared.setShown(false)
-        LikesLibraryModel.shared.setShown(false)
-        LibrarySavedModel.shared.isShown = false
-        DropZoneLibraryModel.shared.isShown = false
-        isShown = true
         // The feed's own type: the uploads list may not have loaded yet.
-        showsReceived = false
-        showsFiles = mediaType == "file"
+        CaptureLibrarySidebarSelection.show(mediaType == "file" ? .files : .cloud)
         // A gallery's image shows inside its gallery.
         selection = [uploads.first { $0.id == id }?.galleryId ?? id]
     }
 
-    /// Shows the Received page with these files selected, as from a notification.
+    /// Shows the Received page with these files selected, as from a notification, leaving every other page as
+    /// `showUpload` does.
     func showReceived(selecting ids: [String]) {
         CaptureLibraryModel.shared.searchText = ""
-        CommentsLibraryModel.shared.setShown(false)
-        LikesLibraryModel.shared.setShown(false)
-        LibrarySavedModel.shared.isShown = false
-        DropZoneLibraryModel.shared.isShown = false
-        isShown = true
-        showsFiles = false
-        showsReceived = true
+        CaptureLibrarySidebarSelection.show(.received)
         selection = Set(ids)
         refresh()
     }
