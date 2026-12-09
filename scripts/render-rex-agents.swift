@@ -81,7 +81,7 @@ struct RenderRexAgents {
     /// items AppKit put in the overflow (») menu. The floating chrome's box around the window buttons isn't drawn.
     /// Also, as the editor's button does: whether Send to Rex is on screen, and which list a click on it opens (the
     /// one under the button, or under the toolbar's end); with it in the overflow menu, that menu's item is chosen.
-    @MainActor static func toolbar(width: CGFloat, glyph: NSImage?, uploadTitle: String, dark: Bool)
+    @MainActor static func toolbar(width: CGFloat, icon: NSImage?, uploadTitle: String, dark: Bool)
         -> (png: Data?, overflowed: Int, rex: String) {
         let place = ToolbarButtonPlace()
         var opened = "nothing"
@@ -105,7 +105,7 @@ struct RenderRexAgents {
                     Button {
                         opened = place.isOnScreen ? "the list under the button" : "the list under the toolbar's end"
                     } label: {
-                        RexToolbarLabel(glyph: glyph)
+                        RexToolbarLabel(icon: icon)
                             .background(ToolbarButtonPlaceProbe(place: place))
                     }
                     .help("Send to Rex")
@@ -233,15 +233,15 @@ struct RenderRexAgents {
         }
         print("Wrote \(written) renders to \(out.path)")
         // The editor's toolbar at its narrowest (712 pt, inspector closed) and its default width (992 pt): with
-        // Rex's glyph read from this Mac's Rex app, and with none to read; with Upload, and the wider Link Copied.
-        if Rex.appGlyph == nil { print("no Rex app here: the rex-glyph toolbars show the paper plane") }
-        for (name, glyph) in [("rex-glyph", Rex.appGlyph), ("no-rex-glyph", nil)] {
+        // the Rex app's icon read from this Mac's Rex app, and without one; with Upload, and the wider Link Copied.
+        if Rex.appIcon == nil { print("no Rex app here: the rex-icon toolbars show the paper plane") }
+        for (name, icon) in [("rex-icon", Rex.appIcon), ("no-rex-icon", nil)] {
             for upload in ["Upload", "Link Copied"] {
                 // 560 pt is narrower than the editor goes, for the overflow menu's route.
                 for width: CGFloat in [560, 712, 992] {
                     for dark in [false, true] {
                         WindowAppearanceStore.shared.preferences.app.theme.mode = dark ? .dark : .light
-                        let drawn = toolbar(width: width, glyph: glyph, uploadTitle: upload, dark: dark)
+                        let drawn = toolbar(width: width, icon: icon, uploadTitle: upload, dark: dark)
                         let file = "7-toolbar-\(name)-\(upload == "Upload" ? "upload" : "link-copied")-\(Int(width))-\(dark ? "dark" : "light").png"
                         try? drawn.png?.write(to: out.appendingPathComponent(file))
                         print("\(file): \(drawn.overflowed) item(s) in the overflow menu; Send to Rex \(drawn.rex)")

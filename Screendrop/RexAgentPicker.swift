@@ -169,30 +169,27 @@ private struct RexAgentRow: View {
 }
 
 extension Rex {
-    /// Rex's own one-colour glyph, read from the installed Rex app once a launch and never copied into Sukusho;
-    /// nil without the app.
-    // shortcut: "RexieGlyph" is the name inside Rex 1.0.1's app, not a promise; if Rex renames it, the paper
-    // plane comes back, and the app's own icon (NSWorkspace.icon(forFile:)) is the next thing to try.
-    static let appGlyph: NSImage? = {
-        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.superlogical.rex"),
-              let glyph = Bundle(url: app)?.image(forResource: "RexieGlyph") else { return nil }
-        glyph.isTemplate = true
-        return glyph
-    }()
+    /// The Rex app's own icon, in colour as macOS shows it, at the toolbar's 18 pt: read from the installed Rex app
+    /// once a launch, found by its bundle ID, and never copied into Sukusho; nil without the app.
+    static let appIcon: NSImage? = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.superlogical.rex").map {
+        let icon = NSWorkspace.shared.icon(forFile: $0.path)
+        icon.size = NSSize(width: 18, height: 18)
+        return icon
+    }
 }
 
-/// Send to Rex's toolbar label: Rex's glyph alone, as the toolbar's other symbols, or with no glyph to read the
-/// paper plane and the words. A spinner takes the glyph's place while a send runs.
+/// Send to Rex's toolbar label: the Rex app's icon alone, or without the Rex app the paper plane and the words.
+/// A spinner takes the icon's place while a send runs.
 struct RexToolbarLabel: View {
-    var glyph: NSImage? = Rex.appGlyph
+    var icon: NSImage? = Rex.appIcon
     var sending = false
 
     var body: some View {
-        if let glyph {
+        if let icon {
             Label {
                 Text("Send to Rex")
             } icon: {
-                if sending { ProgressView().controlSize(.small) } else { Image(nsImage: glyph) }
+                if sending { ProgressView().controlSize(.small) } else { Image(nsImage: icon) }
             }
             .labelStyle(.iconOnly)
         } else if sending {
