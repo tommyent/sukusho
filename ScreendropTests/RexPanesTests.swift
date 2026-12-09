@@ -194,7 +194,7 @@ import Testing
         // On this Mac nothing is copied.
         let path = try await rex.place(file, for: here)
         #expect(path == file.path)
-        try await rex.send(picture: path, text: "What is wrong here?\nLook at the arrow.", to: here)
+        try await rex.send(pictures: [path], text: "What is wrong here?\nLook at the arrow.", to: here)
         let made = try calls()
         #expect(made.allSatisfy { Array($0.prefix(7)) == ["--autostart=false", "block", "call", "-s", Self.session, "-b", Self.claude] })
         // The state is read again first. The path goes as a terminal types a dropped file (Codex reads one with
@@ -222,12 +222,33 @@ import Testing
 
         // An agent that keeps the path as text: after the wait the rest follows, and the path is still readable.
         let start = ContinuousClock.now
-        try await rex.send(picture: "/tmp/shot.png", text: "", to: Self.agent(Self.codex))
+        try await rex.send(pictures: ["/tmp/shot.png"], text: "", to: Self.agent(Self.codex))
         #expect(ContinuousClock.now - start >= .milliseconds(400))
         let steps = try Self.steps(try calls())
         #expect(steps.prefix(4) == ["program_status", "draft?", "format", #"input paste "/tmp/shot.png""#])
         // With no message the picture goes alone, and Return is still pressed.
         #expect(steps.last == #"input key "enter""# && steps.filter { $0.hasPrefix("input") }.count == 2)
+    }
+
+    @Test func severalPicturesGoOneByOneInTheirOrder() async throws {
+        let (rex, calls, folder) = try Self.standIn()
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        // The stand-in's screen shows the first picture a read later and never a second one.
+        try await rex.send(pictures: ["/tmp/a 1.png", "/tmp/b.png", "/tmp/c.png"], text: "Compare them.", to: Self.agent(Self.claude))
+        let steps = try Self.steps(try calls())
+        // Each path is a paste of its own, in the order given, then the message and Return. Every path after
+        // the first starts with a space, which keeps them apart in an agent that leaves paths as text.
+        #expect(steps.filter { $0.hasPrefix("input") } == [
+            #"input paste "/tmp/a\\ 1.png""#, #"input paste " /tmp/b.png""#, #"input paste " /tmp/c.png""#,
+            #"input paste " Compare them.""#, #"input key "enter""#,
+        ])
+        // The second waits for the first to show and is waited for in turn. It never shows, so that agent
+        // keeps paths as text, and the third and the message follow at once.
+        let second = try #require(steps.firstIndex(of: #"input paste " /tmp/b.png""#))
+        let third = try #require(steps.firstIndex(of: #"input paste " /tmp/c.png""#))
+        #expect(steps[..<second].filter { $0 == "format" }.count == 4 && steps[second..<third].contains("format"))
+        #expect(steps[third...] == [#"input paste " /tmp/c.png""#, #"input paste " Compare them.""#, "program_status", #"input key "enter""#])
     }
 
     @Test func aDraftAlreadyInThePromptKeepsReturnForTheOwner() async throws {
@@ -236,7 +257,7 @@ import Testing
         // The owner left a line in that prompt: the picture and the message go in after it, and Return, which
         // would send their line too, isn't pressed.
         try Data().write(to: folder.appendingPathComponent("draft"))
-        #expect(try await rex.send(picture: "/tmp/shot.png", text: "hello", to: Self.agent(Self.claude)) == false)
+        #expect(try await rex.send(pictures: ["/tmp/shot.png"], text: "hello", to: Self.agent(Self.claude)) == false)
         let steps = try Self.steps(try calls())
         #expect(steps.prefix(2) == ["program_status", "draft?"])
         #expect(steps.filter { $0.hasPrefix("input") } == [#"input paste "/tmp/shot.png""#, #"input paste " hello""#])
@@ -309,7 +330,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         // Listed as idle a moment ago; Return now would answer its permission prompt.
         await #expect(throws: Rex.Failure("It’s waiting for your answer in Rex.")) {
-            try await rex.send(picture: "/tmp/shot.png", text: "hello", to: Self.agent(Self.asking))
+            try await rex.send(pictures: ["/tmp/shot.png"], text: "hello", to: Self.agent(Self.asking))
         }
         await #expect(throws: Rex.Failure("It stopped with an error.")) { try await rex.send(text: "hello", to: Self.agent(Self.failed)) }
         await #expect(throws: Rex.Failure("No agent is running in that pane anymore.")) {

@@ -378,29 +378,36 @@ nonisolated struct Rex: Sendable {
         return try await send(text: message.isEmpty ? line : line + " " + message, to: agent)
     }
 
-    /// Sends the agent a picture, a message or both, as if pasted into its prompt, and presses Return: true.
+    /// Sends the agent pictures, a message or both, as if pasted into its prompt, and presses Return: true.
     /// False when the prompt already held a draft, which this is added to with Return left to the owner.
-    /// `picture` is where the agent reads the file, as `place` gave it.
+    /// `pictures` are where the agent reads the files, as `place` gave them, in the order they are to arrive.
     @discardableResult
-    func send(picture: String? = nil, text: String, to agent: RexAgent) async throws -> Bool {
+    func send(pictures: [String] = [], text: String, to agent: RexAgent) async throws -> Bool {
         // Read again, right before typing: a pane listed as working may be waiting for an answer by now.
         if let refusal = try await refusal(now: agent) { throw Failure(refusal) }
         // Return would send a line the owner left in that prompt along with this, so with one there it stays
         // theirs to press. A screen that can't be read counts as an empty prompt.
         let draft = Self.holdsDraft(upToCursor: (try? await run(Self.cursorLine(of: agent))) ?? Data())
 
-        if let picture {
-            // The agent reads the file when its path is pasted, a 40 MB picture in a second. A message or a
-            // Return that arrives sooner is sent without the picture, so both wait for it to show.
-            let before = await pictures(in: agent)
-            try await input(["paste": Self.dropped(picture)], typed: Self.typedPaste(Self.dropped(picture)), to: agent)
+        // Each picture is a paste of its own. The agent reads the file when its path is pasted, a 40 MB picture
+        // in a second; a path, a message or a Return that arrives sooner goes without it, so each waits for the
+        // one before to show.
+        var shows = true
+        for (index, picture) in pictures.enumerated() {
+            // A space first keeps the paths apart where an agent leaves them as text; one that attaches takes it too.
+            let path = (index == 0 ? "" : " ") + Self.dropped(picture)
+            let before = shows ? await self.pictures(in: agent) : []
+            try await input(["paste": path], typed: Self.typedPaste(path), to: agent)
+            // An agent that didn't show one keeps paths as text, and the rest follow without the wait.
+            guard shows else { continue }
             let limit = ContinuousClock.now + pictureWait
-            while !Self.showsNewPicture(await pictures(in: agent), since: before), ContinuousClock.now < limit {
-                try await Task.sleep(for: .milliseconds(100))
-            }
+            repeat {
+                shows = Self.showsNewPicture(await self.pictures(in: agent), since: before)
+                if !shows { try await Task.sleep(for: .milliseconds(100)) }
+            } while !shows && ContinuousClock.now < limit
         }
         if !text.isEmpty {
-            let text = picture == nil ? text : " " + text
+            let text = pictures.isEmpty ? text : " " + text
             try await input(["paste": text], typed: Self.typedPaste(text), to: agent)
         }
         guard !draft else { return false }

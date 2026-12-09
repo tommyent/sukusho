@@ -689,7 +689,7 @@ private struct AnnotationEditorContent: View {
                 )
                 // The agent gets a copy of its own, never the Library's file.
                 let copy = try ClipboardFiles.withClipboardSnapshots(of: [resultURL]) { $0[0] }
-                let returnPressed = try await rex.send(picture: try await rex.place(copy, for: agent), text: message, to: agent)
+                let returnPressed = try await rex.send(pictures: [try await rex.place(copy, for: agent)], text: message, to: agent)
                 rexMessage = ""
                 CaptureTextFeedbackPresenter.shared.showSent(to: agent, returnPressed: returnPressed)
             } catch {
