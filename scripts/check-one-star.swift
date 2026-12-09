@@ -394,6 +394,21 @@ struct CheckOneStar {
         check(mixedSteps == 1 && row(pricing.id)?.librarySavedAt != nil && clip(ids.note)?.isArchived == true,
               "a mixed Remove from Saved is one Undo step (\(mixedSteps) step(s))")
 
+        // A busy Library (an export, an upload) refuses star changes, as its own menu greys them: a change that reaches
+        // a screenshot changes nothing and says why; a clip of its own still stars.
+        library.operationTitle = "Exporting…"
+        undo.removeAllActions()
+        clipboard.moveToSaved([try require(clip(ids.settingsCopy), "settings copy")])
+        wait(0.5)
+        check(row(settings.id)?.librarySavedAt == nil && clip(ids.settingsCopy)?.isArchived == false
+                && clipboard.feedback.message == "Wait for the Library to finish, then try again.",
+              "a busy Library: the copy's star stays off, and the popup says why")
+        clipboard.moveToSaved([try require(clip(ids.link), "link")])
+        try? waitUntil("the link is starred") { clip(ids.link)?.isArchived == true }
+        check(clip(ids.link)?.isArchived == true, "a busy Library: a clip of its own still stars")
+        library.operationTitle = nil
+        _ = undoAll(undo)
+
         // The Library's scan on about 550 captures: what opening the popup starts, and what it never waits for.
         let filler = pictures.appendingPathComponent("filler.png")
         try picture("Filler", .systemGray, to: filler, width: 640, height: 400)

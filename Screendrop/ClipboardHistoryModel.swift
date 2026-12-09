@@ -412,6 +412,7 @@ final class ClipboardHistoryModel {
     /// capture stars the capture instead, never itself (`ClipboardList.starChange`). One Undo for all of it.
     func moveToSaved(_ entries: [ClipboardEntry], captures: [LinkedCapture] = []) {
         let change = ClipboardList.starChange(entries, captures: captures, saving: true)
+        guard libraryTakesStars(change) else { return }
         let targets = Self.libraryTargets(change.captures)
         let captureUndo = CaptureLibraryModel.shared.saveCaptures(targets.items, screenshots: targets.screenshots)
         let ids = change.clips.map(\.id)
@@ -443,6 +444,7 @@ final class ClipboardHistoryModel {
     /// off, and its own too where it has one from before.
     func removeFromSaved(_ entries: [ClipboardEntry], captures: [LinkedCapture] = []) {
         let change = ClipboardList.starChange(entries, captures: captures, saving: false)
+        guard libraryTakesStars(change) else { return }
         let targets = Self.libraryTargets(change.captures)
         let captureUndo = CaptureLibraryModel.shared.unsaveCaptures(targets.items, screenshots: targets.screenshots)
         let marks = Dictionary(grouping: change.clips) { $0.pinnedAt! }.mapValues { $0.map(\.id) }
@@ -475,6 +477,14 @@ final class ClipboardHistoryModel {
     }
 
     /// The star on a clip's card, row or inspector.
+    /// The Library refuses star changes during an export or upload, as its own menu greys them: say so, rather than
+    /// change only the clips of a change that reaches captures.
+    private func libraryTakesStars(_ change: ClipboardList.StarChange) -> Bool {
+        guard !change.captures.isEmpty, CaptureLibraryModel.shared.isBusy else { return true }
+        feedback.show("Wait for the Library to finish, then try again.")
+        return false
+    }
+
     func toggleSaved(_ entry: ClipboardEntry) {
         switch ClipboardList.starToggle(of: entry) {
         case true?: moveToSaved([entry])
