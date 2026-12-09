@@ -8,7 +8,7 @@ nonisolated enum LibrarySavedFilter: String, CaseIterable, Identifiable, Sendabl
     var title: String {
         switch self {
         case .all: "All"
-        case .captures: "Captures"
+        case .captures: "Screenshots"
         case .clips: "Clips"
         case .recordings: "Recordings"
         }
@@ -54,8 +54,8 @@ enum LibrarySavedCard: Identifiable {
         }
     }
 
-    /// Saved captures and clips in one list, most recently saved first. Captures are screenshots, as in the
-    /// mockup's chips; Recordings are their own filter.
+    /// Saved captures and clips in one list, most recently saved first. The Screenshots chip (`.captures`) is
+    /// screenshots; Recordings are their own filter.
     static func cards(captures: [CaptureLibraryItem], clips: [ClipboardEntry], filter: LibrarySavedFilter) -> [Self] {
         let captures = captures.filter { $0.isSaved && (filter == .all || filter == (($0.isVideo) ? .recordings : .captures)) }
         let clips = filter == .all || filter == .clips ? clips.filter { $0.isArchived } : []
