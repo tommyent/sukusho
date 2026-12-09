@@ -188,6 +188,8 @@ extension CaptureLibraryModel {
     /// inspector's bar, then Move to Trash.
     func menuItems(selected count: Int) -> [LibraryMenuItem] {
         var items = CaptureLibraryAction.menu(selected: count, perform: perform)
+        // A recording's copy is never optimized, so its original is its Copy.
+        if selectedItems.allSatisfy(\.isVideo) { items.removeAll { $0.title == CaptureLibraryAction.copyOriginal.rawValue } }
         if count == 1, let item = selectedItems.first, item.isVideo,
            let export = items.firstIndex(where: { $0.title == CaptureLibraryAction.export.rawValue }) {
             items.insert(LibraryMenuItem(title: "Export as GIF…", isEnabled: !isBusy) { self.exportGIF(item) }, at: export + 1)
