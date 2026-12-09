@@ -47,11 +47,24 @@ struct CloudLinksTests {
     /// An upload the Worker no longer has (expired, or deleted from the other Mac) was already deleted.
     @Test func aDeleteTheWorkerAnswersNotFoundCountsAsDeleted() async throws {
         LinksURLProtocol.configure { _ in (404, #"{"error":"Upload not found"}"#) }
-        try await CloudUploadList.delete(uploadID: "gone1", workerBase: Self.worker, token: "t", session: LinksURLProtocol.session)
+        let gone = try await CloudUploadList.delete(uploadID: "gone1", workerBase: Self.worker, token: "t", session: LinksURLProtocol.session)
+        #expect(!gone, "the Worker didn't have it")
         #expect(LinksURLProtocol.calls == ["DELETE /api/upload/gone1"])
 
         LinksURLProtocol.configure { _ in (200, #"{"deleted":true}"#) }
-        try await CloudUploadList.delete(uploadID: "live1", workerBase: Self.worker, token: "t", session: LinksURLProtocol.session)
+        let live = try await CloudUploadList.delete(uploadID: "live1", workerBase: Self.worker, token: "t", session: LinksURLProtocol.session)
+        #expect(live, "the Worker had it, and deleted it")
+    }
+
+    /// A 404 that isn't the Worker saying it has no such upload, such as a route a Worker address doesn't serve,
+    /// confirms nothing, so the link stays.
+    @Test func aNotFoundThatIsntTheWorkersConfirmsNothing() async {
+        for body in ["Not Found", #"{"error":"Not found"}"#, ""] {
+            LinksURLProtocol.configure { _ in (404, body) }
+            await #expect(throws: CloudUploadError.self, "404 \(body)") {
+                try await CloudUploadList.delete(uploadID: "shot1", workerBase: Self.worker, token: "t", session: LinksURLProtocol.session)
+            }
+        }
     }
 
     // MARK: Bug 10

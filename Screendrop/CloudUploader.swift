@@ -316,13 +316,16 @@ final class CloudUploader: NSObject {
     /// Deletes an upload from the cloud entirely: R2 files (main file, poster,
     /// transcript, storyboard) plus its D1 row and comments/likes/view events.
     /// Irreversible - the share link 404s immediately after.
-    func deleteFromCloud(uploadID: String) async throws {
+    /// True when the Worker had the upload; false when it says it has none (`CloudUploadList.delete`).
+    @discardableResult
+    func deleteFromCloud(uploadID: String) async throws -> Bool {
         let creds = CloudCredentialStore.shared.snapshot()
         guard creds.isConfigured else {
             throw CloudUploadError.notConfigured
         }
-        try await Self.performDelete(uploadID: uploadID, creds: creds)
+        let existed = try await Self.performDelete(uploadID: uploadID, creds: creds)
         CloudShareLinks.forget(uploadID: uploadID, worker: Self.normalizeWorkerURL(creds.workerURL))
+        return existed
     }
 
     /// The link is up and works, but an older Worker dropped its expiry.
@@ -484,7 +487,8 @@ final class CloudUploader: NSObject {
         return creds.isConfigured ? Self.normalizeWorkerURL(creds.workerURL) : nil
     }
 
-    nonisolated private static func performDelete(uploadID: String, creds: CloudCredentials) async throws {
+    @discardableResult
+    nonisolated private static func performDelete(uploadID: String, creds: CloudCredentials) async throws -> Bool {
         try await CloudUploadList.delete(uploadID: uploadID, workerBase: normalizeWorkerURL(creds.workerURL),
                                          token: creds.uploadToken.trimmingCharacters(in: .whitespacesAndNewlines))
     }

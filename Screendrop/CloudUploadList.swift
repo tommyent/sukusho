@@ -204,9 +204,11 @@ nonisolated enum CloudUploadList {
         return try decodeUpdatedUpload(data, id: id, password: password)
     }
 
-    /// DELETE /api/upload/:id: the upload's files, its row, its comments, likes and views. One the Worker answers 404
-    /// for is already gone (expired, or deleted from the other Mac), so it counts as deleted, as a comment's does (bug 9).
-    static func delete(uploadID: String, workerBase: String, token: String, session: URLSession = .shared) async throws {
+    /// DELETE /api/upload/:id: the upload's files, its row, its comments, likes and views. True when the Worker had it;
+    /// false when it says it has no such upload (expired, or deleted from the other Mac), which counts as deleted for a
+    /// link on this Worker (bug 9). Any other answer, a bare 404 included, throws.
+    @discardableResult
+    static func delete(uploadID: String, workerBase: String, token: String, session: URLSession = .shared) async throws -> Bool {
         guard CloudPreviewCache.isSafeID(uploadID), let url = URL(string: "\(workerBase)/api/upload/\(uploadID)") else {
             throw CloudUploadError.invalidURL
         }
@@ -216,9 +218,15 @@ nonisolated enum CloudUploadList {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await CloudTransport.data(for: request, session: session)
         guard let http = response as? HTTPURLResponse else { throw CloudUploadError.invalidResponse }
-        guard http.statusCode == 200 || http.statusCode == 404 else {
-            throw CloudUploadError.serverError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        if http.statusCode == 200 { return true }
+        // Only the Worker's own answer, from the address asked, as CloudGalleryAPI.verifiedDeletion takes it: a route
+        // this address doesn't serve answers 404 too.
+        struct Reply: Decodable { let error: String? }
+        if http.statusCode == 404, http.url == request.url,
+           (try? JSONDecoder().decode(Reply.self, from: data))?.error == "Upload not found" {
+            return false
         }
+        throw CloudUploadError.serverError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
     }
 
     static func shouldApplySettingsReply(from worker: String?, currentWorker: String?, password: String??) throws -> Bool {
