@@ -55,24 +55,31 @@ nonisolated struct LibraryGridMetrics: Equatable, Sendable {
 
 /// Geometry from the Heavy stock mockup, in points. Shadow blur is the CSS diameter.
 nonisolated enum LibraryCardDepth {
-    case resting, hovering, pressed, deleting
+    /// Selected: a stronger shadow, and a faint light edge `LibraryCardSurface` draws, with no ring (the owner,
+    /// 2026-12-09: "The blue on the selected card is not very pretty… keep the card raised, and maybe raise the
+    /// shadow"; of three looks drawn, they picked this one).
+    case resting, hovering, selected, pressed, deleting
 
-    init(hovering: Bool, pressed: Bool, deleting: Bool) {
-        self = deleting ? .deleting : pressed ? .pressed : hovering ? .hovering : .resting
+    init(hovering: Bool, pressed: Bool, deleting: Bool, selected: Bool = false) {
+        self = deleting ? .deleting : pressed ? .pressed : selected ? .selected : hovering ? .hovering : .resting
     }
 
     var lift: CGFloat {
         switch self {
         case .resting: 0
         case .hovering: -2
+        case .selected: 0
         case .pressed: 2
         case .deleting: 1
         }
     }
 
+    /// How much darker than the theme's own the drop shadows are.
+    var shadowStrength: Double { self == .selected ? 2.2 : 1 }
+
     var lowerLip: CGFloat? {
         switch self {
-        case .resting, .hovering: 2
+        case .resting, .hovering, .selected: 2
         case .pressed: 0.5
         case .deleting: nil
         }
@@ -88,6 +95,7 @@ nonisolated enum LibraryCardDepth {
         switch self {
         case .resting: Shadow(offset: 4, blur: 5, inset: 1)
         case .hovering: Shadow(offset: 6, blur: 6, inset: 1)
+        case .selected: Shadow(offset: 6, blur: 8, inset: 1)
         case .pressed: Shadow(offset: 1, blur: 1.5, inset: 0)
         case .deleting: nil
         }
@@ -97,6 +105,7 @@ nonisolated enum LibraryCardDepth {
         switch self {
         case .resting: Shadow(offset: 16, blur: 28, inset: 8)
         case .hovering: Shadow(offset: 26, blur: 40, inset: 10)
+        case .selected: Shadow(offset: 28, blur: 48, inset: 8)
         case .pressed, .deleting: nil
         }
     }

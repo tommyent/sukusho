@@ -11,7 +11,7 @@ Use the components and tokens below for new screens. Preview Classic and Glass i
 ## Layout and materials
 
 - Use `DS.Space`: 2, 4, 6, 8, 10, 12, 16 and 24 pt. `InspectorMetrics` defines inspector insets and row gaps. Use `InspectorSection` and `InspectorGroupBreak` to separate sections with whitespace. Use 28 pt pill fields in inspectors and 26 pt segmented controls in Settings.
-- Use `LibraryCardBorder` for outline-only selection. Classic and Glass stock cards use a 16 pt radius, list sheets use 14 pt, and Chip uses square corners. Keep nested corners concentric by subtracting the inset from the outer radius. Chip keeps its paper grain on Library captions.
+- Show a selected Library card or Pipelines card with a stronger shadow and a faint light edge (`LibraryCardDepth.selected`), never an accent ring; Increase Contrast keeps a 2 pt ring in the text colour. List rows keep `LibraryCardBorder`'s outline for selection. Classic and Glass stock cards use a 16 pt radius, list sheets use 14 pt, and Chip uses square corners. Keep nested corners concentric by subtracting the inset from the outer radius. Chip keeps its paper grain on Library captions.
 - Use `Palette` and `AppTheme` for ink, fills and materials. Keep text on a card, frost or plate over Glass wallpaper. Use accent for outlines, active switches and a single primary action. Keep Drop Zone drag hover and Command Palette selection strongly highlighted. Keep status badges such as Edited and Beta neutral. Use color for functional states such as recording, destructive actions, warnings and success.
 - Pipelines is an editor surface. Its cards and inspector use Glass in both appearances, with opaque surfaces under Reduce Transparency or Increase Contrast.
 

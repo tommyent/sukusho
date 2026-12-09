@@ -52,6 +52,14 @@ struct LibraryLogicTests {
         #expect(hover.key == .init(offset: 26, blur: 40, inset: 10))
         #expect(press.contact == .init(offset: 1, blur: 1.5, inset: 0))
         #expect(press.key == nil && deleting.contact == nil && deleting.key == nil)
+        // Selected: a stronger shadow, not raised, hovered or not; a press still presses it (sd-vr2g).
+        let selected = LibraryCardDepth(hovering: true, pressed: false, deleting: false, selected: true)
+        #expect(selected == .selected && LibraryCardDepth(hovering: false, pressed: false, deleting: false, selected: true) == .selected)
+        #expect(LibraryCardDepth(hovering: true, pressed: true, deleting: false, selected: true) == .pressed)
+        #expect(selected.lift == 0 && selected.lowerLip == 2)
+        #expect(selected.contact == .init(offset: 6, blur: 8, inset: 1))
+        #expect(selected.key == .init(offset: 28, blur: 48, inset: 8))
+        #expect(selected.shadowStrength == 2.2 && resting.shadowStrength == 1 && hover.shadowStrength == 1)
     }
 
     @Test func clipboardKindSymbolsKeepTheirSpokenNames() {
