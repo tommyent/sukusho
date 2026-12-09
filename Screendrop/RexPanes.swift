@@ -432,9 +432,13 @@ nonisolated struct Rex: Sendable {
                 if !shows { try await Task.sleep(for: .milliseconds(100)) }
             } while !shows && ContinuousClock.now < limit
             // One that showed the pictures before this one has stopped taking them: Grok takes ten a message
-            // and drops the rest without a word.
+            // and drops the rest without a word. So has one whose prompt holds pictures already and takes none
+            // of these, as after such a stop.
             if !shows, index > 0 {
-                throw Failure("\(agent.appName) took \(index) of the \(pictures.count) pictures. Return wasn’t pressed.")
+                throw Failure("\(agent.appName) took \(index) of the \(pictures.count) pictures; they’re in its prompt. Send or clear that prompt in Rex before sending the rest.")
+            }
+            if !shows, readsPrompt, !before.isEmpty {
+                throw Failure("\(agent.appName)’s prompt holds pictures already and took none of these. Send or clear that prompt in Rex, then try again.")
             }
         }
         if !text.isEmpty {

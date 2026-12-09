@@ -274,11 +274,19 @@ import Testing
         // An agent that showed the first and not the second has stopped taking pictures (Grok takes ten a
         // message and drops the rest without a word): nothing more is pasted and Return isn't pressed.
         try FileManager.default.removeItem(at: folder.appendingPathComponent("calls"))
-        await #expect(throws: Rex.Failure("Claude Code took 1 of the 3 pictures. Return wasn’t pressed.")) {
+        await #expect(throws: Rex.Failure("Claude Code took 1 of the 3 pictures; they’re in its prompt. Send or clear that prompt in Rex before sending the rest.")) {
             try await rex.send(pictures: ["/tmp/a.png", "/tmp/b.png", "/tmp/c.png"], text: "Compare them.", to: Self.agent(Self.claude))
         }
         #expect(try Self.steps(try calls()).filter { $0.hasPrefix("input") } == [
             #"input paste "/tmp/a.png""#, #"input paste " /tmp/b.png""#,
+        ])
+        // Sent again to that prompt, which holds the picture it took, a picture it doesn't show stops the send
+        // the same way, rather than going in as a path with the message for the owner to send.
+        await #expect(throws: Rex.Failure("Claude Code’s prompt holds pictures already and took none of these. Send or clear that prompt in Rex, then try again.")) {
+            try await rex.send(pictures: ["/tmp/c.png"], text: "And this.", to: Self.agent(Self.claude))
+        }
+        #expect(try Self.steps(try calls()).filter { $0.hasPrefix("input") }.suffix(2) == [
+            #"input paste " /tmp/b.png""#, #"input paste "/tmp/c.png""#,
         ])
     }
 
