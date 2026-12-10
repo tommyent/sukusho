@@ -29,7 +29,7 @@ cleanup() {
     return 0
 }
 trap cleanup EXIT
-mkdir -p "$WORK/home" "$OUTPUT"
+mkdir -p "$WORK/home/tmp" "$OUTPUT"
 xcrun clang -dynamiclib -framework Security -framework CoreGraphics -framework ApplicationServices \
     -Wno-deprecated-declarations -o "$WORK/harness-guard.dylib" scripts/harness-guard.c
 { find Screendrop -name '*.swift' ! -name AppEntry.swift; print -r -- scripts/check-one-star.swift; } >| "$WORK/sources"
@@ -39,5 +39,5 @@ xcrun swiftc -parse-as-library -module-name Screendrop -target "$(uname -m)-appl
     -I "$PRODUCTS" -F "$SPARKLE" -framework Sparkle -Xlinker -rpath -Xlinker "$SPARKLE" \
     "$PRODUCTS/DockProgress.o" "@$WORK/sources" -o "$WORK/$NAME" >| "$WORK/build.log" 2>&1 \
     || { echo "One star check: compiling failed"; grep -E 'error:' "$WORK/build.log" | head -20; exit 1; }
-CFFIXED_USER_HOME="$WORK/home" ONE_STAR_HOME="$WORK/home" DYLD_INSERT_LIBRARIES="$WORK/harness-guard.dylib" \
+CFFIXED_USER_HOME="$WORK/home" ONE_STAR_HOME="$WORK/home" HARNESS_TEMP_DIR="$WORK/home/tmp/" DYLD_INSERT_LIBRARIES="$WORK/harness-guard.dylib" \
     "$WORK/$NAME" "$OUTPUT"

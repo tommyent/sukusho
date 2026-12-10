@@ -414,9 +414,12 @@ struct RecordingAgentPromptTests {
         #expect(replacement.path != renamed.path)
         #expect(RecordingAgentPromptWriter.markdown(in: kept)?.contains("# Renamed title") == true)
         var retired: [URL] = []
-        RecordingAgentPromptWriter.retire(kept, for: firstID) { retired.append($0) }
-        RecordingAgentPromptWriter.retire(replacement, for: secondID) { retired.append($0) }
-        RecordingAgentPromptWriter.retire(replacement, for: firstID) { retired.append($0) }
+        func retire(_ folder: URL, for id: RecordingAgentPromptWriter.FileIdentity) -> URL? {
+            RecordingAgentPromptWriter.retire(folder, for: id) { retired.append($0); return $0 }
+        }
+        #expect(retire(kept, for: firstID) == nil)
+        #expect(retire(replacement, for: secondID) == nil)
+        #expect(retire(replacement, for: firstID) == replacement)
         #expect(retired == [replacement])
 
         let latest = directory.appendingPathComponent("latest.json")
@@ -710,7 +713,7 @@ struct RecordingAgentPromptTests {
         let plan = RecordingAgentPromptPlan(title: "Fixture", timeline: .full(sourceDuration: 3),
             cues: [0.0, 0.6, 1.2, 1.8, 2.4].map { .init(start: $0, end: $0 + 0.1, text: "Frame") }, words: [], capture: nil)
         let (updates, continuation) = AsyncStream<Double>.makeStream()
-        let task = Task { try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory) { continuation.yield($0) } }
+        let task = Task { try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory, progress: { continuation.yield($0) }) }
         var iterator = updates.makeAsyncIterator()
         _ = await iterator.next()
         task.cancel()

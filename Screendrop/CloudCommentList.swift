@@ -30,6 +30,9 @@ nonisolated struct CloudComment: CloudFeedItem, Hashable, Decodable {
         let expiresAt: Date?
         /// Sealed: its link needs the key this Mac may hold. Nil from plaintext items and older Workers.
         var encrypted: Bool? = nil
+
+        /// The thumbnail's stand-in while the upload isn't in the Uploads list: a file's is a document, not a picture.
+        var placeholderSymbol: String { mediaType == "file" ? "doc" : mediaType == "video" ? "video" : "photo" }
     }
 
     var uploadName: String {
@@ -37,6 +40,7 @@ nonisolated struct CloudComment: CloudFeedItem, Hashable, Decodable {
         return title
     }
     var isVideo: Bool { upload.mediaType == "video" }
+    var placeholderSymbol: String { upload.placeholderSymbol }
 }
 
 /// The owner's comment feed, apart from the app so it can be checked

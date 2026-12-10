@@ -9,6 +9,7 @@
 // NSMenu can't be drawn without putting it on a display, so the menus are drawn as a stand-in from the real items.
 
 import AppKit
+import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -166,6 +167,29 @@ struct CheckCloudLinks {
         return try box.value!.get()
     }
 
+    /// A bare movie for a recording: one second, no sound, no project (as check-command-palette.swift makes one).
+    static func movie(at url: URL) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 200,
+        ])
+        writer.add(input)
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        guard writer.startWriting() else { throw CocoaError(.fileWriteUnknown) }
+        writer.startSession(atSourceTime: .zero)
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, 320, 200, kCVPixelFormatType_32BGRA, nil, &buffer)
+        guard let buffer else { throw CocoaError(.fileWriteUnknown) }
+        for time in [0.0, 0.9] {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
+            adaptor.append(buffer, withPresentationTime: CMTime(seconds: time, preferredTimescale: 600))
+        }
+        writer.endSession(atSourceTime: CMTime(seconds: 1, preferredTimescale: 600))
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw CocoaError(.fileWriteUnknown) }
+    }
+
     static func abortIfOnDisplay(_ step: String) {
         var count: UInt32 = 0
         CGGetActiveDisplayList(0, nil, &count)
@@ -293,8 +317,11 @@ struct CheckCloudLinks {
         let home = ProcessInfo.processInfo.environment["SUKUSHO_CLOUD_CHECK_HOME"] ?? ""
         let support = ScreendropStorage.applicationSupportDirectory.resolvingSymlinksInPath().path
         let isolated = URL(fileURLWithPath: home).resolvingSymlinksInPath().path
-        guard home.hasPrefix("/private/tmp/"), support.hasPrefix(isolated + "/"), CloudCheckSeam.isOn else {
-            print("ABORT: Sukusho's storage isn't in the check's own home, or the Cloud seam is off: \(support)")
+        let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        guard home.hasPrefix("/private/tmp/"), support.hasPrefix(isolated + "/"), temporary.hasPrefix(isolated + "/"),
+              CloudCheckSeam.isOn else {
+            print("ABORT: Sukusho's storage or temporary folder isn't in the check's own home, or the Cloud seam is off: "
+                  + "\(support), \(temporary)")
             exit(5)
         }
         // Before anything reads the Keychain or opens a Cloud session.
@@ -429,6 +456,12 @@ struct CheckCloudLinks {
 
         // MARK: Bug 10: a complete list drops the links the Worker no longer has; a partial one drops nothing
 
+        // Delete from Cloud above lists the uploads again (part C, item 17), and that complete list already dropped the
+        // dead links this part starts from: they're put back, as they were before any list.
+        try waitUntil("the lists after Delete from Cloud") { !cloud.isLoading }
+        history.setLibraryCloudURL(id: dead.id, cloudURL: origin + "/dead1")
+        try run("the clip's dead link") { try await store.setCloudLink(origin + "/clipdead1", entry: clips.dead, position: 0) }
+
         func linksUnchanged() throws -> Bool {
             let links = try clipLinks()
             return row(live)?.cloudURL == origin + "/live1" && row(dead)?.cloudURL == origin + "/dead1"
@@ -556,6 +589,65 @@ struct CheckCloudLinks {
         check(eventually { !clipMenu(clips.copy).map(\.title).contains("Copy Screenshot’s Link") },
               "no longer shared, its copy stops offering it")
         clipboard.librarySelectionIDs = []
+
+        // MARK: Bug 11 (part C): a Received notification, or Show Upload, leaves the Clipboard page
+
+        try refreshCloud("the list before the page checks")
+        CaptureLibrarySidebarSelection.show(.clipboard)
+        check(CaptureLibrarySidebarSelection.current == .clipboard, "the Library is on the Clipboard page")
+        cloud.showReceived(selecting: ["received1"])
+        check(CaptureLibrarySidebarSelection.current == .received && cloud.selection == ["received1"],
+              "a Received notification opens Received from the Clipboard page (bug 11): \(String(describing: CaptureLibrarySidebarSelection.current))")
+        try waitUntil("the Received list") { !cloud.isLoading }
+        CaptureLibrarySidebarSelection.show(.snippets)
+        cloud.showUpload(id: "live1", mediaType: "image")
+        check(CaptureLibrarySidebarSelection.current == .cloud && cloud.selection == ["live1"],
+              "a comment's or a like's Show Upload opens Uploads from Snippets: \(String(describing: CaptureLibrarySidebarSelection.current))")
+        CaptureLibrarySidebarSelection.show(.clipboard)
+        cloud.showUpload(id: "file1", mediaType: "file")
+        check(CaptureLibrarySidebarSelection.current == .files && !ClipboardHistoryModel.shared.isShown,
+              "and Files for a shared file: \(String(describing: CaptureLibrarySidebarSelection.current))")
+        CaptureLibrarySidebarSelection.show(.kind(.all))
+
+        // MARK: Part C item 17: Delete from Cloud on a card lists the uploads again
+
+        try refreshCloud("the list before the delete")
+        check(cloud.uploads.contains { $0.id == "late1" }, "the Uploads list has the upload about to be deleted")
+        try run("a clip's link to that upload") { try await store.setCloudLink(origin + "/late1", entry: clips.dead, position: 0) }
+        library.refresh()
+        try waitUntil("the card's link") { !library.isLoading && (try? card(late))?.cloudURL == origin + "/late1" }
+        let listsBeforeDelete = StandInWorker.lists
+        library.deleteCloudCopy(try card(late))
+        try waitUntil("Delete from Cloud on a listed upload") { !library.isBusy }
+        check(library.errorMessage == nil && row(late)?.cloudURL == nil, "Delete from Cloud on the card deletes it: \(library.errorMessage ?? "no error")")
+        check(eventually(timeout: 6) { !cloud.isLoading && StandInWorker.lists > listsBeforeDelete && !cloud.uploads.contains { $0.id == "late1" } },
+              "it lists the uploads again, and the Uploads page drops the deleted upload (item 17)")
+        check(eventually(timeout: 6) { (try? clipLinks())?[clips.dead] == [] }, "a clip's link to that upload goes at that list")
+
+        // MARK: Part C, second batch: Studio's Delete from Cloud lists the uploads again, as a card's does
+
+        let session = try RecordingSessionStore.createSession()
+        try run("the recording's movie") { try await movie(at: session.screenURL) }
+        var manifest = CaptureManifest()
+        manifest.duration = 1; manifest.pixelWidth = 320; manifest.pixelHeight = 200
+        try session.writeCaptureManifest(manifest)
+        _ = try run("import the recording") { await history.importRecordingSession(session) }
+        let recordingRow = try require(history.items.first { $0.recordingSessionPath != nil }, "the recording's History row")
+        StandInWorker.add("studio1")
+        history.setLibraryCloudURL(id: recordingRow.id, cloudURL: origin + "/studio1")
+        cloud.refresh()
+        try waitUntil("the Uploads list with the recording") { !cloud.isLoading && cloud.uploads.contains { $0.id == "studio1" } }
+        let studio = RecordingStudioModel(url: session.directoryURL)
+        _ = try run("Studio opens the recording") { await studio.load() }
+        check(eventually { studio.isLoaded && studio.canManageSharedVideo }, "Studio opens the shared recording and offers Delete from Cloud")
+        let listsBeforeStudio = StandInWorker.lists
+        studio.deleteSharedLink()
+        try waitUntil("Studio's Delete from Cloud") { !studio.isDeletingSharedLink && StandInWorker.calls.contains("DELETE /api/upload/studio1") }
+        check(row(recordingRow)?.cloudURL == nil && studio.sharedVideoError == nil,
+              "Studio's Delete from Cloud deletes it: \(studio.sharedVideoError ?? "no error")")
+        check(eventually(timeout: 6) { !cloud.isLoading && StandInWorker.lists > listsBeforeStudio && !cloud.uploads.contains { $0.id == "studio1" } },
+              "it lists the uploads again, and the Uploads page drops it, as a card's Delete from Cloud does")
+        studio.teardown()
 
         print(failures == 0 ? "PASS: cloud links checks" : "FAIL: \(failures) check(s)")
         exit(failures == 0 ? 0 : 1)

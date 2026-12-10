@@ -392,7 +392,9 @@ final class ScreenshotHistoryStore {
         return displayURL
     }
 
-    func delete(_ item: ScreenshotHistoryItem) {
+    /// Moves the capture's files to the Trash, all of them or none, then drops its row. Throws, keeping the row and
+    /// every file where it was, when one can't be moved (bug 19).
+    func delete(_ item: ScreenshotHistoryItem) throws {
         let thumbnailOwner = item.recordingSessionPath.map { URL(fileURLWithPath: $0) } ?? item.url
         let auxiliaryURLs: [URL]
         if let recordingSession = item.recordingSession {
@@ -403,13 +405,7 @@ final class ScreenshotHistoryStore {
 
         // To the Trash, as the Library does, so a capture deleted from its
         // preview card can be put back (design pass).
-        for url in auxiliaryURLs where FileManager.default.fileExists(atPath: url.path) {
-            do {
-                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-            } catch {
-                print("Failed to move history file to the Trash: \(error)")
-            }
-        }
+        try CaptureLibraryFiles.moveFiles(auxiliaryURLs, moveToTrash: CaptureLibraryFiles.moveToTrash)
 
         // Checked via the stored path, not `recordingSession`: the package
         // has already been removed by this point, so the lookup would fail.
@@ -424,9 +420,9 @@ final class ScreenshotHistoryStore {
     }
 
     @discardableResult
-    func delete(url: URL) -> Bool {
+    func delete(url: URL) throws -> Bool {
         guard let index = index(for: url) else { return false }
-        delete(items[index])
+        try delete(items[index])
         return true
     }
 
@@ -493,10 +489,22 @@ final class ScreenshotHistoryStore {
         saveMetadata()
     }
 
-    /// Called only after Library has successfully moved the owned files to Trash.
-    func removeTrashedItems(ids: Set<UUID>) {
-        guard !ids.isEmpty else { return }
+    /// Called only after Library has successfully moved the owned files to Trash. Returns the rows, for Undo.
+    @discardableResult
+    func removeTrashedItems(ids: Set<UUID>) -> [ScreenshotHistoryItem] {
+        guard !ids.isEmpty else { return [] }
+        let removed = items.filter { ids.contains($0.id) }
         items.removeAll { ids.contains($0.id) }
+        saveMetadata()
+        return removed
+    }
+
+    /// Undo of a Library Trash: the rows of captures whose files came back, as they were, their stars included, since
+    /// the marks file is written from the rows.
+    func restoreTrashedItems(_ rows: [ScreenshotHistoryItem]) {
+        let restored = rows.filter { row in !items.contains { $0.id == row.id } }
+        guard !restored.isEmpty else { return }
+        items = (items + restored).sorted { $0.createdAt > $1.createdAt }
         saveMetadata()
     }
 

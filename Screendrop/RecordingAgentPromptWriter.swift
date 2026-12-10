@@ -335,10 +335,15 @@ nonisolated enum RecordingAgentPromptWriter {
         return folders.compactMap { folder in ownership(of: folder).map { (folder, $0) } }
     }
 
-    static func retire(_ folder: URL, for recordingID: FileIdentity,
-                       trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) {
-        guard ownership(of: folder)?.recordingID == recordingID else { return }
-        try? trash(folder)
+    /// Moves the recording's prompt folder to the Trash; where it went, nil when it isn't the recording's or didn't move.
+    @discardableResult
+    static func retire(_ folder: URL, for recordingID: FileIdentity, trash: (URL) throws -> URL? = { url in
+        var destination: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &destination)
+        return destination.map { $0 as URL }
+    }) -> URL? {
+        guard ownership(of: folder)?.recordingID == recordingID else { return nil }
+        return try? trash(folder)
     }
 
     /// `~/Agent Prompts`, without creating it.

@@ -320,7 +320,7 @@ private struct CommentRow: View {
                     .opacity(fresh ? 1 : 0)
                     .accessibilityHidden(true)
                 LibraryListThumbnailFrame(width: 42, height: 27, showsVideoGlyph: comment.isVideo) {
-                    CloudFeedThumbnail(isVideo: comment.isVideo, upload: upload, local: local)
+                    CloudFeedThumbnail(symbol: comment.placeholderSymbol, upload: upload, local: local)
                 }
             }
             .fixedSize()
@@ -378,7 +378,7 @@ private struct CommentRow: View {
 /// A feed item's upload thumbnail from the Cloud page, or a placeholder
 /// while that upload isn't loaded there. Shared by Comments and Likes.
 struct CloudFeedThumbnail: View {
-    let isVideo: Bool
+    let symbol: String
     let upload: CloudUpload?
     let local: CaptureLibraryItem?
 
@@ -388,7 +388,7 @@ struct CloudFeedThumbnail: View {
         } else {
             ZStack {
                 Color(nsColor: .quaternaryLabelColor).opacity(0.25)
-                Image(systemName: isVideo ? "video" : "photo").foregroundStyle(.tertiary)
+                Image(systemName: symbol).foregroundStyle(.tertiary)
             }
             .accessibilityHidden(true)
         }
@@ -492,7 +492,7 @@ struct CommentInspector: View {
                 Divider()
                 VStack(alignment: .leading, spacing: InspectorMetrics.headerSpacing) {
                     Text("Upload").font(.inspectorSectionHeader).foregroundStyle(InspectorControlPalette.label)
-                    CloudFeedThumbnail(isVideo: comment.isVideo, upload: upload, local: cloud.localItems[comment.uploadId])
+                    CloudFeedThumbnail(symbol: comment.placeholderSymbol, upload: upload, local: cloud.localItems[comment.uploadId])
                         .aspectRatio(1.45, contentMode: .fit)
                         .clipShape(.rect(cornerRadius: 11))
                     Text(comment.uploadName).font(DS.TypeScale.body).lineLimit(2).truncationMode(.middle)

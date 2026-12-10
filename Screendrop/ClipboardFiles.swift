@@ -1,6 +1,14 @@
 import Foundation
 
 nonisolated enum ClipboardFiles {
+    /// A folder the clipboard keeps in the temporary folder, inside one of this app's own: Sukusho and Sukusho Dev
+    /// share the temporary folder, and each clears its edit copies and Quick Look files, so one would delete what the
+    /// other has open.
+    static func temporaryFolder(_ name: String, app: String = ScreendropStorage.directoryName,
+                                in temporary: URL = FileManager.default.temporaryDirectory) -> URL {
+        temporary.appendingPathComponent(app, isDirectory: true).appendingPathComponent(name, isDirectory: true)
+    }
+
     static func snapshot(of url: URL, in directory: URL, name: String) throws -> URL {
         let files = FileManager.default
         try files.createDirectory(at: directory, withIntermediateDirectories: true)

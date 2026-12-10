@@ -251,7 +251,7 @@ struct LikesLibraryPage: View {
 
 /// A like as a Glass Sheet inbox row: unread dot, upload thumbnail, "Someone liked <name>",
 /// kind sub-line, and relative time (sd-an2y).
-private struct LikeRow: View {
+struct LikeRow: View {
     let like: CloudLike
     let upload: CloudUpload?
     let local: CaptureLibraryItem?
@@ -274,7 +274,7 @@ private struct LikeRow: View {
                     .opacity(fresh ? 1 : 0)
                     .accessibilityHidden(true)
                 LibraryListThumbnailFrame(width: 42, height: 27, showsVideoGlyph: like.isVideo) {
-                    CloudFeedThumbnail(isVideo: like.isVideo, upload: upload, local: local)
+                    CloudFeedThumbnail(symbol: like.placeholderSymbol, upload: upload, local: local)
                 }
             }
             .fixedSize()
@@ -285,7 +285,7 @@ private struct LikeRow: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if density.showsLine2Specs {
-                    Text(like.isVideo ? "Recording · Share page" : "Screenshot · Share page")
+                    Text(like.kindLine)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -350,7 +350,7 @@ struct LikeInspector: View {
                 Divider()
                 VStack(alignment: .leading, spacing: InspectorMetrics.headerSpacing) {
                     Text("Upload").font(.inspectorSectionHeader).foregroundStyle(InspectorControlPalette.label)
-                    CloudFeedThumbnail(isVideo: like.isVideo, upload: upload, local: cloud.localItems[like.uploadId])
+                    CloudFeedThumbnail(symbol: like.placeholderSymbol, upload: upload, local: cloud.localItems[like.uploadId])
                         .aspectRatio(1.45, contentMode: .fit)
                         .clipShape(.rect(cornerRadius: 11))
                     Text(like.uploadName).font(DS.TypeScale.body).lineLimit(2).truncationMode(.middle)

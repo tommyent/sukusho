@@ -113,18 +113,26 @@ extension CaptureLibraryModel {
         }
     }
 
-    private func deleteConfirmed(_ cards: [LibrarySavedCard]) {
+    /// After the prompt; internal for the checks, which can't answer a sheet.
+    func deleteConfirmed(_ cards: [LibrarySavedCard]) {
         guard !isBusy else {
             errorMessage = "Wait for the current Library operation to finish, then try deleting again."
             return
         }
-        let targets = cards.compactMap(\.captureItem)
+        // Clips go for good, as the prompt says; Undo brings back the captures only.
         ClipboardHistoryModel.shared.delete(cards.compactMap(\.clipEntry))
-        guard !targets.isEmpty else { return }
+        moveToTrash(cards.compactMap(\.captureItem))
+    }
+
+    /// Moves captures to the Trash with their History rows and a recording's bug report. Edit › Undo Move to Trash
+    /// brings them back (bug 16). A Redo's move fills in `batch`, whose Undo is registered already.
+    private func moveToTrash(_ targets: [CaptureLibraryItem], redone batch: TrashedBatch? = nil) {
+        guard !targets.isEmpty else { batch?.moved = true; return }
         run("Moving to Trash…") {
             QuickLookPreviewPresenter.dismiss()
             var removedIDs: Set<UUID> = []
             var removedEntries: Set<String> = []
+            var trashed: [TrashedCapture] = []
             var failures: [String] = []
             for item in targets {
                 guard !CaptureLibraryOpenEditors.isEditing(item.ownedURL) else {
@@ -133,25 +141,97 @@ extension CaptureLibraryModel {
                 }
                 do {
                     let promptRecordingID = item.session.flatMap { RecordingAgentPromptWriter.FileIdentity($0.directoryURL) }
-                    try await CaptureLibraryFiles.trash(item)
+                    var capture = TrashedCapture(item: item, files: try await CaptureLibraryFiles.trash(item))
                     removedIDs.formUnion(item.historyIDs)
                     removedEntries.insert(item.id)
                     if let session = item.session {
                         ScreenshotPreviewStack.shared.dismissRecordingSession(session.directoryURL)
-                        if let promptRecordingID { AgentPromptIndex.shared.trash(for: promptRecordingID) }
+                        if let promptRecordingID { capture.prompt = AgentPromptIndex.shared.trash(for: promptRecordingID) }
                     } else {
                         let cards = ScreenshotPreviewStack.shared.items.filter { $0.url.standardizedFileURL == item.fileURL.standardizedFileURL }
                         for card in cards { ScreenshotPreviewStack.shared.dismiss(id: card.id) }
                     }
+                    trashed.append(capture)
                 } catch { failures.append("\(item.title): \(error.localizedDescription)") }
             }
             await CaptureLibraryThumbnails.shared.remove(for: targets.filter { removedEntries.contains($0.id) }.map(\.ownedURL))
-            ScreenshotHistoryStore.shared.removeTrashedItems(ids: removedIDs)
+            let rows = ScreenshotHistoryStore.shared.removeTrashedItems(ids: removedIDs)
             self.selection.subtract(removedEntries)
             RecordingProjectStore.shared.reload()
             self.refresh()
             if !failures.isEmpty { self.errorMessage = failures.joined(separator: "\n\n") }
+            if let batch { (batch.captures, batch.rows, batch.moved) = (trashed, rows, true) }
+            else { self.registerTrashUndo(TrashedBatch(captures: trashed, rows: rows, moved: true)) }
         }
+    }
+
+    private func registerTrashUndo(_ batch: TrashedBatch) {
+        guard !batch.captures.isEmpty, let undo = savedUndoManager else { return }
+        undo.registerUndo(withTarget: self) { model in MainActor.assumeIsolated { model.undoTrash(batch) } }
+        undo.setActionName("Move to Trash")
+    }
+
+    /// Undo and Redo of a Trash register what reverses them at once, while the manager is undoing or redoing (registered
+    /// later, it would take that for a new action and drop the Redos after it), and do their work in order as soon as
+    /// they can: an Undo once its Trash has moved, a Redo once the Library is free, as after an upload or an export.
+    /// Neither is lost meanwhile.
+    private func undoTrash(_ batch: TrashedBatch) {
+        let back = PutBackCaptures()
+        savedUndoManager?.registerUndo(withTarget: self) { model in MainActor.assumeIsolated { model.redoTrash(back) } }
+        savedUndoManager?.setActionName("Move to Trash")
+        afterTrashSteps(ready: { batch.moved }) {
+            back.items = self.putBack(batch.captures, rows: batch.rows)
+            back.done = true
+        }
+    }
+
+    private func redoTrash(_ back: PutBackCaptures) {
+        let batch = TrashedBatch()
+        savedUndoManager?.registerUndo(withTarget: self) { model in MainActor.assumeIsolated { model.undoTrash(batch) } }
+        savedUndoManager?.setActionName("Move to Trash")
+        afterTrashSteps(ready: { back.done && !self.isBusy }) { self.moveToTrash(back.items, redone: batch) }
+    }
+
+    private func afterTrashSteps(ready: @escaping () -> Bool, _ step: @escaping () -> Void) {
+        trashSteps.append((ready, step))
+        runTrashSteps()
+    }
+
+    /// The waiting Undos and Redos of Move to Trash that can run now, in order; again whenever a Library operation ends.
+    func runTrashSteps() {
+        while let next = trashSteps.first, next.ready() {
+            trashSteps.removeFirst()
+            next.step()
+        }
+    }
+
+    /// Undo of Move to Trash: each capture back where it was, with its edits, its History row as it was (name, tags,
+    /// star and cloud link) and a recording's bug report, as far as the Trash still has them; says what it hasn't.
+    /// Returns the captures that came back, which Redo moves to the Trash again.
+    private func putBack(_ trashed: [TrashedCapture], rows: [ScreenshotHistoryItem]) -> [CaptureLibraryItem] {
+        var back: [CaptureLibraryItem] = []
+        var problems: [String] = []
+        for capture in trashed {
+            let missing = CaptureLibraryFiles.putBack(capture.files)
+            guard FileManager.default.fileExists(atPath: capture.item.ownedURL.path) else {
+                problems.append("\(capture.item.title): it’s no longer in the Trash, so it couldn’t be put back.")
+                continue
+            }
+            back.append(capture.item)
+            if !missing.isEmpty {
+                let names = missing.map(\.lastPathComponent).joined(separator: ", ")
+                problems.append("\(capture.item.title): came back without \(names), which the Trash no longer has.")
+            }
+            if let prompt = capture.prompt, !AgentPromptIndex.shared.putBack(prompt) {
+                problems.append("\(capture.item.title): its bug report is no longer in the Trash.")
+            }
+        }
+        let ids = Set(back.flatMap(\.historyIDs))
+        ScreenshotHistoryStore.shared.restoreTrashedItems(rows.filter { ids.contains($0.id) })
+        RecordingProjectStore.shared.reload()
+        refresh()
+        if !problems.isEmpty { errorMessage = problems.joined(separator: "\n\n") }
+        return back
     }
 
     /// A right-click between the cards, on any Library page: Sort By, as the
@@ -413,11 +493,10 @@ extension CaptureLibraryModel {
     func deleteCloudCopy(_ item: CaptureLibraryItem) {
         guard let link = item.cloudURL, !isBusy else { return }
         run("Deleting cloud copy…") {
-            let inGallery = CloudLibraryModel.shared.isInGallery(link: link)
             try await CloudUploader.shared.deleteFromCloud(link: link)
             for id in item.historyIDs { ScreenshotHistoryStore.shared.setLibraryCloudURL(id: id, cloudURL: nil) }
-            // Its gallery shrank, or went with it: the Uploads page lists it again.
-            if inGallery { CloudLibraryModel.shared.refresh() } else { CloudLibraryModel.shared.refreshUsage() }
+            // The Uploads page lists it again, without the upload or with its gallery shrunk; a clip's link to it goes too.
+            CloudLibraryModel.shared.refresh()
             CloudLibraryModel.shared.refreshCommentsAndLikes()
             self.refresh()
         }
@@ -659,22 +738,33 @@ nonisolated enum CaptureLibraryFiles {
 
     @MainActor private(set) static var movingToTrash: Set<URL> = []
 
-    @MainActor static func trash(_ item: CaptureLibraryItem, moveToTrash: @escaping @Sendable (URL) throws -> URL? = { url in
+    /// Moves one file or folder to the Trash and returns where it went. Every Trash of a capture, from the Library or
+    /// a preview card, and of its bug report goes through this. Checks point it at a folder of their own, as they swap
+    /// `FailureAlert.presenter`.
+    @MainActor static var moveToTrash: @Sendable (URL) throws -> URL? = { url in
         var destination: NSURL?
         try FileManager.default.trashItem(at: url, resultingItemURL: &destination)
         return destination.map { $0 as URL }
-    }) async throws {
+    }
+
+    /// Where each file of a capture was, and where the Trash put it, the capture's own image or package first.
+    typealias Moved = [(original: URL, trashed: URL)]
+
+    @MainActor @discardableResult
+    static func trash(_ item: CaptureLibraryItem, moveToTrash: (@Sendable (URL) throws -> URL?)? = nil) async throws -> Moved {
         let key = item.fileURL.standardizedFileURL
         guard movingToTrash.insert(key).inserted else { throw POSIXError(.EBUSY) }
         defer { movingToTrash.remove(key) }
-        try await Task.detached(priority: .userInitiated) { try moveFiles(item, moveToTrash: moveToTrash) }.value
+        let move = moveToTrash ?? Self.moveToTrash
+        let urls = item.ownedFileURLs
+        return try await Task.detached(priority: .userInitiated) { try moveFiles(urls, moveToTrash: move) }.value
     }
 
-    private static func moveFiles(_ item: CaptureLibraryItem, moveToTrash: (URL) throws -> URL?) throws {
-        let urls = item.ownedFileURLs
-        // Roll back earlier moves if any sidecar can't be moved. Keep the row
-        // until every existing part of the capture is safely in Trash.
-        var moved: [(URL, URL)] = []
+    /// Moves every one of these that exists to the Trash, or none. Earlier moves are rolled back if any sidecar can't
+    /// be moved, so the caller keeps the row until every existing part of the capture is safely in Trash.
+    @discardableResult
+    static func moveFiles(_ urls: [URL], moveToTrash: (URL) throws -> URL?) throws -> Moved {
+        var moved: Moved = []
         do {
             for url in urls where FileManager.default.fileExists(atPath: url.path) {
                 if let destination = try moveToTrash(url) { moved.append((url, destination)) }
@@ -683,7 +773,45 @@ nonisolated enum CaptureLibraryFiles {
             for (original, trashed) in moved.reversed() { try? FileManager.default.moveItem(at: trashed, to: original) }
             throw error
         }
+        return moved
     }
+
+    /// Undo of a Trash: moves the files back where they were, those the Trash still has; none when the first, the
+    /// capture's own image or package, isn't there, so no edit comes back without its picture. A file already put
+    /// back, from Finder, counts as back. Returns the places still empty.
+    static func putBack(_ moved: Moved) -> [URL] {
+        let files = FileManager.default
+        if let first = moved.first, files.fileExists(atPath: first.original.path) || files.fileExists(atPath: first.trashed.path) {
+            for (original, trashed) in moved where !files.fileExists(atPath: original.path) {
+                try? files.moveItem(at: trashed, to: original)
+            }
+        }
+        return moved.map(\.original).filter { !files.fileExists(atPath: $0.path) }
+    }
+}
+
+/// What one Move to Trash moved, for its Undo. A Redo's is registered before its move and filled in when it ends.
+final class TrashedBatch {
+    var captures: [TrashedCapture]
+    var rows: [ScreenshotHistoryItem]
+    var moved: Bool
+
+    init(captures: [TrashedCapture] = [], rows: [ScreenshotHistoryItem] = [], moved: Bool = false) {
+        (self.captures, self.rows, self.moved) = (captures, rows, moved)
+    }
+}
+
+/// What an Undo of Move to Trash put back, for its Redo, filled in once it has.
+final class PutBackCaptures {
+    var items: [CaptureLibraryItem] = []
+    var done = false
+}
+
+/// A capture the Library's Move to Trash moved, with what Undo needs to bring it back.
+struct TrashedCapture {
+    let item: CaptureLibraryItem
+    let files: CaptureLibraryFiles.Moved
+    var prompt: AgentPromptIndex.TrashedPrompt? = nil
 }
 
 /// A Library action must not move a package out from under an editor that can

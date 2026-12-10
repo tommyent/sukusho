@@ -210,6 +210,18 @@ struct LibraryLogicTests {
         #expect(CloudUploadList.replacementID(of: nil, workerBase: base) == nil)
     }
 
+    /// A comment on a shared file shows a document while its upload isn't listed, as a like does.
+    @Test func commentRowStandInSaysWhatWasCommentedOn() {
+        func comment(_ mediaType: String) -> CloudComment {
+            CloudComment(id: "a", uploadId: "u", authorName: "Fixture", authorAvatar: nil, text: "test", timestamp: nil,
+                         createdAt: .distantPast, upload: .init(title: nil, filename: "report.pdf", mediaType: mediaType,
+                                                               shareUrl: "https://example.invalid/u", expiresAt: nil))
+        }
+        #expect(comment("file").placeholderSymbol == "doc")
+        #expect(comment("video").placeholderSymbol == "video")
+        #expect(comment("image").placeholderSymbol == "photo")
+    }
+
     private func comment(_ id: String, second: TimeInterval) -> CloudComment {
         CloudComment(id: id, uploadId: "fixture", authorName: "Fixture", authorAvatar: nil,
                      text: "test", timestamp: nil, createdAt: Date(timeIntervalSince1970: second),
@@ -271,6 +283,20 @@ struct LibraryLogicTests {
         #expect(page.likes[0].createdAt == Date(timeIntervalSince1970: 1_791_525_330))
         let empty = try CloudLikeList.decode(Data(#"{"likes":[],"next":null}"#.utf8))
         #expect(empty.likes.isEmpty && empty.next == nil)
+    }
+
+    /// Bug 20: a like on a shared file reads as a file, not a screenshot, in its line and its thumbnail's stand-in.
+    @Test func likeRowSaysWhatWasLiked() {
+        func like(_ mediaType: String) -> CloudLike {
+            CloudLike(id: "a", uploadId: "u", createdAt: .distantPast, upload: .init(
+                title: nil, filename: "report.pdf", mediaType: mediaType, shareUrl: "https://example.invalid/u", expiresAt: nil))
+        }
+        #expect(like("file").kindLine == "File · Share page")
+        #expect(like("video").kindLine == "Recording · Share page")
+        #expect(like("image").kindLine == "Screenshot · Share page")
+        #expect(like("file").placeholderSymbol == "doc")
+        #expect(like("video").placeholderSymbol == "video")
+        #expect(like("image").placeholderSymbol == "photo")
     }
 
     @Test func likeRequestAndShareLink() throws {
