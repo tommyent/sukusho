@@ -713,7 +713,7 @@ struct RecordingAgentPromptTests {
         let plan = RecordingAgentPromptPlan(title: "Fixture", timeline: .full(sourceDuration: 3),
             cues: [0.0, 0.6, 1.2, 1.8, 2.4].map { .init(start: $0, end: $0 + 0.1, text: "Frame") }, words: [], capture: nil)
         let (updates, continuation) = AsyncStream<Double>.makeStream()
-        let task = Task { try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory) { continuation.yield($0) } }
+        let task = Task { try await RecordingAgentPromptWriter.write(movie: movie, plan: plan, to: directory, progress: { continuation.yield($0) }) }
         var iterator = updates.makeAsyncIterator()
         _ = await iterator.next()
         task.cancel()
