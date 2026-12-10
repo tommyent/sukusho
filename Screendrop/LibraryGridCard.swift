@@ -148,10 +148,6 @@ struct LibraryCardSurface: ViewModifier {
                         }
                     }
                     .overlay {
-                        // A flat card stays put: a press shades it instead of sinking it.
-                        if edge != nil && pressed { outline.fill(.black.opacity(dark ? 0.25 : 0.08)).allowsHitTesting(false) }
-                    }
-                    .overlay {
                         if contrast == .increased {
                             // A shadow alone is too faint a mark of selection there: Increase Contrast keeps a ring.
                             outline.strokeBorder(Color.primary.opacity(selected ? 1 : 0.65), lineWidth: selected ? 2 : 1)
@@ -164,13 +160,18 @@ struct LibraryCardSurface: ViewModifier {
                         }
                     }
                     .overlay {
-                        // Selected: the faint light edge that goes with its stronger shadow.
-                        if selected, contrast != .increased {
-                            outline.strokeBorder(.white.opacity(dark ? 0.3 : 0.75), lineWidth: 1).allowsHitTesting(false)
+                        // Selected: the faint light edge that goes with its stronger shadow, always there so it fades.
+                        // Its own trigger: AppKit selects on mouse-down, while the depth still reads pressed.
+                        if contrast != .increased {
+                            outline.strokeBorder(.white.opacity(dark ? 0.3 : 0.75), lineWidth: 1)
+                                .opacity(selected ? 1 : 0).allowsHitTesting(false)
+                                .animation(reduceMotion ? nil : .morphQuick, value: selected)
                         }
                     }
-                    .offset(y: edge == nil ? depth.lift : 0)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: depth)
+                    // Every recipe rises and sinks, Chip too (it used to stay put and shade on a press). Reduce
+                    // Motion keeps the face still and changes the shadows at once.
+                    .offset(y: reduceMotion ? 0 : depth.lift)
+                    .animation(reduceMotion ? nil : depth.arrival, value: depth)
             }
         } else {
             let frost = reduceTransparency || contrast == .increased ? nil : theme.card.recipe.frost
@@ -189,10 +190,10 @@ struct LibraryCardSurface: ViewModifier {
 
     private func stock(_ stock: AppTheme.Stock, _ depth: LibraryCardDepth, shape: RoundedRectangle, radius: CGFloat) -> some View {
         ZStack {
-            if let key = depth.key { shadow(key, depth: depth, radius: radius) }
-            if let contact = depth.contact { shadow(contact, depth: depth, radius: radius) }
-            if let offset = depth.lowerLip { shape.fill(lip(stock, lower: true)).offset(y: offset) }
-            if depth != .pressed { shape.fill(lip(stock, lower: false)).offset(y: 1) }
+            shadow(depth.key, depth: depth, radius: radius)
+            shadow(depth.contact, depth: depth, radius: radius)
+            shape.fill(lip(stock, lower: true)).offset(y: depth.lowerLip).opacity(depth.lowerLipOpacity)
+            shape.fill(lip(stock, lower: false)).offset(y: 1).opacity(depth.upperLipOpacity)
             shape.fill(LinearGradient(colors: theme.card.face.map(\.color), startPoint: .top, endPoint: .bottom))
             Canvas { context, size in
                 let path = shape.path(in: CGRect(origin: .zero, size: size))
@@ -207,8 +208,8 @@ struct LibraryCardSurface: ViewModifier {
     /// The stock card's two shadows under a flat face: no lips, no gloss, square when the theme's radius is 0.
     private func flat(_ depth: LibraryCardDepth, shape: RoundedRectangle, radius: CGFloat) -> some View {
         ZStack {
-            if let key = depth.key { shadow(key, depth: depth, radius: radius) }
-            if let contact = depth.contact { shadow(contact, depth: depth, radius: radius) }
+            shadow(depth.key, depth: depth, radius: radius)
+            shadow(depth.contact, depth: depth, radius: radius)
             shape.fill(LinearGradient(colors: theme.card.face.map(\.color), startPoint: .top, endPoint: .bottom))
         }
         .accessibilityHidden(true)
@@ -220,8 +221,8 @@ struct LibraryCardSurface: ViewModifier {
     private func frost(_ frost: AppTheme.Frost, _ depth: LibraryCardDepth, shape: RoundedRectangle, radius: CGFloat) -> some View {
         ZStack {
             ZStack {
-                if let key = depth.key { shadow(key, depth: depth, radius: radius) }
-                if let contact = depth.contact { shadow(contact, depth: depth, radius: radius) }
+                shadow(depth.key, depth: depth, radius: radius)
+                shadow(depth.contact, depth: depth, radius: radius)
             }
             .mask {
                 Rectangle().padding(-64)
@@ -240,7 +241,7 @@ struct LibraryCardSurface: ViewModifier {
     }
 
     private func shadow(_ spec: LibraryCardDepth.Shadow, depth: LibraryCardDepth, radius: CGFloat) -> some View {
-        let alpha = depth == .pressed ? theme.card.pressedShadow : min(1, theme.card.shadow * depth.shadowStrength)
+        let alpha = min(1, (depth.usesPressedShadow ? theme.card.pressedShadow : theme.card.shadow) * spec.strength)
         return LibraryShadowShape(inset: spec.inset, radius: radius).fill(.black)
             .shadow(color: .black.opacity(alpha), radius: spec.blur * theme.card.shadowBlur / 2, y: spec.offset * theme.card.shadowOffset)
     }

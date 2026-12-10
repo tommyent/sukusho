@@ -742,7 +742,8 @@ final class LibraryCollectionItem: NSCollectionViewItem {
 
     var isPressed = false { didSet { if isPressed != oldValue { updateContent() } } }
 
-    override var isSelected: Bool { didSet { updateContent() } }
+    /// A write that leaves the selection as it was doesn't rebuild the cell, which would only cost work mid-animation.
+    override var isSelected: Bool { didSet { if isSelected != oldValue { updateContent() } } }
 
     func configure(_ content: @escaping (Bool, @escaping (CGRect) -> Void) -> AnyView) {
         titleFrame = .zero

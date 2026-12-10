@@ -139,16 +139,13 @@ struct LibraryListRowChrome: ViewModifier {
         ZStack {
             // Outer sheet shadow, masked out of the slice and never bleeding into adjacent rows.
             ZStack {
-                if let key = LibraryCardDepth.resting.key {
-                    sliceShape.fill(.black)
-                        .padding(.horizontal, key.inset)
-                        .shadow(color: .black.opacity(shadowAlpha * 0.85), radius: key.blur / 2, y: pos.isLast ? key.offset : 4)
-                }
-                if let contact = LibraryCardDepth.resting.contact {
-                    sliceShape.fill(.black)
-                        .padding(.horizontal, contact.inset)
-                        .shadow(color: .black.opacity(shadowAlpha * 0.7), radius: contact.blur / 2, y: pos.isLast ? contact.offset : 2)
-                }
+                let key = LibraryCardDepth.resting.key, contact = LibraryCardDepth.resting.contact
+                sliceShape.fill(.black)
+                    .padding(.horizontal, key.inset)
+                    .shadow(color: .black.opacity(shadowAlpha * 0.85), radius: key.blur / 2, y: pos.isLast ? key.offset : 4)
+                sliceShape.fill(.black)
+                    .padding(.horizontal, contact.inset)
+                    .shadow(color: .black.opacity(shadowAlpha * 0.7), radius: contact.blur / 2, y: pos.isLast ? contact.offset : 2)
             }
             .mask {
                 Rectangle()

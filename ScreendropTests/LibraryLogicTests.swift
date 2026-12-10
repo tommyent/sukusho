@@ -44,22 +44,63 @@ struct LibraryLogicTests {
         let hover = LibraryCardDepth(hovering: true, pressed: false, deleting: false)
         let press = LibraryCardDepth(hovering: true, pressed: true, deleting: false)
         let deleting = LibraryCardDepth(hovering: true, pressed: true, deleting: true)
-        #expect([resting.lift, hover.lift, press.lift, deleting.lift] == [0, -2, 2, 1])
-        #expect([resting.lowerLip, hover.lowerLip, press.lowerLip, deleting.lowerLip] == [2, 2, 0.5, nil])
+        #expect([resting.lift, hover.lift, press.lift, deleting.lift] == [0, -1, 0.5, 1])
+        #expect([resting.lowerLip, hover.lowerLip, press.lowerLip] == [2, 2, 0.5])
+        #expect([resting.lowerLipOpacity, press.lowerLipOpacity, deleting.lowerLipOpacity] == [1, 1, 0])
+        #expect([resting.upperLipOpacity, hover.upperLipOpacity, press.upperLipOpacity, deleting.upperLipOpacity] == [1, 1, 0, 0])
+        // The resting card is the one Classic has always drawn (scripts/check-classic-render.sh).
         #expect(resting.contact == .init(offset: 4, blur: 5, inset: 1))
         #expect(resting.key == .init(offset: 16, blur: 28, inset: 8))
-        #expect(hover.contact == .init(offset: 6, blur: 6, inset: 1))
-        #expect(hover.key == .init(offset: 26, blur: 40, inset: 10))
-        #expect(press.contact == .init(offset: 1, blur: 1.5, inset: 0))
-        #expect(press.key == nil && deleting.contact == nil && deleting.key == nil)
-        // Selected: a stronger shadow, not raised, hovered or not; a press still presses it (sd-vr2g).
+        #expect(hover.contact == .init(offset: 5, blur: 6, inset: 1, strength: 1.05))
+        #expect(hover.key == .init(offset: 20, blur: 34, inset: 8, strength: 1.05))
+        #expect(press.contact == .init(offset: 2, blur: 3, inset: 1) && press.usesPressedShadow)
+        #expect(press.key == .init(offset: 10, blur: 20, inset: 8, strength: 0.6))
+        #expect(deleting.contact.strength == 0 && deleting.key.strength == 0)
+        // Selected: raised above the rest and the hovered card, hovered or not; a press still presses it (sd-vr2g).
         let selected = LibraryCardDepth(hovering: true, pressed: false, deleting: false, selected: true)
         #expect(selected == .selected && LibraryCardDepth(hovering: false, pressed: false, deleting: false, selected: true) == .selected)
         #expect(LibraryCardDepth(hovering: true, pressed: true, deleting: false, selected: true) == .pressed)
-        #expect(selected.lift == 0 && selected.lowerLip == 2)
-        #expect(selected.contact == .init(offset: 6, blur: 8, inset: 1))
-        #expect(selected.key == .init(offset: 28, blur: 48, inset: 8))
-        #expect(selected.shadowStrength == 2.2 && resting.shadowStrength == 1 && hover.shadowStrength == 1)
+        #expect(selected.lift == -2 && selected.lowerLip == 2)
+        #expect(selected.contact == .init(offset: 6, blur: 7, inset: 1, strength: 1.2))
+        #expect(selected.key == .init(offset: 22, blur: 38, inset: 8, strength: 1.4))
+    }
+
+    /// A click glides: no state adds or removes a layer, and each layer keeps its inset (which doesn't animate),
+    /// so press, release, hover and deselection only change numbers SwiftUI can interpolate (the owner,
+    /// 2026-12-10: "When you click the cards the animation it very rough").
+    @Test func cardDepthStatesShareEveryLayer() {
+        let states: [LibraryCardDepth] = [.resting, .hovering, .selected, .pressed, .deleting]
+        #expect(Set(states.map(\.key.inset)).count == 1 && Set(states.map(\.contact.inset)).count == 1)
+        #expect(states.allSatisfy { $0.key.blur > 0 && $0.contact.blur > 0 })
+        // Raised, higher than hover, with a shadow lighter than the 2.2x it had (owner: "a bit to dark").
+        #expect(LibraryCardDepth.selected.lift < LibraryCardDepth.hovering.lift)
+        #expect(LibraryCardDepth.hovering.lift < LibraryCardDepth.resting.lift)
+        #expect(LibraryCardDepth.selected.key.strength < 2.2 && LibraryCardDepth.selected.contact.strength < 2.2)
+        #expect(LibraryCardDepth.selected.key.strength > LibraryCardDepth.hovering.key.strength)
+    }
+
+    /// The surface mounts every shadow and lip in every state and springs between them; Chip moves as the others
+    /// do instead of a black press fill. Read from the source, since the surface needs the app's theme to render.
+    @Test func cardSurfaceNeverMountsLayersByState() throws {
+        let source = try String(contentsOf: URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Screendrop/LibraryGridCard.swift"), encoding: .utf8)
+        let surface = try #require(source.range(of: "struct LibraryCardSurface")).upperBound
+        let end = try #require(source.range(of: "nonisolated struct CardPaper", range: surface ..< source.endIndex)).lowerBound
+        let body = source[surface ..< end]
+        for conditional in ["if let key = depth", "if let contact = depth", "if let offset = depth", "if depth !=",
+                            "if selected, contrast", "&& pressed {", "edge == nil ? depth.lift", ".easeOut(duration: 0.12), value: depth"] {
+            #expect(!body.contains(conditional), "LibraryCardSurface still has \(conditional)")
+        }
+        #expect(body.contains(".animation(reduceMotion ? nil : depth.arrival, value: depth)"))
+    }
+
+    /// Springs, so a mouse-up that lands mid-press carries on from the press's velocity; the press itself has no
+    /// overshoot, and nothing is the 0.12 s ease-out that restarted from rest.
+    @Test func cardDepthArrivesOnSprings() {
+        #expect(LibraryCardDepth.pressed.arrival == .spring(duration: 0.16, bounce: 0))
+        for state: LibraryCardDepth in [.resting, .hovering, .selected, .deleting] {
+            #expect(state.arrival == .spring(duration: 0.22, bounce: 0.08))
+        }
     }
 
     @Test func clipboardKindSymbolsKeepTheirSpokenNames() {

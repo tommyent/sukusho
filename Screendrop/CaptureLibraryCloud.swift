@@ -873,6 +873,8 @@ private struct CloudUploadCard: View {
                     }
                     .modifier(LibraryCardSurface(layout: .grid, selected: selected, hovering: isHovering, deleting: deleting))
                     .opacity(deleting ? 0.5 : 1)
+                    // Dims as the surface's shadows fade, not in one step (Astra's review, 2026-12-10).
+                    .motion(.fade, value: deleting)
             }
         }
         .onHover { isHovering = $0 }
