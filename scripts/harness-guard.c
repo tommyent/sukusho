@@ -3,10 +3,15 @@
 // keychain, so a hosted view that touches one can never prompt the user or
 // read a credential (2026-10-09: two keychain prompts from an unguarded run).
 // Exit status 7 means the view touched one and must be reviewed from source.
+// It also moves the per-user temporary folder to $HARNESS_TEMP_DIR, which CFFIXED_USER_HOME doesn't move and TMPDIR
+// doesn't either: Sukusho clears its clipboard edit copies there, and so would delete those of the copy the owner is
+// running (2026-12-09). Without HARNESS_TEMP_DIR the process ends at its first look, with status 7.
 #include <ApplicationServices/ApplicationServices.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <Security/Security.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #define DYLD_INTERPOSE(replacement, replacee) \
@@ -41,3 +46,16 @@ DYLD_INTERPOSE(g_delete, SecItemDelete)
 DYLD_INTERPOSE(g_request, CGRequestScreenCaptureAccess)
 DYLD_INTERPOSE(g_preflight, CGPreflightScreenCaptureAccess)
 DYLD_INTERPOSE(g_trusted, AXIsProcessTrustedWithOptions)
+
+static size_t g_confstr(int name, char *buf, size_t len) {
+    if (name != _CS_DARWIN_USER_TEMP_DIR) return confstr(name, buf, len);
+    const char *dir = getenv("HARNESS_TEMP_DIR");
+    if (!dir || !*dir) {
+        fprintf(stderr, "GUARD: no HARNESS_TEMP_DIR: the temporary folder would be the owner's\n");
+        fflush(stderr);
+        _exit(7);
+    }
+    if (buf && len > 0) { strncpy(buf, dir, len - 1); buf[len - 1] = 0; }
+    return strlen(dir) + 1;
+}
+DYLD_INTERPOSE(g_confstr, confstr)

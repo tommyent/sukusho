@@ -253,8 +253,11 @@ struct CheckSmallFixes {
         let isolated = URL(fileURLWithPath: home).resolvingSymlinksInPath().path
         let support = ScreendropStorage.applicationSupportDirectory.resolvingSymlinksInPath().path
         let prompts = RecordingAgentPromptWriter.directoryURL().resolvingSymlinksInPath().path
-        guard home.hasPrefix("/private/tmp/"), support.hasPrefix(isolated + "/"), prompts.hasPrefix(isolated + "/") else {
-            print("ABORT: Sukusho's storage or Agent Prompts isn't in the check's own home: \(support), \(prompts)")
+        let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        guard home.hasPrefix("/private/tmp/"), support.hasPrefix(isolated + "/"), prompts.hasPrefix(isolated + "/"),
+              temporary.hasPrefix(isolated + "/") else {
+            print("ABORT: Sukusho's storage, Agent Prompts or temporary folder isn't in the check's own home: "
+                  + "\(support), \(prompts), \(temporary)")
             exit(5)
         }
         let output = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "\(home)/renders")

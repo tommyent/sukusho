@@ -233,8 +233,9 @@ struct CheckOneStar {
         let home = ProcessInfo.processInfo.environment["ONE_STAR_HOME"] ?? ""
         let support = ScreendropStorage.applicationSupportDirectory.resolvingSymlinksInPath().path
         let isolated = URL(fileURLWithPath: home).resolvingSymlinksInPath().path
-        guard home.hasPrefix("/private/tmp/"), support.hasPrefix(isolated + "/") else {
-            print("ABORT: Sukusho's storage isn't in the check's own home: \(support)")
+        let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        guard home.hasPrefix("/private/tmp/"), support.hasPrefix(isolated + "/"), temporary.hasPrefix(isolated + "/") else {
+            print("ABORT: Sukusho's storage or temporary folder isn't in the check's own home: \(support), \(temporary)")
             exit(5)
         }
         let output = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "\(home)/renders")

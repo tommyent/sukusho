@@ -293,8 +293,11 @@ struct CheckCloudLinks {
         let home = ProcessInfo.processInfo.environment["SUKUSHO_CLOUD_CHECK_HOME"] ?? ""
         let support = ScreendropStorage.applicationSupportDirectory.resolvingSymlinksInPath().path
         let isolated = URL(fileURLWithPath: home).resolvingSymlinksInPath().path
-        guard home.hasPrefix("/private/tmp/"), support.hasPrefix(isolated + "/"), CloudCheckSeam.isOn else {
-            print("ABORT: Sukusho's storage isn't in the check's own home, or the Cloud seam is off: \(support)")
+        let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        guard home.hasPrefix("/private/tmp/"), support.hasPrefix(isolated + "/"), temporary.hasPrefix(isolated + "/"),
+              CloudCheckSeam.isOn else {
+            print("ABORT: Sukusho's storage or temporary folder isn't in the check's own home, or the Cloud seam is off: "
+                  + "\(support), \(temporary)")
             exit(5)
         }
         // Before anything reads the Keychain or opens a Cloud session.
