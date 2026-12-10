@@ -126,7 +126,7 @@ extension CaptureLibraryModel {
 
     /// Moves captures to the Trash with their History rows and a recording's bug report. Edit › Undo Move to Trash
     /// brings them back (bug 16).
-    private func moveToTrash(_ targets: [CaptureLibraryItem]) {
+    private func moveToTrash(_ targets: [CaptureLibraryItem], redone batch: TrashedBatch? = nil) {
         guard !targets.isEmpty else { return }
         run("Moving to Trash…") {
             QuickLookPreviewPresenter.dismiss()
@@ -160,8 +160,26 @@ extension CaptureLibraryModel {
             RecordingProjectStore.shared.reload()
             self.refresh()
             if !failures.isEmpty { self.errorMessage = failures.joined(separator: "\n\n") }
-            self.registerTrashUndo(trashed, rows: rows)
+            if let batch { (batch.captures, batch.rows) = (trashed, rows) } else { self.registerTrashUndo(trashed, rows: rows) }
         }
+    }
+
+    /// Redo's own Undo is registered while Redo runs, and filled in when the move ends: registered then, the manager
+    /// would take it for a new action and drop the Redos after it.
+    private func redoTrash(_ items: [CaptureLibraryItem]) {
+        guard let undo = savedUndoManager else { return }
+        let batch = TrashedBatch()
+        undo.registerUndo(withTarget: self) { model in
+            MainActor.assumeIsolated {
+                guard !model.isBusy else {
+                    model.errorMessage = "Wait for the current Library operation to finish, then try again."
+                    return
+                }
+                model.putBack(batch.captures, rows: batch.rows)
+            }
+        }
+        undo.setActionName("Move to Trash")
+        moveToTrash(items, redone: batch)
     }
 
     private func registerTrashUndo(_ trashed: [TrashedCapture], rows: [ScreenshotHistoryItem]) {
@@ -205,7 +223,7 @@ extension CaptureLibraryModel {
                     model.errorMessage = "Wait for the current Library operation to finish, then try again."
                     return
                 }
-                model.moveToTrash(back)
+                model.redoTrash(back)
             }
         }
         undo.setActionName("Move to Trash")
@@ -765,6 +783,12 @@ nonisolated enum CaptureLibraryFiles {
         }
         return moved.map(\.original).filter { !files.fileExists(atPath: $0.path) }
     }
+}
+
+/// What a Redo's Move to Trash moved, filled in when the move ends, for the Undo registered before it.
+final class TrashedBatch {
+    var captures: [TrashedCapture] = []
+    var rows: [ScreenshotHistoryItem] = []
 }
 
 /// A capture the Library's Move to Trash moved, with what Undo needs to bring it back.

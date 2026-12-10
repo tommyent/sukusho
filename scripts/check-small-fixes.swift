@@ -426,6 +426,32 @@ struct CheckSmallFixes {
                 && partly.contains("Onboarding walkthrough: its bug report is no longer in the Trash"),
               "a recording comes back without the bug report the Trash no longer has, and Undo says so")
 
+        // Two Trashes, two Undos, two Redos: the first Redo leaves the second one there (review finding 2).
+        library.errorMessage = nil
+        let firstTrashed = try shot("First trash", .systemPink)
+        let secondTrashed = try shot("Second trash", .systemPurple)
+        library.refresh()
+        try waitUntil("the two new screenshots") {
+            !library.isLoading && card(firstTrashed.id.uuidString) != nil && card(secondTrashed.id.uuidString) != nil
+        }
+        for trashed in [firstTrashed, secondTrashed] {
+            library.deleteConfirmed([try require(card(trashed.id.uuidString), "\(trashed.fileName)'s card")].map(LibrarySavedCard.capture))
+            try waitUntil("its Move to Trash") { !library.isBusy && !exists(trashed.url) }
+        }
+        undo.undo()
+        undo.undo()
+        check(exists(firstTrashed.url) && exists(secondTrashed.url) && undo.canRedo, "two Undos bring back two separate Trashes")
+        undo.redo()
+        _ = eventually { !library.isBusy && !exists(firstTrashed.url) }
+        check(!exists(firstTrashed.url) && exists(secondTrashed.url) && undo.canRedo,
+              "Redo trashes the first again, and the second Redo is still there: \(undo.canRedo)")
+        if undo.canRedo { undo.redo() }
+        _ = eventually { !library.isBusy && !exists(secondTrashed.url) }
+        check(!exists(secondTrashed.url) && undo.canUndo && undo.undoMenuItemTitle == "Undo Move to Trash",
+              "the second Redo trashes the second, and can be undone")
+        if undo.canUndo { undo.undo() }
+        check(exists(secondTrashed.url) && !exists(firstTrashed.url), "and that Undo brings back the second only")
+
         // MARK: Bug 15: Edit on a clip whose picture isn't its screenshot's any more
 
         let changing = try shot("Pricing page", .systemTeal)
