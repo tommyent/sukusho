@@ -54,59 +54,66 @@ nonisolated struct LibraryGridMetrics: Equatable, Sendable {
 }
 
 /// Geometry from the Heavy stock mockup, in points. Shadow blur is the CSS diameter.
+///
+/// Every state has every layer (both shadows, both lips): a state only changes numbers, so `LibraryCardSurface`
+/// glides between them instead of adding or removing a shadow mid-click, which read as a jerk (the owner,
+/// 2026-12-10: "When you click the cards the animation it very rough"). A layer a state doesn't show has strength
+/// or opacity 0. Insets stay the same in every state, because a shape's inset doesn't animate.
 nonisolated enum LibraryCardDepth {
-    /// Selected: a stronger shadow, and a faint light edge `LibraryCardSurface` draws, with no ring (the owner,
-    /// 2026-12-09: "The blue on the selected card is not very pretty… keep the card raised, and maybe raise the
-    /// shadow"; of three looks drawn, they picked this one).
+    /// Selected: raised above its neighbours, with a somewhat stronger shadow and a faint light edge
+    /// `LibraryCardSurface` draws, with no ring (the owner, 2026-12-09: "keep the card raised, and maybe raise the
+    /// shadow"; 2026-12-10: "I would prefer a animation with the rasied look though the shadow is a bit to dark").
     case resting, hovering, selected, pressed, deleting
 
     init(hovering: Bool, pressed: Bool, deleting: Bool, selected: Bool = false) {
         self = deleting ? .deleting : pressed ? .pressed : selected ? .selected : hovering ? .hovering : .resting
     }
 
+    /// The face's vertical offset: up is negative.
     var lift: CGFloat {
         switch self {
         case .resting: 0
-        case .hovering: -2
-        case .selected: 0
-        case .pressed: 2
+        case .hovering: -1
+        case .selected: -2
+        case .pressed: 0.5
         case .deleting: 1
         }
     }
 
-    /// How much darker than the theme's own the drop shadows are.
-    var shadowStrength: Double { self == .selected ? 2.2 : 1 }
-
-    var lowerLip: CGFloat? {
-        switch self {
-        case .resting, .hovering, .selected: 2
-        case .pressed: 0.5
-        case .deleting: nil
-        }
-    }
+    /// The stock card's lower lip: how far below the face it shows, and how much of it.
+    var lowerLip: CGFloat { self == .pressed ? 0.5 : 2 }
+    var lowerLipOpacity: Double { self == .deleting ? 0 : 1 }
+    /// The stock card's upper lip, 1 pt under the face: gone while pressed, the face sitting down on it.
+    var upperLipOpacity: Double { self == .pressed || self == .deleting ? 0 : 1 }
 
     struct Shadow: Equatable {
         let offset: CGFloat
         let blur: CGFloat
         let inset: CGFloat
+        /// A multiple of the theme's shadow opacity: `shadow` at rest, `pressedShadow` while pressed.
+        var strength: Double = 1
     }
 
-    var contact: Shadow? {
+    /// Whether the shadows' strengths multiply the theme's pressed opacity rather than its resting one.
+    var usesPressedShadow: Bool { self == .pressed }
+
+    var contact: Shadow {
         switch self {
         case .resting: Shadow(offset: 4, blur: 5, inset: 1)
-        case .hovering: Shadow(offset: 6, blur: 6, inset: 1)
-        case .selected: Shadow(offset: 6, blur: 8, inset: 1)
-        case .pressed: Shadow(offset: 1, blur: 1.5, inset: 0)
-        case .deleting: nil
+        case .hovering: Shadow(offset: 5, blur: 6, inset: 1, strength: 1.05)
+        case .selected: Shadow(offset: 6, blur: 7, inset: 1, strength: 1.2)
+        case .pressed: Shadow(offset: 2, blur: 3, inset: 1)
+        case .deleting: Shadow(offset: 4, blur: 5, inset: 1, strength: 0)
         }
     }
 
-    var key: Shadow? {
+    var key: Shadow {
         switch self {
         case .resting: Shadow(offset: 16, blur: 28, inset: 8)
-        case .hovering: Shadow(offset: 26, blur: 40, inset: 10)
-        case .selected: Shadow(offset: 28, blur: 48, inset: 8)
-        case .pressed, .deleting: nil
+        case .hovering: Shadow(offset: 20, blur: 34, inset: 8, strength: 1.05)
+        case .selected: Shadow(offset: 22, blur: 38, inset: 8, strength: 1.4)
+        case .pressed: Shadow(offset: 10, blur: 20, inset: 8, strength: 0.6)
+        case .deleting: Shadow(offset: 16, blur: 28, inset: 8, strength: 0)
         }
     }
 }

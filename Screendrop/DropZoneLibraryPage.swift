@@ -178,7 +178,7 @@ struct DropZoneLibraryPage: View {
             }
         }
         .shadow(color: isDropHovered ? Palette.accent.opacity(0.42)
-                    : isSelected ? .black.opacity(min(1, theme.card.shadow * LibraryCardDepth.selected.shadowStrength)) : .clear,
+                    : isSelected ? .black.opacity(min(1, theme.card.shadow * LibraryCardDepth.selected.key.strength)) : .clear,
                 radius: isDropHovered ? 10 : 8, y: isDropHovered ? 0 : 6)
         .contentShape(shape)
         .onTapGesture {
