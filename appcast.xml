@@ -3,6 +3,64 @@
     <channel>
         <title>Sukusho</title>
         <item>
+            <title>1.5.0 beta 1</title>
+            <pubDate>Thu, 10 Dec 2026 08:11:28 -0500</pubDate>
+            <link>https://tommyent.github.io/sukusho/</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/tommyent/sukusho/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>32.261210.1259</sparkle:version>
+            <sparkle:shortVersionString>1.5.0 beta 1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[# Sukusho 1.5.0 beta 1
+
+The first beta of Sukusho 1.5.0: Send to Rex, one star shared by a screenshot and its copies, Undo for Move to Trash, Library cards that sink as you press and rise when selected, a held ⌘Q to quit, and a round of Cloud link and clipboard fixes. Open the DMG and drag Sukusho to Applications.
+
+macOS 26.0 or later.
+
+**Getting this beta:** in Sukusho 1.4.0, turn on **Settings › About › Get beta updates**, then choose **Sukusho › Check for Updates…**. With that switch off, Sukusho stays on 1.4.0 until 1.5.0 is released. You can also download this beta here.
+
+## Good to know
+- **Studio projects with added video clips need Sukusho 1.4.0 or later.** Sukusho 1.3.0 and earlier can't edit a project that uses added video clips, so update Sukusho on every Mac where you open one.
+- **Agent Prompt folders made by Sukusho 1.3.0 or earlier stay where they are.** Sukusho no longer lists them or moves them to the Trash with their recordings. Delete those folders by hand.
+
+## New since 1.4.0
+
+### Send to Rex
+- With Rex installed, **Send to Rex…** puts screenshots and a message into a coding agent's prompt in one of Rex's panes, on this Mac or another Mac Rex reaches, and presses Return for you. It's in the image editor's toolbar, in the Library's right-click menu and at the top right of the inspector for selected screenshots, on a recording's Agent Prompt circle and right after **Export Bug Report** in its menu, and on picture and text clips on the Clipboard page. Agents are listed by title, or by folder when they have none.
+- A send to an agent that's busy, waiting for your answer or holding a draft in its prompt waits until the agent is free. A card in the corner where screenshot previews appear says what it's waiting for, and lets you change the message, **Take Back** the send or **Send Now**. Waiting sends are kept when you quit. Where Rex can't read the agent's prompt, Sukusho leaves Return to you.
+
+### One star, and Saved
+- A saved capture or clip stays on its own page with a filled yellow star, and **Saved** lists it too. Click the star, or choose **Remove from Saved**, to take it out. **Move to Saved** is now **Add to Saved**.
+- A clip copied from a screenshot shares the screenshot's star: starring one stars both, and a renamed screenshot's copies show and are found by its name.
+- In the **⌃⌘V** popup, saved clips sit among the copies in the order you copied them, so one you copy again is **⌘1**. **⌘.** and the **⌘K** menu take a star off as well as add it, and an empty **★ Saved** says how to save something.
+- The Library inspector ends each capture's kind row with its star and a trash button. **Library › Saved**'s Captures chip now reads **Screenshots**.
+
+### Library
+- **Edit › Undo Move to Trash** brings captures back from the Trash with their names, tags, stars, Cloud links and a recording's bug report, and **Redo** moves them again. Undo and Redo wait while the Library is busy instead of being lost.
+- Cards sink a little as you press them and rise into a raised, selected card with a lighter shadow, in every theme, Chip included. A selected card no longer has a blue ring; Increase Contrast keeps one, and Reduce Motion keeps cards still.
+- **Copy Original** is in the right-click menus of Library screenshots, preview cards and image clips, and in the ⌃⌘V popup's ⌘K menu. **Settings › Optimize** says ⇧⌘C works in Sukusho's own windows.
+- Narrow, tall area screenshots show whole on their cards instead of a stretched top square.
+
+### Hold ⌘Q to quit
+- A quick ⌘Q now shows "Hold ⌘Q to Quit" and leaves Sukusho open. Hold it for half a second, or press it twice, to quit. **Quit** in a menu quits at once.
+
+### Cloud
+- **Delete from Cloud** on an upload that expired or was deleted from another Mac now clears the card's link, and a full refresh of the Worker's list drops links it no longer has.
+- **Uploads** refreshes after you upload a capture and after **Delete from Cloud**, from a card or from Studio.
+- The Uploads inspector's **Link** row shows the link **Copy Link** copies, key included.
+- A clip of a shared screenshot offers **Copy Screenshot's Link**.
+- A Worker address saved with `:443` recognizes its own links.
+
+## Fixes
+- Copying an image while clipboard history was reading the clipboard could crash Sukusho.
+- A **Received** notification or **Show Upload** opens its page from the Clipboard page too.
+- **Edit** on a clip copied before its screenshot was edited opens the clip's own picture.
+- **Trash** on a preview card moves all of a capture's files or none, says when it can't, and leaves an export where you saved it.
+- Likes and comments on a shared file show a document, not a picture, until the upload is listed.
+]]></description>
+            <enclosure url="https://github.com/tommyent/sukusho/releases/download/v1.5.0-beta.1/Sukusho-1.5.0-beta.1.dmg" length="28798081" type="application/octet-stream" sparkle:edSignature="VXmv5cmn/nw0TMLNHhd+J+1TKHr5x2j2pmctuwffpWLOh8Hwah1UH8iP6YixCXJmvIuBpmDCdjHwRsOhDEuWDg=="/>
+        </item>
+        <item>
             <title>1.4.0</title>
             <pubDate>Fri, 04 Dec 2026 02:06:33 -0500</pubDate>
             <link>https://tommyent.github.io/sukusho/</link>
