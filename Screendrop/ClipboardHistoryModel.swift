@@ -658,9 +658,8 @@ final class ClipboardHistoryModel {
 
     private func openCopy(_ entry: ClipboardEntry) {
         // Only a copy that was nothing but a link to a capture since deleted has nothing left to open.
-        guard let image = entry.imageURL, let copy = editableCopy(of: entry, from: image) else {
-            return feedback.show("This image's capture is no longer in the Library.")
-        }
+        guard let image = entry.imageURL else { return feedback.show("This image's capture is no longer in the Library.") }
+        guard let copy = editableCopy(of: entry, from: image) else { return feedback.show("The copy couldn't be opened.") }
         let source = appName(entry.sourceBundleID).map { CaptureSource(bundleIdentifier: entry.sourceBundleID, appName: $0) }
         let entryID = entry.id
         ScreenshotHistoryStore.shared.registerPendingImport(.init(createdAt: entry.firstCopiedAt, source: source, title: nil) { [weak self] capture in
