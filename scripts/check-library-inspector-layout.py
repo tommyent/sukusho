@@ -40,14 +40,16 @@ with (build / "compile.log").open("w") as log:
     if subprocess.run(command, cwd=repo, stdout=log, stderr=subprocess.STDOUT).returncode:
         sys.exit(f"Check compile failed: {build / 'compile.log'}")
 
-env = dict(os.environ, DYLD_INSERT_LIBRARIES=str(guard))
 started = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 try:
-    selftest = subprocess.run([str(binary), "guard-selftest"], env=env, capture_output=True, text=True, timeout=60)
-    if selftest.returncode != 7:
-        sys.exit(f"STOP: the guard isn't loaded (self-test exit {selftest.returncode})")
-    print("PASS: guard self-test stopped a keychain call")
     with tempfile.TemporaryDirectory(prefix="sukusho-inspector-layout-", dir="/private/tmp") as root:
+        # The guard also moves the temporary folder here: the owner's Sukusho clears its edit copies in the real one.
+        (Path(root) / "tmp").mkdir()
+        env = dict(os.environ, DYLD_INSERT_LIBRARIES=str(guard), HARNESS_TEMP_DIR=f"{root}/tmp/")
+        selftest = subprocess.run([str(binary), "guard-selftest"], env=env, capture_output=True, text=True, timeout=60)
+        if selftest.returncode != 7 or "GUARD: blocked" not in selftest.stderr:
+            sys.exit(f"STOP: the guard didn't stop the keychain call (self-test exit {selftest.returncode}: {selftest.stderr.strip()})")
+        print("PASS: guard self-test stopped a keychain call")
         result = subprocess.run([str(binary)], env=dict(env, CFFIXED_USER_HOME=root), timeout=180)
 finally:
     # UserDefaults ignores CFFIXED_USER_HOME: the check empties this binary's own domain,
