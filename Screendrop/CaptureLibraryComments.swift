@@ -320,7 +320,7 @@ private struct CommentRow: View {
                     .opacity(fresh ? 1 : 0)
                     .accessibilityHidden(true)
                 LibraryListThumbnailFrame(width: 42, height: 27, showsVideoGlyph: comment.isVideo) {
-                    CloudFeedThumbnail(symbol: comment.isVideo ? "video" : "photo", upload: upload, local: local)
+                    CloudFeedThumbnail(symbol: comment.placeholderSymbol, upload: upload, local: local)
                 }
             }
             .fixedSize()
@@ -492,7 +492,7 @@ struct CommentInspector: View {
                 Divider()
                 VStack(alignment: .leading, spacing: InspectorMetrics.headerSpacing) {
                     Text("Upload").font(.inspectorSectionHeader).foregroundStyle(InspectorControlPalette.label)
-                    CloudFeedThumbnail(symbol: comment.isVideo ? "video" : "photo", upload: upload, local: cloud.localItems[comment.uploadId])
+                    CloudFeedThumbnail(symbol: comment.placeholderSymbol, upload: upload, local: cloud.localItems[comment.uploadId])
                         .aspectRatio(1.45, contentMode: .fit)
                         .clipShape(.rect(cornerRadius: 11))
                     Text(comment.uploadName).font(DS.TypeScale.body).lineLimit(2).truncationMode(.middle)

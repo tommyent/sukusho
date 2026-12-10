@@ -9,6 +9,7 @@
 // NSMenu can't be drawn without putting it on a display, so the menus are drawn as a stand-in from the real items.
 
 import AppKit
+import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -164,6 +165,29 @@ struct CheckCloudLinks {
         }
         try waitUntil(what, timeout: timeout) { box.value != nil }
         return try box.value!.get()
+    }
+
+    /// A bare movie for a recording: one second, no sound, no project (as check-command-palette.swift makes one).
+    static func movie(at url: URL) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 200,
+        ])
+        writer.add(input)
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        guard writer.startWriting() else { throw CocoaError(.fileWriteUnknown) }
+        writer.startSession(atSourceTime: .zero)
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, 320, 200, kCVPixelFormatType_32BGRA, nil, &buffer)
+        guard let buffer else { throw CocoaError(.fileWriteUnknown) }
+        for time in [0.0, 0.9] {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
+            adaptor.append(buffer, withPresentationTime: CMTime(seconds: time, preferredTimescale: 600))
+        }
+        writer.endSession(atSourceTime: CMTime(seconds: 1, preferredTimescale: 600))
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw CocoaError(.fileWriteUnknown) }
     }
 
     static func abortIfOnDisplay(_ step: String) {
@@ -599,6 +623,31 @@ struct CheckCloudLinks {
         check(eventually(timeout: 6) { !cloud.isLoading && StandInWorker.lists > listsBeforeDelete && !cloud.uploads.contains { $0.id == "late1" } },
               "it lists the uploads again, and the Uploads page drops the deleted upload (item 17)")
         check(eventually(timeout: 6) { (try? clipLinks())?[clips.dead] == [] }, "a clip's link to that upload goes at that list")
+
+        // MARK: Part C, second batch: Studio's Delete from Cloud lists the uploads again, as a card's does
+
+        let session = try RecordingSessionStore.createSession()
+        try run("the recording's movie") { try await movie(at: session.screenURL) }
+        var manifest = CaptureManifest()
+        manifest.duration = 1; manifest.pixelWidth = 320; manifest.pixelHeight = 200
+        try session.writeCaptureManifest(manifest)
+        _ = try run("import the recording") { await history.importRecordingSession(session) }
+        let recordingRow = try require(history.items.first { $0.recordingSessionPath != nil }, "the recording's History row")
+        StandInWorker.add("studio1")
+        history.setLibraryCloudURL(id: recordingRow.id, cloudURL: origin + "/studio1")
+        cloud.refresh()
+        try waitUntil("the Uploads list with the recording") { !cloud.isLoading && cloud.uploads.contains { $0.id == "studio1" } }
+        let studio = RecordingStudioModel(url: session.directoryURL)
+        _ = try run("Studio opens the recording") { await studio.load() }
+        check(eventually { studio.isLoaded && studio.canManageSharedVideo }, "Studio opens the shared recording and offers Delete from Cloud")
+        let listsBeforeStudio = StandInWorker.lists
+        studio.deleteSharedLink()
+        try waitUntil("Studio's Delete from Cloud") { !studio.isDeletingSharedLink && StandInWorker.calls.contains("DELETE /api/upload/studio1") }
+        check(row(recordingRow)?.cloudURL == nil && studio.sharedVideoError == nil,
+              "Studio's Delete from Cloud deletes it: \(studio.sharedVideoError ?? "no error")")
+        check(eventually(timeout: 6) { !cloud.isLoading && StandInWorker.lists > listsBeforeStudio && !cloud.uploads.contains { $0.id == "studio1" } },
+              "it lists the uploads again, and the Uploads page drops it, as a card's Delete from Cloud does")
+        studio.teardown()
 
         print(failures == 0 ? "PASS: cloud links checks" : "FAIL: \(failures) check(s)")
         exit(failures == 0 ? 0 : 1)

@@ -210,6 +210,18 @@ struct LibraryLogicTests {
         #expect(CloudUploadList.replacementID(of: nil, workerBase: base) == nil)
     }
 
+    /// A comment on a shared file shows a document while its upload isn't listed, as a like does.
+    @Test func commentRowStandInSaysWhatWasCommentedOn() {
+        func comment(_ mediaType: String) -> CloudComment {
+            CloudComment(id: "a", uploadId: "u", authorName: "Fixture", authorAvatar: nil, text: "test", timestamp: nil,
+                         createdAt: .distantPast, upload: .init(title: nil, filename: "report.pdf", mediaType: mediaType,
+                                                               shareUrl: "https://example.invalid/u", expiresAt: nil))
+        }
+        #expect(comment("file").placeholderSymbol == "doc")
+        #expect(comment("video").placeholderSymbol == "video")
+        #expect(comment("image").placeholderSymbol == "photo")
+    }
+
     private func comment(_ id: String, second: TimeInterval) -> CloudComment {
         CloudComment(id: id, uploadId: "fixture", authorName: "Fixture", authorAvatar: nil,
                      text: "test", timestamp: nil, createdAt: Date(timeIntervalSince1970: second),

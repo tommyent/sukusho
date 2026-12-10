@@ -455,6 +455,38 @@ struct CheckSmallFixes {
         if undo.canUndo { undo.undo() }
         check(exists(secondTrashed.url) && !exists(firstTrashed.url), "and that Undo brings back the second only")
 
+        // Second batch, 1: Undo and Redo while the Library is busy, as with an upload or an export, aren't lost.
+        final class Gate { var open = false }
+        func busy(_ title: String) throws -> Gate {
+            let gate = Gate()
+            library.run(title) { while !gate.open { try await Task.sleep(for: .milliseconds(20)) } }
+            try waitUntil(title) { library.isBusy }
+            return gate
+        }
+        let busyShot = try shot("Busy trash", .systemYellow)
+        library.refresh()
+        try waitUntil("the busy screenshot's card") { !library.isLoading && card(busyShot.id.uuidString) != nil }
+        library.deleteConfirmed([try require(card(busyShot.id.uuidString), "its card")].map(LibrarySavedCard.capture))
+        try waitUntil("its Move to Trash") { !library.isBusy && !exists(busyShot.url) }
+        library.errorMessage = nil
+        let uploading = try busy("Uploading…")
+        undo.undo()
+        check(exists(busyShot.url), "⌘Z during an upload brings the capture back from the Trash")
+        undo.redo()
+        check(library.errorMessage == nil, "⌘⇧Z during the upload isn't refused: \(library.errorMessage ?? "no message")")
+        uploading.open = true
+        check(eventually { !library.isBusy && !exists(busyShot.url) }, "once the upload ends, that Redo moves it to the Trash")
+        let exporting = try busy("Exporting…")
+        undo.undo()
+        check(exists(busyShot.url) && library.errorMessage == nil,
+              "⌘Z during an export brings it back from that Redo's Trash: \(library.errorMessage ?? "no message")")
+        exporting.open = true
+        try waitUntil("the export ends") { !library.isBusy }
+        undo.redo()
+        undo.undo()   // at once, while that Redo's own move is still running
+        check(eventually { !library.isBusy && exists(busyShot.url) } && library.errorMessage == nil && undo.canRedo,
+              "⌘Z while a Redo is still moving waits for it, then brings the capture back: \(library.errorMessage ?? "no message")")
+
         // MARK: Bug 15: Edit on a clip whose picture isn't its screenshot's any more
 
         let changing = try shot("Pricing page", .systemTeal)
@@ -486,6 +518,27 @@ struct CheckSmallFixes {
               "Edit on a copy that matches its screenshot opens the screenshot")
         check(try edit(optimizedClip)?.standardizedFileURL == changing.url.standardizedFileURL,
               "and so does a re-encoded copy of the same picture, as Optimize when copying makes")
+
+        // Second batch, 4: a copy that opens as its own picture, but its folder refuses it.
+        let draft = pictures.appendingPathComponent("Pricing page draft.png")
+        try picture("Pricing page, draft", .systemBrown, to: draft)
+        let draftClip = try run("a copy of a draft") { try await imageClip(draft, of: changing.url, store: store, at: now - 25) }
+        clipboard.refresh()
+        try waitUntil("the draft's copy is listed") { clipboard.entries.contains { $0.id == draftClip } }
+        let temporaryFolder = FileManager.default.temporaryDirectory
+        let editFolders = [temporaryFolder.appendingPathComponent("Clipboard Edits", isDirectory: true),
+                           temporaryFolder.appendingPathComponent(ScreendropStorage.directoryName, isDirectory: true)
+                               .appendingPathComponent("Clipboard Edits", isDirectory: true)]
+        for folder in editFolders {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        }
+        let openedBeforeRefusal = opened.count
+        clipboard.openInEditor(try require(clipboard.entries.first { $0.id == draftClip }, "the draft's copy"))
+        let said = eventually(timeout: 5) { clipboard.feedback.message != nil } ? clipboard.feedback.message ?? "" : "nothing"
+        check(opened.count == openedBeforeRefusal && said == "The copy couldn't be opened.",
+              "a copy that can't be written opens nothing, and its message is true (second batch): \(said)")
+        for folder in editFolders { try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
         PreviewPanelPresenter.shared.onAnnotate = nil
 
         // MARK: Bug 19: Trash from a preview card

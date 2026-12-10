@@ -37,6 +37,8 @@ nonisolated struct CloudComment: CloudFeedItem, Hashable, Decodable {
         return title
     }
     var isVideo: Bool { upload.mediaType == "video" }
+    /// The thumbnail's stand-in while the upload isn't in the Uploads list.
+    var placeholderSymbol: String { isVideo ? "video" : "photo" }
 }
 
 /// The owner's comment feed, apart from the app so it can be checked

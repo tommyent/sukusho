@@ -613,8 +613,7 @@ final class ClipboardHistoryModel {
         QuickLookPreviewPresenter.toggleLibrarySelection(urls)
     }
 
-    private static let quickLookFolder = FileManager.default.temporaryDirectory
-        .appendingPathComponent("Clipboard Quick Look", isDirectory: true)
+    private static let quickLookFolder = ClipboardFiles.temporaryFolder("Clipboard Quick Look")
 
     /// The files written for Quick Look hold copies' contents; they go with the copies, deleted by the user or
     /// dropped by the retention sweep.
@@ -679,8 +678,7 @@ final class ClipboardHistoryModel {
         PreviewPanelPresenter.shared.onAnnotate?(image)
     }
 
-    private static let editCopies = ClipboardEditCopies(folder: FileManager.default.temporaryDirectory
-        .appendingPathComponent("Clipboard Edits", isDirectory: true))
+    private static let editCopies = ClipboardEditCopies(folder: ClipboardFiles.temporaryFolder("Clipboard Edits"))
     /// Copies handed to an editor that hasn't registered them yet: opening its window takes a moment.
     private static var openingEditCopies: Set<URL> = []
 

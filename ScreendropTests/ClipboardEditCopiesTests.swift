@@ -3,6 +3,23 @@ import Testing
 
 /// Astra R5-2: a clipboard image's editable copy goes when no editor has it open, and a reused path gets fresh pixels.
 struct ClipboardEditCopiesTests {
+    /// Sukusho and Sukusho Dev share the temporary folder: one's sweep leaves the copy the other has open, and its Quick
+    /// Look files.
+    @Test func eachAppClearsOnlyItsOwnCopies() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("EditCopiesTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let image = root.appendingPathComponent("clip.png")
+        try Data("a clip".utf8).write(to: image)
+        func folder(_ name: String, of app: String) -> URL { ClipboardFiles.temporaryFolder(name, app: app, in: root) }
+        let sukusho = ClipboardEditCopies(folder: folder("Clipboard Edits", of: "Sukusho"))
+        let dev = ClipboardEditCopies(folder: folder("Clipboard Edits", of: "Sukusho Dev"))
+        let open = try #require(sukusho.copy(of: image, named: "Clip.png", entryID: "A", inUse: { _ in false }))
+        dev.clear(inUse: { _ in false })   // Sukusho Dev's sweep, with none of its own editors open
+        #expect(FileManager.default.fileExists(atPath: open.path))
+        #expect(folder("Clipboard Quick Look", of: "Sukusho") != folder("Clipboard Quick Look", of: "Sukusho Dev"))
+    }
+
     @Test func copiesLiveOnlyWhileAnEditorHasThemOpen() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("EditCopiesTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

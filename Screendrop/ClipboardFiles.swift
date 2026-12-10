@@ -1,6 +1,12 @@
 import Foundation
 
 nonisolated enum ClipboardFiles {
+    /// A folder the clipboard keeps in the temporary folder.
+    static func temporaryFolder(_ name: String, app: String = ScreendropStorage.directoryName,
+                                in temporary: URL = FileManager.default.temporaryDirectory) -> URL {
+        temporary.appendingPathComponent(name, isDirectory: true)
+    }
+
     static func snapshot(of url: URL, in directory: URL, name: String) throws -> URL {
         let files = FileManager.default
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
