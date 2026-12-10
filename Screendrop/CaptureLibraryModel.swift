@@ -161,7 +161,11 @@ final class CaptureLibraryModel {
     private(set) var isLoading = false
     /// The first scan has finished; later refreshes show only the status bar's spinner.
     private(set) var hasLoaded = false
-    var operationTitle: String?
+    /// Ends a Library operation however it was held (`run`, or a Bug report's export), which lets the Undos and Redos of
+    /// Move to Trash waiting on it go on.
+    var operationTitle: String? {
+        didSet { if operationTitle == nil { runTrashSteps() } }
+    }
     /// Undos and Redos of Move to Trash waiting for what they need (CaptureLibraryActions.swift).
     @ObservationIgnored var trashSteps: [(ready: () -> Bool, step: () -> Void)] = []
     /// The right-click menu's Send to Rex message, kept until a send succeeds.

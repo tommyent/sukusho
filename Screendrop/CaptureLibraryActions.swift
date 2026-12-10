@@ -703,10 +703,7 @@ extension CaptureLibraryModel {
         guard !isBusy else { return }
         operationTitle = title
         Task {
-            defer {
-                operationTitle = nil
-                runTrashSteps()
-            }
+            defer { operationTitle = nil }
             do { try await operation() }
             catch { errorMessage = error.localizedDescription }
         }
