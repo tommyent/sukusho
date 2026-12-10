@@ -50,7 +50,7 @@ Click a picture to see it full size.
   <tr>
     <td valign="top"><b>Multi-track Studio.</b> Layer text, image and video overlays, edit audio lanes with Detach Audio, shuttle with J/K/L, and place numbered bug-report markers (⌃⇧M).</td>
     <td valign="top"><b>Clipboard, Apps &amp; windows.</b> Draggable ⌃⌘V clipboard popup with opt-in Apps &amp; <code>z</code> folder launcher and window management (⌃⌥⌘M toggles Maximize and Restore).</td>
-    <td valign="top"><b>Optimize, Measure &amp; drag.</b> Shrink PNGs and JPEGs, measure pixel distances with a loupe, drag captures out of the Library, and connect coding agents via Apps &amp; Agents.</td>
+    <td valign="top"><b>Optimize, Measure &amp; drag.</b> Shrink PNGs and JPEGs, measure pixel distances with a loupe, drag captures out of the Library, connect coding agents via Apps &amp; Agents, and send screenshots to an agent in Rex.</td>
   </tr>
 </table>
 
