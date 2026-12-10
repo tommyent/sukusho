@@ -16,12 +16,14 @@ WORK=$(mktemp -d /private/tmp/card-press-check.XXXXXX)
 # The binary's own preferences live in the real home whatever the fresh one says: a name of its own for each run keeps
 # them apart from any file already there, and this removes them.
 NAME="card-press-check-${WORK:e}"
-PLIST=~/Library/Preferences/$NAME.plist
-[[ -e $PLIST ]] && { echo "Card press check: $PLIST is already there; not running"; trash "$WORK"; exit 1; }
+PLISTS=(~/Library/Preferences/$NAME.plist ~/Library/Preferences/$NAME-base.plist)
+for plist in $PLISTS; do
+    [[ -e $plist ]] && { echo "Card press check: $plist is already there; not running"; trash "$WORK"; exit 1; }
+done
 cleanup() {
     trash "$WORK"
     for _ in {1..30}; do
-        [[ -e $PLIST ]] && trash $PLIST
+        for plist in $PLISTS; do [[ -e $plist ]] && trash $plist; done
         sleep 0.5
     done
     return 0
@@ -45,8 +47,8 @@ build() {   # sources folder, output binary
         || { echo "Card press check: compiling $1 failed"; grep -E 'error:' "$2.log" | head -20; return 1; }
 }
 run() {   # binary, output folder
-    CFFIXED_USER_HOME="$WORK/home" HARNESS_TEMP_DIR="$WORK/home/tmp/" DYLD_INSERT_LIBRARIES="$WORK/harness-guard.dylib" \
-        "$1" "$2"
+    CFFIXED_USER_HOME="$WORK/home" CARD_PRESS_HOME="$WORK/home" HARNESS_TEMP_DIR="$WORK/home/tmp/" \
+        DYLD_INSERT_LIBRARIES="$WORK/harness-guard.dylib" "$1" "$2"
 }
 build "$WORK/head/Screendrop" "$WORK/$NAME" & head=$!
 [[ -n $BASE ]] && { build "$WORK/base/Screendrop" "$WORK/$NAME-base" & base=$!; }
@@ -55,8 +57,10 @@ wait $head || compiled=0
 [[ -n $BASE ]] && { wait $base || compiled=0; }
 (( compiled )) || exit 1
 if [[ -n $BASE ]]; then
-    echo "--- $BASE (expected to fail):"
-    if run "$WORK/$NAME-base" "$WORK/base-out"; then echo "Card press check: $BASE passed too, so the check doesn't bite"; exit 1; fi
+    echo "--- $BASE (expected to fail its cards, exit 2):"
+    code=0
+    run "$WORK/$NAME-base" "$WORK/base-out" || code=$?
+    (( code == 2 )) || { echo "Card press check: $BASE ended with $code, not a failed card, so it proves nothing"; exit 1; }
     echo "--- today's sources:"
 fi
 run "$WORK/$NAME" "$WORK/head-out"

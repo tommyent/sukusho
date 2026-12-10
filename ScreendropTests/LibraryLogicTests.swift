@@ -91,7 +91,16 @@ struct LibraryLogicTests {
                             "if selected, contrast", "&& pressed {", "edge == nil ? depth.lift", ".easeOut(duration: 0.12), value: depth"] {
             #expect(!body.contains(conditional), "LibraryCardSurface still has \(conditional)")
         }
-        #expect(body.contains(".animation(reduceMotion ? nil : Self.motion(to: depth), value: depth)"))
+        #expect(body.contains(".animation(reduceMotion ? nil : depth.arrival, value: depth)"))
+    }
+
+    /// Springs, so a mouse-up that lands mid-press carries on from the press's velocity; the press itself has no
+    /// overshoot, and nothing is the 0.12 s ease-out that restarted from rest.
+    @Test func cardDepthArrivesOnSprings() {
+        #expect(LibraryCardDepth.pressed.arrival == .spring(duration: 0.16, bounce: 0))
+        for state: LibraryCardDepth in [.resting, .hovering, .selected, .deleting] {
+            #expect(state.arrival == .spring(duration: 0.22, bounce: 0.08))
+        }
     }
 
     @Test func clipboardKindSymbolsKeepTheirSpokenNames() {

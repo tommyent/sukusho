@@ -97,6 +97,13 @@ nonisolated enum LibraryCardDepth {
     /// Whether the shadows' strengths multiply the theme's pressed opacity rather than its resting one.
     var usesPressedShadow: Bool { self == .pressed }
 
+    /// How the surface moves into this state. A press answers at once and without overshoot; everything after it
+    /// (the release into Selected, hover, deselection) is Motion's `morphQuick` spring, which picks up the press's
+    /// velocity where the mouse-up caught it instead of restarting from rest as the old 0.12 s ease-out did.
+    var arrival: Animation {
+        self == .pressed ? .spring(duration: 0.16, bounce: 0) : .spring(duration: 0.22, bounce: 0.08)
+    }
+
     var contact: Shadow {
         switch self {
         case .resting: Shadow(offset: 4, blur: 5, inset: 1)

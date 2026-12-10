@@ -171,7 +171,7 @@ struct LibraryCardSurface: ViewModifier {
                     // Every recipe rises and sinks, Chip too (it used to stay put and shade on a press). Reduce
                     // Motion keeps the face still and changes the shadows at once.
                     .offset(y: reduceMotion ? 0 : depth.lift)
-                    .animation(reduceMotion ? nil : Self.motion(to: depth), value: depth)
+                    .animation(reduceMotion ? nil : depth.arrival, value: depth)
             }
         } else {
             let frost = reduceTransparency || contrast == .increased ? nil : theme.card.recipe.frost
@@ -186,13 +186,6 @@ struct LibraryCardSurface: ViewModifier {
                     }
                 }
         }
-    }
-
-    /// A press answers at once and without overshoot; everything after it (the release into Selected, hover,
-    /// deselection) is a spring that picks up the press's velocity where the mouse-up caught it, instead of
-    /// restarting from rest as the old 0.12 s ease-out did.
-    static func motion(to depth: LibraryCardDepth) -> Animation {
-        depth == .pressed ? .spring(duration: 0.16, bounce: 0) : .morphQuick
     }
 
     private func stock(_ stock: AppTheme.Stock, _ depth: LibraryCardDepth, shape: RoundedRectangle, radius: CGFloat) -> some View {

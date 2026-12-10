@@ -5,6 +5,8 @@
 //   Chip used to stay put under a black fill;
 // - selected raises it (3 px higher or more), the owner's "raised look" (2026-12-10).
 //   check-card-press <output folder>
+// Exits 2 when a card fails, 5 when Sukusho's folders aren't in the check's own home, 1 on any other error, so a
+// base revision that is meant to fail can't pass the proof by crashing.
 import AppKit
 import SwiftUI
 
@@ -16,16 +18,21 @@ import SwiftUI
     enum State: String, CaseIterable { case rest, pressed, selected }
 
     @MainActor static func main() throws {
+        let home = ProcessInfo.processInfo.environment["CARD_PRESS_HOME"] ?? ""
+        let support = ScreendropStorage.applicationSupportDirectory.resolvingSymlinksInPath().path
+        let isolated = URL(fileURLWithPath: home).resolvingSymlinksInPath().path
+        let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        guard home.hasPrefix("/private/tmp/"), support.hasPrefix(isolated + "/"), temporary.hasPrefix(isolated + "/") else {
+            print("ABORT: Sukusho's storage or temporary folder isn't in the check's own home: \(support), \(temporary)")
+            exit(5)
+        }
         let folder = URL(fileURLWithPath: CommandLine.arguments[1])
         var failures: [String] = []
         for theme in themes {
             let dark = theme.hasSuffix("dark")
-            WindowAppearanceStore.shared.preferences.app.theme.mode = dark ? .dark : .light
-            WindowAppearanceStore.shared.preferences.app.theme[dark] = theme
-            RunLoop.main.run(until: .now + 0.05)
             var top: [State: Int] = [:], centre: [State: [UInt8]] = [:]
             for state in State.allCases {
-                let (pixels, columns) = try render(dark: dark, state: state)
+                let (pixels, columns) = try render(theme: theme, dark: dark, state: state)
                 try Data(pixels).write(to: folder.appending(path: "\(theme)-\(state.rawValue).rgba"))
                 // Down the middle column: the first pixel of the picture's blue, then the colour halfway down it.
                 let x = columns / 2
@@ -41,8 +48,9 @@ import SwiftUI
             }
             guard let rest = top[.rest], let pressed = top[.pressed], let selected = top[.selected],
                   let restColour = centre[.rest], let pressedColour = centre[.pressed] else { continue }
-            if pressed - rest < 1 { failures.append("\(theme): a press doesn't sink the face (picture top \(rest) → \(pressed) px)") }
-            if rest - selected < 3 { failures.append("\(theme): selected isn't raised (picture top \(rest) → \(selected) px)") }
+            // 0.5 pt down and 2 pt up at 2x: exactly, so a press that travels too far fails too.
+            if pressed - rest != 1 { failures.append("\(theme): a press should sink the face 1 px (picture top \(rest) → \(pressed) px)") }
+            if rest - selected != 4 { failures.append("\(theme): selected should rise 4 px (picture top \(rest) → \(selected) px)") }
             if zip(restColour, pressedColour).contains(where: { abs(Int($0) - Int($1)) > 3 }) {
                 failures.append("\(theme): a press shades the picture (\(restColour) → \(pressedColour))")
             }
@@ -52,11 +60,11 @@ import SwiftUI
             print("Card press check passed: pressing sinks the face without shading it and selecting raises it, Classic and Chip, light and dark")
         } else {
             failures.forEach { print("Card press check FAILED: \($0)") }
-            exit(1)
+            exit(2)
         }
     }
 
-    @MainActor static func render(dark: Bool, state: State) throws -> ([UInt8], Int) {
+    @MainActor static func render(theme: String, dark: Bool, state: State) throws -> ([UInt8], Int) {
         let height = LibraryGridMetrics(width: width + 2 * LibraryGridMetrics.edgeMargin, cardWidth: width).cardHeight
         let card = LibraryGridCard(marks: LibraryCardMarks(cloud: nil, upload: nil, tall: false), cloudAction: {}) {
             Color(red: blue.r, green: blue.g, blue: blue.b)
@@ -68,6 +76,8 @@ import SwiftUI
         .frame(width: width, height: height)
         // Room above and below, so a raised or sunk face stays inside the render.
         .padding(.vertical, 8)
+        // The theme through the environment, as a window supplies it: nothing is written to preferences.
+        .environment(\.appearanceThemeID, theme)
         .environment(\.colorScheme, dark ? .dark : .light)
         let renderer = ImageRenderer(content: card)
         renderer.scale = 2
