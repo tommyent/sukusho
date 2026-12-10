@@ -7936,7 +7936,8 @@ final class RecordingStudioModel {
                 try await CloudUploader.shared.deleteFromCloud(uploadID: id)
                 ScreenshotHistoryStore.shared.setLibraryCloudURL(id: item.id, cloudURL: nil)
                 CloudUploader.shared.clearUploadState(for: item.id)
-                CloudLibraryModel.shared.refreshUsage()
+                // The Uploads page lists it again without the upload, as a card's Delete from Cloud does; usage with it.
+                CloudLibraryModel.shared.refresh()
                 CloudLibraryModel.shared.refreshCommentsAndLikes()
                 self?.shareState = .idle
             } catch { self?.sharedVideoError = error.localizedDescription }
