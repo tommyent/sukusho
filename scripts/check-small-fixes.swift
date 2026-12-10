@@ -486,6 +486,13 @@ struct CheckSmallFixes {
         undo.undo()   // at once, while that Redo's own move is still running
         check(eventually { !library.isBusy && exists(busyShot.url) } && library.errorMessage == nil && undo.canRedo,
               "⌘Z while a Redo is still moving waits for it, then brings the capture back: \(library.errorMessage ?? "no message")")
+        // A Library operation can also end outside run(): a Bug report's export holds the Library by its title and frees it
+        // the same way (exportBugReport(_:)). A Redo waiting on it runs when it ends (second review, finding 1).
+        library.operationTitle = "Exporting bug report…"
+        undo.redo()
+        library.operationTitle = nil
+        check(eventually { !library.isBusy && !exists(busyShot.url) },
+              "a Redo pressed during a Bug report's export runs when the export ends")
 
         // MARK: Bug 15: Edit on a clip whose picture isn't its screenshot's any more
 
