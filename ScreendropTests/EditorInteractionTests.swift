@@ -184,6 +184,81 @@ struct EditorInteractionTests {
         #expect(text.editingTextId == nil && text.tool == .arrow)
     }
 
+    @Test static func clickingOutsideEditingTextCommitsWithoutStartingAnotherShape() throws {
+        let engine = editor()
+        engine.replaceDocument(shapes: [])
+        engine.tool = .text
+
+        // Create and type the first text box.
+        engine.pointerDown(pointer(100, 100))
+        let firstID = try #require(engine.editingTextId)
+        engine.pointerUp(pointer(100, 100))
+        engine.updateEditingText(firstID, to: "First")
+
+        // Clicking empty canvas outside commits the text without starting a second text box.
+        engine.pointerDown(pointer(450, 350))
+        engine.pointerUp(pointer(450, 350))
+        #expect(engine.editingTextId == nil)
+        #expect(engine.shapes.count == 1 && engine.document.shape(firstID)?.textProps?.text == "First")
+        #expect(engine.tool == .text && engine.selectedIds == [firstID])
+
+        // A second click on empty canvas starts another text box with the Text tool still armed.
+        engine.pointerDown(pointer(450, 350))
+        let secondID = try #require(engine.editingTextId)
+        #expect(secondID != firstID && engine.shapes.count == 2)
+        engine.pointerUp(pointer(450, 350))
+
+        // Clicking empty canvas while the new text box is empty dismisses it without starting a third.
+        engine.pointerDown(pointer(600, 450))
+        engine.pointerUp(pointer(600, 450))
+        #expect(engine.editingTextId == nil)
+        #expect(engine.shapes.count == 1 && engine.shapes[0].id == firstID)
+        #expect(engine.selectedIds.isEmpty && engine.tool == .text)
+
+        // Double-clicking text while another drawing tool is armed, then clicking empty canvas,
+        // commits without creating a stray shape of that tool.
+        engine.tool = .rectangle
+        let first = try #require(engine.document.shape(firstID))
+        var doubleClick = pointer(first.x + 10, first.y + 10)
+        doubleClick.clickCount = 2
+        engine.pointerDown(doubleClick)
+        engine.pointerUp(doubleClick)
+        #expect(engine.editingTextId == firstID)
+        engine.pointerDown(pointer(500, 400))
+        guard case .idle = engine.interaction else {
+            Issue.record("Clicking empty canvas to finish text started an interaction: \(engine.interaction)")
+            return
+        }
+        engine.pointerUp(pointer(500, 400))
+        #expect(engine.editingTextId == nil && engine.shapes.count == 1 && engine.tool == .rectangle)
+    }
+
+    @Test static func clickingAnotherShapeWhileEditingTextCommitsAndGrabsThatShape() throws {
+        let engine = editor()
+        let rectID = engine.shapes[0].id
+        engine.tool = .text
+
+        // Place text right next to the rectangle's right edge so its bottom-right resize handle
+        // would sit near the rectangle after commit.
+        engine.pointerDown(pointer(340, 140))
+        let textID = try #require(engine.editingTextId)
+        engine.pointerUp(pointer(340, 140))
+        engine.updateEditingText(textID, to: "Note")
+
+        // Click the rectangle's left stroke while editing text: commits text and moves the rectangle.
+        engine.pointerDown(pointer(100, 135))
+        #expect(engine.editingTextId == nil)
+        guard case .translating = engine.interaction else {
+            Issue.record("Clicking another shape while editing text did not grab it: \(engine.interaction)")
+            return
+        }
+        #expect(engine.selectedIds == [rectID])
+        engine.pointerMove(pointer(120, 155, command: true))
+        engine.pointerUp(pointer(120, 155, command: true))
+        #expect(engine.document.shape(rectID)?.x == 120)
+        #expect(engine.document.shape(textID)?.textProps?.text == "Note")
+    }
+
     @Test(arguments: [false, true])
     static func highlighterDrawsOneAxisLockedSegmentRegardlessOfShift(shift: Bool) throws {
         for destination in [Vec(400, 120), Vec(120, 400), Vec(20, 80), Vec(80, 20), Vec(200, 200)] {

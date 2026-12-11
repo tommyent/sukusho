@@ -9,9 +9,17 @@ extension AnnoEditor {
     func pointerDown(_ pointer: PointerInfo) {
         setSnapGuides([])
         setHoveredShape(nil)
-        // A press anywhere commits whatever is being typed, unless it lands on that same shape.
+        // A press outside the active text box commits it. On empty canvas (or with Command held),
+        // that click only finishes typing rather than immediately starting another shape; on
+        // another shape, it commits first and then grabs that shape (ignoring handles that were
+        // hidden while editing).
         if let editingId = editingTextId, hitShape(at: pointer.pagePoint)?.id != editingId {
             stopEditingText()
+            if !pointer.command, hitShape(at: pointer.pagePoint) != nil {
+                beginSelectInteraction(pointer, allowHandles: false)
+            }
+            notifyChanged()
+            return
         }
 
         // Decide once at mouse-down. Changing modifiers later cannot turn a move into a draw.
@@ -42,9 +50,9 @@ extension AnnoEditor {
         notifyChanged()
     }
 
-    private func beginSelectInteraction(_ pointer: PointerInfo) {
+    private func beginSelectInteraction(_ pointer: PointerInfo, allowHandles: Bool = true) {
         // A selection handle takes priority over the shapes under it.
-        if let handle = handle(at: pointer.screenPoint), let bounds = selectionBounds {
+        if allowHandles, let handle = handle(at: pointer.screenPoint), let bounds = selectionBounds {
             switch handle {
             case .magnifierRing, .magnifierLoupe, .magnifierRingResize, .magnifierLoupeResize:
                 guard let shape = selectedShapes.first else { return }
@@ -868,6 +876,7 @@ extension AnnoEditor {
             document.delete([id])
             selectedIds.remove(id)
         }
+        onTextEditingCommitted?()
         onEditingTextChanged?(nil)
         notifyChanged()
     }

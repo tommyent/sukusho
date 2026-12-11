@@ -167,6 +167,7 @@ final class AnnoEditor {
     /// shape does.
     var textCaretPagePoint: Vec?
     var onTextReplacementBoundary: (() -> Void)?
+    var onTextEditingCommitted: (() -> Void)?
     var onEditingTextChanged: ((AnnoShapeID?) -> Void)?
 
     private(set) var interaction: AnnoInteraction = .idle

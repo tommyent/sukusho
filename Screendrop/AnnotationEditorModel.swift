@@ -185,6 +185,10 @@ final class AnnotationEditorModel {
         self.renderSave = renderSave
         engine.tool = selectedTool
         engine.onTextReplacementBoundary = { [weak self] in self?.recordHistoryChange(force: true) }
+        engine.onTextEditingCommitted = { [weak self] in
+            guard let self, !isInspectorEditing else { return }
+            recordHistoryChange(force: true)
+        }
         engine.onChange = { [weak self] in
             guard let self else { return }
             selectedTool = engine.tool
@@ -1052,8 +1056,21 @@ final class AnnotationEditorModel {
 
     func undo() {
         guard !isCropping else { return }
+        let previousSnapshot = history.indices.contains(historyIndex) ? history[historyIndex] : nil
+        let editingId = editingTextID
+        let editingWasNew = editingId.map { id in
+            previousSnapshot?.shapes.contains(where: { $0.id == id }) != true
+        } ?? false
         commitTextEditing()
         inspectorEditingDepth = 0
+        // Dismissing a brand-new empty text box IS the undo; don't also undo the previous edit.
+        let discardedNewEmptyText = editingWasNew
+            && editingId.map { engine.document.shape($0) == nil } == true
+            && currentSnapshot() == previousSnapshot
+        if discardedNewEmptyText {
+            scheduleIdleSave()
+            return
+        }
         recordHistoryChange(force: true)
         guard historyIndex > 0 else { return }
         guard history[historyIndex - 1].baseImageURL == baseImageURL || preserveHistoryImage() else {
