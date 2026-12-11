@@ -31,6 +31,10 @@ nonisolated struct CaptureThumbnailDiskCache: Sendable {
     }
 
     func store(_ image: CGImage, for key: String, source: URL) {
+        Self.writeEncoded(image, to: url(for: key, source: source), directory: directory)
+    }
+
+    static func writeEncoded(_ image: CGImage, to file: URL, directory: URL) {
         let opaque = isOpaque(image)
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data,
@@ -40,11 +44,11 @@ nonisolated struct CaptureThumbnailDiskCache: Sendable {
         guard CGImageDestinationFinalize(destination) else { return }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try (data as Data).write(to: url(for: key, source: source), options: .atomic)
+            try (data as Data).write(to: file, options: .atomic)
         } catch { /* A missing cache must never prevent showing the capture. */ }
     }
 
-    private func isOpaque(_ image: CGImage) -> Bool {
+    private static func isOpaque(_ image: CGImage) -> Bool {
         guard !image.isMask else { return false }
         switch image.alphaInfo {
         case .none, .noneSkipFirst, .noneSkipLast: return true
@@ -140,14 +144,7 @@ nonisolated struct CloudThumbnailDiskStore: Sendable {
 
     func store(_ image: CGImage, for url: URL, pixels: Int) {
         guard let file = fileURL(for: url, pixels: pixels) else { return }
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return }
-        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else { return }
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try (data as Data).write(to: file, options: .atomic)
-        } catch { /* A missing cache must never prevent showing a thumbnail. */ }
+        CaptureThumbnailDiskCache.writeEncoded(image, to: file, directory: directory)
     }
 
     /// Forgets every cached thumbnail belonging to `uploadID` (both image and poster revisions).
