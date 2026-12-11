@@ -18,6 +18,8 @@ import Testing
     private static let turning = "block:01a00000-0000-7000-8000-000000000012"
     /// A pane whose title is only its agent's name.
     private static let untitled = "block:01a00000-0000-7000-8000-000000000013"
+    /// An Antigravity pane whose terminal title is only the `agy` binary name.
+    private static let agy = "block:01a00000-0000-7000-8000-000000000015"
     /// A pane whose state each test sets with `set`.
     private static let ready = "block:01a00000-0000-7000-8000-000000000014"
 
@@ -49,9 +51,10 @@ import Testing
         case "$*" in
         *"hosts --json") echo '{"home":{"label":"","this_machine":true},"hosts":[{"host":{"id":"host:01","label":"mini","endpoints":["https://mini.example.ts.net"]},"from":"home","held":false}],"warnings":[]}';;
         *"ls --json") echo '{"sessions":[{"session_id":"\(session)","label":"quiet-harbor"}]}';;
-        *"block ls -s "*) echo '{"blocks":[{"block_id":"\(claude)","label":"shell","flavor":"com.superlogical.terminal.shell"},{"block_id":"block:01a00000-0000-7000-8000-00000000000f","label":"files","flavor":"com.superlogical.fs"},{"block_id":"\(shell)","label":"shell","flavor":"com.superlogical.terminal.shell"},{"block_id":"\(closed)","label":"shell","flavor":"com.superlogical.terminal.shell"},{"block_id":"\(codex)","label":"reviewer","flavor":"com.superlogical.terminal.shell"},{"block_id":"\(untitled)","label":"shell","flavor":"com.superlogical.terminal.shell"}]}';;
+        *"block ls -s "*) echo '{"blocks":[{"block_id":"\(claude)","label":"shell","flavor":"com.superlogical.terminal.shell"},{"block_id":"block:01a00000-0000-7000-8000-00000000000f","label":"files","flavor":"com.superlogical.fs"},{"block_id":"\(shell)","label":"shell","flavor":"com.superlogical.terminal.shell"},{"block_id":"\(closed)","label":"shell","flavor":"com.superlogical.terminal.shell"},{"block_id":"\(codex)","label":"reviewer","flavor":"com.superlogical.terminal.shell"},{"block_id":"\(untitled)","label":"shell","flavor":"com.superlogical.terminal.shell"},{"block_id":"\(agy)","label":"shell","flavor":"com.superlogical.terminal.shell"}]}';;
         *"\(claude) program_status") echo '{"records":[{"state":"working","app":"claude-code","effective_app":"claude-code","msg":"1 shell still running","updated_at":"2026-12-08T20:44:03.006111-05:00","owner":{"pid":4242,"name":"2.1.339"}},{"id":"bo3lsm9o1","state":"done","app":"claude-code","title":"Run the full check script","updated_at":"2026-12-08T20:42:31.707156-05:00"}]}';;
         *"\(claude) title") echo '{"title":"site-lead","owner":{"pid":4242,"name":"2.1.339"}}';;
+        *"\(claude) process") echo '{"last_exit":null,"foreground":{"pid":4242,"name":"2.1.339","cwd":"/Volumes/Work/site"}}';;
         # Rex 1.0.1 takes no cursor: up to it or from it, the answer is the whole screen, down to the agent's status line.
         *"\(old) format "*) echo '{"content":"❯ Try this  auto mode on (shift+tab to cycle)","eof":true}';;
         # From the cursor: nothing, or a failure after a file named broken-from. Styled, what a file named after
@@ -76,11 +79,15 @@ import Testing
             printf '{"content":"❯ %s%s","eof":true}\\n' "$draft" "$mark";;
         *"\(codex) program_status") echo '{"records":[{"state":"thinking","app":"codex","updated_at":"2026-12-08T20:44:03-05:00"}]}';;
         *"\(codex) title") echo '{"title":"⠴ Read brief and write report | r12-fix-bugs"}';;
+        *"\(codex) process") echo '{"last_exit":null,"foreground":{"pid":4300,"name":"codex","cwd":"/Volumes/Work/sukusho/app"}}';;
         *"\(codex) format "*) echo '{"content":"› shot.png","eof":true}';;
         *"\(shell) program_status") echo '{"records":[]}';;
         *"\(untitled) program_status") echo '{"records":[{"state":"done","app":"claude-code"}]}';;
         *"\(untitled) title") echo '{"title":"Claude Code"}';;
         *"\(untitled) process") echo '{"last_exit":null,"child":{"pid":41,"name":"zsh","cwd":"/Volumes/Work"},"foreground":{"pid":42,"name":"2.1.340","cwd":"/Volumes/Work/site"}}';;
+        *"\(agy) program_status") echo '{"records":[{"state":"working","app":"antigravity","effective_app":"antigravity","msg":"Annotator Undo Bug Behavior","owner":{"pid":702,"name":"agy"}}]}';;
+        *"\(agy) title") echo '{"title":"agy","owner":{"pid":701,"name":"zsh"}}';;
+        *"\(agy) process") echo '{"last_exit":null,"foreground":{"pid":702,"name":"agy","cwd":"/Volumes/Work/sukusho/app"}}';;
         *"\(asking) program_status") echo '{"records":[{"state":"blocked","kind":"permission","app":"claude-code","updated_at":"2026-12-08T20:44:03-05:00"}]}';;
         *"\(failed) program_status") echo '{"records":[{"state":"error","app":"grok","updated_at":"2026-12-08T20:44:03-05:00"}]}';;
         *"\(turning) program_status")
@@ -138,11 +145,16 @@ import Testing
         // root record is the agent's, not its background task's; a state Rex doesn't define reads as idle.
         #expect(try await rex.agents(on: "mini") == [
             RexAgent(host: "mini", session: Self.session, block: Self.claude, title: "site-lead",
-                     app: "claude-code", state: "working"),
+                     app: "claude-code", state: "working", folder: "/Volumes/Work/site", label: "shell",
+                     statusTitle: "1 shell still running", ownerName: "2.1.339"),
             RexAgent(host: "mini", session: Self.session, block: Self.codex,
-                     title: "⠴ Read brief and write report | r12-fix-bugs", app: "codex", state: "idle"),
+                     title: "⠴ Read brief and write report | r12-fix-bugs", app: "codex", state: "idle",
+                     folder: "/Volumes/Work/sukusho/app", label: "reviewer"),
             RexAgent(host: "mini", session: Self.session, block: Self.untitled, title: "Claude Code",
-                     app: "claude-code", state: "done", folder: "/Volumes/Work/site"),
+                     app: "claude-code", state: "done", folder: "/Volumes/Work/site", label: "shell"),
+            RexAgent(host: "mini", session: Self.session, block: Self.agy, title: "agy",
+                     app: "antigravity", state: "working", folder: "/Volumes/Work/sukusho/app", label: "shell",
+                     statusTitle: "Annotator Undo Bug Behavior", ownerName: "agy"),
         ])
         let made = try calls()
         #expect(made.contains(["--autostart=false", "hosts", "--json"]))
@@ -150,15 +162,21 @@ import Testing
         #expect(made.contains(["--autostart=false", "-S", "mini", "block", "ls", "-s", Self.session, "--json"]))
         #expect(made.contains(["--autostart=false", "-S", "mini", "block", "call", "-s", Self.session, "-b", Self.claude,
                                "program_status"]))
-        // A title is asked only of a pane with an agent, and its folder only of one with no title of its own.
-        #expect(!made.contains { $0.contains(Self.shell) && $0.last == "title" })
-        #expect(made.filter { $0.last == "process" }.map { $0[$0.count - 2] } == [Self.untitled])
+        // Title and folder are asked only of panes with an agent.
+        #expect(!made.contains { $0.contains(Self.shell) && ($0.last == "title" || $0.last == "process") })
+        #expect(Set(made.filter { $0.last == "process" }.map { $0[$0.count - 2] })
+            == Set([Self.claude, Self.codex, Self.untitled, Self.agy]))
     }
 
-    @Test func anAgentIsCalledByItsTitleElseItsFolderElseItsName() {
-        func name(_ title: String, app: String = "claude-code", folder: String = "") -> String {
-            RexAgent(host: nil, session: Self.session, block: Self.claude, title: title, app: app, state: "idle",
-                     folder: folder).name
+    @Test func anAgentIsCalledByItsTitleElseItsFolderElseItsName() throws {
+        func agent(_ title: String, app: String = "claude-code", state: String = "idle", folder: String = "",
+                   label: String = "", statusTitle: String = "", ownerName: String = "") -> RexAgent {
+            RexAgent(host: nil, session: Self.session, block: Self.claude, title: title, app: app, state: state,
+                     folder: folder, label: label, statusTitle: statusTitle, ownerName: ownerName)
+        }
+        func name(_ title: String, app: String = "claude-code", folder: String = "", label: String = "",
+                  statusTitle: String = "", ownerName: String = "") -> String {
+            agent(title, app: app, folder: folder, label: label, statusTitle: statusTitle, ownerName: ownerName).name
         }
         // Codex's spinner frame, stale as soon as it is listed, and the space after it are left out.
         #expect(name("⠴ Read brief and write report | r12-fix-bugs", app: "codex")
@@ -172,6 +190,41 @@ import Testing
         #expect(name("⠴ Codex", app: "codex", folder: "/Volumes/Work/site") == "site")
         #expect(name("") == "Claude Code")
         #expect(name("", app: "pi") == "pi")
+
+        // Antigravity: terminal title is just "agy" (its binary name), so conversation title or folder identifies it,
+        // and generic leaf folders like `app` keep their parent (`sukusho/app`).
+        let agyWorking = agent("agy", app: "antigravity", state: "working",
+                               folder: "/Volumes/Work/sukusho/app", label: "shell",
+                               statusTitle: "Annotator Undo Bug Behavior", ownerName: "agy")
+        #expect(agyWorking.ownTitle == nil)
+        #expect(agyWorking.name == "Annotator Undo Bug Behavior")
+        #expect(agyWorking.pickerSubtitle == "Antigravity · sukusho/app · Working")
+
+        let agyIdle = agent("agy", app: "antigravity", state: "idle",
+                            folder: "/Volumes/Work/dev/mailpane", label: "shell", ownerName: "agy")
+        #expect(agyIdle.name == "mailpane")
+        #expect(agyIdle.pickerSubtitle == "Antigravity · Idle")
+
+        let agyGenericFolder = agent("agy", app: "antigravity", state: "idle",
+                                     folder: "/Volumes/Work/sukusho/app", ownerName: "agy")
+        #expect(agyGenericFolder.name == "sukusho/app")
+        #expect(agyGenericFolder.pickerSubtitle == "Antigravity · Idle")
+
+        // A custom Rex block label identifies an otherwise untitled pane; default "shell" is ignored.
+        let labeled = agent("agy", app: "antigravity", state: "working",
+                            folder: "/Volumes/Work/sukusho/app", label: "reviewer", ownerName: "agy")
+        #expect(labeled.name == "reviewer")
+        #expect(labeled.pickerSubtitle == "Antigravity · sukusho/app · Working")
+
+        // Claude Code's `msg` is background task status, not a pane title.
+        let claudeMsg = agent("Claude Code", app: "claude-code", folder: "/Volumes/Work/site",
+                              statusTitle: "1 shell still running")
+        #expect(claudeMsg.name == "site")
+
+        // Older outbox records on disk lack `label`, `statusTitle` and `ownerName` and must still decode.
+        let legacyJSON = Data(#"{"session":"s","block":"b","title":"agy","app":"antigravity","state":"idle","folder":"/Volumes/Work/mailpane"}"#.utf8)
+        let decoded = try JSONDecoder().decode(RexAgent.self, from: legacyJSON)
+        #expect(decoded.name == "mailpane" && decoded.label.isEmpty && decoded.statusTitle.isEmpty && decoded.ownerName.isEmpty)
     }
 
     @Test func theListShowsAllItCanAndNeverHalfAHeading() {
@@ -200,19 +253,19 @@ import Testing
         await list.refresh()
         #expect(list.hosts.map(\.name) == ["This Mac", "mini"])
         #expect(list.hosts.map { $0.agents.map(\.name) } == Array(repeating: [
-            "site-lead", "Read brief and write report | r12-fix-bugs", "site",
+            "site-lead", "Read brief and write report | r12-fix-bugs", "site", "Annotator Undo Bug Behavior",
         ], count: 2))
-        #expect(list.hosts.map { $0.agents.map(\.appName) } == Array(repeating: ["Claude Code", "Codex", "Claude Code"], count: 2))
-        #expect(list.hosts.map { $0.agents.map(\.stateName) } == Array(repeating: ["Working", "Idle", "Done"], count: 2))
-        #expect(list.rows == Array(repeating: [.heading, .agent, .agent, .agent], count: 2).flatMap { $0 })
+        #expect(list.hosts.map { $0.agents.map(\.appName) } == Array(repeating: ["Claude Code", "Codex", "Claude Code", "Antigravity"], count: 2))
+        #expect(list.hosts.map { $0.agents.map(\.stateName) } == Array(repeating: ["Working", "Idle", "Done", "Working"], count: 2))
+        #expect(list.rows == Array(repeating: [.heading, .agent, .agent, .agent, .agent], count: 2).flatMap { $0 })
         #expect(list.hosts.allSatisfy { $0.failure == nil } && !list.isRefreshing)
 
         // A host that stops answering says so and loses the agents it had; this Mac keeps its own.
         try Data().write(to: folder.appendingPathComponent("mini-down"))
         await list.refresh()
-        #expect(list.hosts.map(\.agents.count) == [3, 0])
+        #expect(list.hosts.map(\.agents.count) == [4, 0])
         #expect(list.hosts.map(\.failure) == [nil, "Rex didn't answer."])
-        #expect(list.rows == [.heading, .agent, .agent, .agent, .heading, .failure])
+        #expect(list.rows == [.heading, .agent, .agent, .agent, .agent, .heading, .failure])
         // Without Rex there is nothing to ask, and a list stays as it is.
         let kept = RexAgentList(rex: { nil }, hosts: list.hosts)
         await kept.refresh()

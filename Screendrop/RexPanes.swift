@@ -13,26 +13,82 @@ nonisolated struct RexAgent: Sendable, Equatable, Identifiable, Codable {
     var app: String
     /// "idle", "working", "done", "blocked" or "error".
     var state: String
-    /// The folder the agent works in, asked only of a pane with no title of its own.
+    /// The folder the agent works in, as `process` reports it.
     var folder = ""
+    /// The pane's custom label in Rex (`block ls`), empty for the default `"shell"`.
+    var label = ""
+    /// The status message reported alongside `program_status` (Antigravity puts its conversation title here).
+    var statusTitle = ""
+    /// The executable name reported by `program_status.owner.name` (e.g. `"agy"`), so a terminal title
+    /// that only echoes the binary name is not mistaken for a pane title.
+    var ownerName = ""
 
     var id: String { "\(host ?? "")/\(block)" }
 
     /// The pane's title without the spinner frame Codex starts it with (U+2800 to U+28FF), which is stale as soon
-    /// as it is listed. Nil when the title is empty or only the agent's name.
+    /// as it is listed. Nil when the title is empty or only echoes the agent's name or executable (`"agy"`).
     var ownTitle: String? {
-        let title = String(title.drop { $0 == " " || ("\u{2800}"..."\u{28FF}" as ClosedRange<Character>).contains($0) })
-        return title.isEmpty || [appName.lowercased(), app].contains(title.lowercased()) ? nil : title
+        let cleaned = String(title.drop { $0 == " " || ("\u{2800}"..."\u{28FF}" as ClosedRange<Character>).contains($0) })
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        var generic: Set<String> = [appName.lowercased(), app.lowercased()]
+        if !ownerName.isEmpty { generic.insert(ownerName.lowercased()) }
+        if app == "antigravity" { generic.insert("agy") }
+        return generic.contains(cleaned.lowercased()) ? nil : cleaned
     }
 
-    /// What a person calls it: its pane's title, else the folder it works in, else the agent's name.
+    /// The pane's Rex block label when someone named it (ignoring Rex's default `"shell"`).
+    var customLabel: String? {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed.lowercased() == "shell" ? nil : trimmed
+    }
+
+    /// Conversation title carried in `program_status.msg` (Antigravity reports its conversation title there while
+    /// leaving the shell title as `"agy"`).
+    private var agentStatusTitle: String? {
+        guard app == "antigravity" else { return nil }
+        let trimmed = statusTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// A short, recognizable label for `folder`. Generic leaf folders such as `app` or `src` keep their parent
+    /// (`sukusho/app`) so two projects' `app` folders don't look alike.
+    var folderName: String? {
+        let trimmed = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: trimmed).standardizedFileURL
+        let leaf = url.lastPathComponent
+        guard !leaf.isEmpty, leaf != "/" else { return nil }
+        let genericLeaves: Set<String> = ["app", "src", "web", "client", "server", "api", "ios", "mac", "macos", "packages", "docs"]
+        if genericLeaves.contains(leaf.lowercased()) {
+            let parent = url.deletingLastPathComponent().lastPathComponent
+            let genericParents: Set<String> = ["", "/", "users", "volumes", "projects", "work", "dev", "code", "tmp"]
+            if !genericParents.contains(parent.lowercased()) {
+                return "\(parent)/\(leaf)"
+            }
+        }
+        return leaf
+    }
+
+    /// What a person calls it: its pane's title, else Antigravity's status title, else a custom Rex block label,
+    /// else the folder it works in, else the agent's name.
     var name: String {
-        ownTitle ?? (folder.isEmpty ? appName : URL(fileURLWithPath: folder).lastPathComponent)
+        ownTitle ?? agentStatusTitle ?? customLabel ?? folderName ?? appName
+    }
+
+    /// Secondary line in the Send to Rex picker: agent name, folder when not already the primary name, and state.
+    var pickerSubtitle: String {
+        var parts = [appName]
+        if let folderName, folderName.lowercased() != name.lowercased() {
+            parts.append(folderName)
+        }
+        parts.append(stateName)
+        return parts.joined(separator: " · ")
     }
 
     /// The agent's name for a person; one Sukusho doesn't know keeps its own.
     var appName: String {
-        ["claude-code": "Claude Code", "codex": "Codex", "grok": "Grok"][app] ?? app
+        ["claude-code": "Claude Code", "codex": "Codex", "grok": "Grok", "antigravity": "Antigravity"][app] ?? app
     }
 
     var stateName: String {
@@ -47,6 +103,27 @@ nonisolated struct RexAgent: Sendable, Equatable, Identifiable, Codable {
     /// 2026-12-09).
     var refusal: String? {
         state == "blocked" ? "It’s waiting for your answer in Rex." : nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case host, session, block, title, app, state, folder, label, statusTitle, ownerName
+    }
+}
+
+extension RexAgent {
+    /// Decodes waiting sends saved by older Sukusho versions that predated `label`, `statusTitle` and `ownerName`.
+    nonisolated init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        host = try values.decodeIfPresent(String.self, forKey: .host)
+        session = try values.decode(String.self, forKey: .session)
+        block = try values.decode(String.self, forKey: .block)
+        title = try values.decode(String.self, forKey: .title)
+        app = try values.decode(String.self, forKey: .app)
+        state = try values.decode(String.self, forKey: .state)
+        folder = try values.decodeIfPresent(String.self, forKey: .folder) ?? ""
+        label = try values.decodeIfPresent(String.self, forKey: .label) ?? ""
+        statusTitle = try values.decodeIfPresent(String.self, forKey: .statusTitle) ?? ""
+        ownerName = try values.decodeIfPresent(String.self, forKey: .ownerName) ?? ""
     }
 }
 
@@ -334,16 +411,22 @@ nonisolated struct Rex: Sendable {
         nonisolated struct Block: Decodable {
             let block_id: String
             let flavor: String
+            let label: String?
         }
         let blocks: [Block]
     }
 
     private nonisolated struct Status: Decodable {
+        nonisolated struct Owner: Decodable {
+            let name: String?
+        }
         nonisolated struct Record: Decodable {
             let id: String?
             let state: String
             let app: String?
+            let msg: String?
             let updated_at: String?
+            let owner: Owner?
         }
         let records: [Record]
     }
@@ -366,18 +449,25 @@ nonisolated struct Rex: Sendable {
         try JSONDecoder().decode(Sessions.self, from: json).sessions.map(\.session_id).filter { !$0.isEmpty }
     }
 
-    static func terminalBlockIDs(_ json: Data) throws -> [String] {
+    static func terminalBlocks(_ json: Data) throws -> [(id: String, label: String)] {
         try JSONDecoder().decode(Blocks.self, from: json).blocks
-            .filter { $0.flavor.hasPrefix("com.superlogical.terminal") && !$0.block_id.isEmpty }.map(\.block_id)
+            .filter { $0.flavor.hasPrefix("com.superlogical.terminal") && !$0.block_id.isEmpty }
+            .map { ($0.block_id, $0.label ?? "") }
     }
 
     /// The pane's agent, what it is doing and when Rex last saw that change, nil for a pane without one. The root
     /// record is the agent's; those with an ID are its background tasks.
-    static func agentStatus(_ json: Data) throws -> (app: String, state: String, updated: String?)? {
+    static func agentStatus(_ json: Data) throws -> (app: String, state: String, updated: String?, msg: String?, ownerName: String?)? {
         guard let root = try JSONDecoder().decode(Status.self, from: json).records.first(where: { $0.id == nil }),
               let app = root.app, !app.isEmpty else { return nil }
         // Rex: "Treat a value you don't know as 'idle'."
-        return (app, ["working", "done", "blocked", "error"].contains(root.state) ? root.state : "idle", root.updated_at)
+        return (
+            app,
+            ["working", "done", "blocked", "error"].contains(root.state) ? root.state : "idle",
+            root.updated_at,
+            root.msg,
+            root.owner?.name
+        )
     }
 
     static func title(_ json: Data) throws -> String {
@@ -400,12 +490,12 @@ nonisolated struct Rex: Sendable {
     func agents(on host: String?) async throws -> [RexAgent] {
         var agents: [RexAgent] = []
         for session in try Self.sessionIDs(try await run(Self.arguments(host: host, ["ls", "--json"]))) {
-            let blocks = try Self.terminalBlockIDs(
+            let blocks = try Self.terminalBlocks(
                 try await run(Self.arguments(host: host, ["block", "ls", "-s", session, "--json"])))
-            // One call per pane and a second for an agent's title, all panes at once.
+            // One call per pane, then title and process folder in parallel for each agent pane.
             agents += await withTaskGroup(of: (Int, RexAgent?).self) { group in
                 for (index, block) in blocks.enumerated() {
-                    group.addTask { (index, try? await agent(host: host, session: session, block: block)) }
+                    group.addTask { (index, try? await agent(host: host, session: session, block: block.id, label: block.label)) }
                 }
                 var found: [(Int, RexAgent)] = []
                 for await (index, agent) in group { if let agent { found.append((index, agent)) } }
@@ -416,17 +506,17 @@ nonisolated struct Rex: Sendable {
     }
 
     /// Nil for a pane without an agent; a pane closed since it was listed throws, and is left out.
-    private func agent(host: String?, session: String, block: String) async throws -> RexAgent? {
+    private func agent(host: String?, session: String, block: String, label: String = "") async throws -> RexAgent? {
         guard let status = try Self.agentStatus(
             try await run(Self.call("program_status", host: host, session: session, block: block))) else { return nil }
-        let title = try Self.title(try await run(Self.call("title", host: host, session: session, block: block)))
-        var agent = RexAgent(host: host, session: session, block: block, title: title, app: status.app, state: status.state)
-        // A third call, only for a pane that would otherwise show the agent's name twice.
-        if agent.ownTitle == nil {
-            agent.folder = (try? Self.folder(try await run(
-                Self.call("process", host: host, session: session, block: block)))) ?? ""
-        }
-        return agent
+        async let titleData = run(Self.call("title", host: host, session: session, block: block))
+        async let processData = try? run(Self.call("process", host: host, session: session, block: block))
+        let title = try Self.title(try await titleData)
+        let folder = (await processData).flatMap { try? Self.folder($0) } ?? ""
+        return RexAgent(
+            host: host, session: session, block: block, title: title, app: status.app, state: status.state,
+            folder: folder, label: label, statusTitle: status.msg ?? "", ownerName: status.ownerName ?? ""
+        )
     }
 
     /// Where the agent can read `file`: where it is for an agent on this Mac, a copy under `/tmp` on another.

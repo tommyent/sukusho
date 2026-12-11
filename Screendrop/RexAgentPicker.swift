@@ -135,10 +135,11 @@ private struct RexAgentRow: View {
                         .font(DS.TypeScale.body)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text("\(agent.appName) · \(agent.stateName)")
+                    Text(agent.pickerSubtitle)
                         .font(DS.TypeScale.secondary)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                 }
                 Spacer(minLength: 0)
                 if isPicked {
@@ -155,6 +156,7 @@ private struct RexAgentRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(agent.folder.isEmpty ? "" : (agent.folder as NSString).abbreviatingWithTildeInPath)
         .onHover { isHovering = $0 }
         .accessibilityAddTraits(isPicked ? .isSelected : [])
     }
