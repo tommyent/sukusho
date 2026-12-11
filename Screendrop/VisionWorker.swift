@@ -100,6 +100,18 @@ nonisolated struct VisionWorkerTextLine: Codable, Equatable, Sendable {
     var captureTextLine: CaptureTextLine { CaptureTextLine(text: text, box: box.cgRect) }
 }
 
+nonisolated struct VisionWorkerQRCode: Codable, Equatable, Sendable {
+    let payload: String
+    let box: VisionWorkerRect
+
+    init(_ code: RecognizedQRCode) {
+        self.payload = code.payload
+        self.box = VisionWorkerRect(code.box)
+    }
+
+    var recognizedQRCode: RecognizedQRCode { RecognizedQRCode(payload: payload, box: box.cgRect) }
+}
+
 nonisolated struct VisionWorkerRedactionRegion: Codable, Equatable, Sendable {
     let text: String
     let bounds: VisionWorkerRect
@@ -146,7 +158,9 @@ nonisolated enum VisionWorkerRequest: Codable, Equatable, Sendable {
     /// Recognizes text lines in an image on disk, optionally downsampled to `maxPixelSize`
     /// and/or cropped to `cropRect` (in decoded image pixel coordinates) for per-tile reads.
     case recognizeLines(filePath: String, maxPixelSize: Int?, cropRect: VisionWorkerRect?)
-    /// Recognizes Capture Text (document blocks when tables/lists are present, else plain text).
+    /// Recognizes text lines and QR codes in an image on disk ("Copy Text from Image").
+    case recognizeTextAndQR(filePath: String)
+    /// Recognizes Capture Text (QR codes plus document blocks when tables/lists are present, else plain text).
     case captureText(filePath: String, area: VisionWorkerRect?)
     /// Recognizes sensitive text regions for Smart Redaction.
     case smartRedaction(filePath: String)
@@ -167,7 +181,8 @@ nonisolated enum VisionWorkerRequest: Codable, Equatable, Sendable {
 
 nonisolated enum VisionWorkerResponse: Codable, Equatable, Sendable {
     case lines([VisionWorkerTextLine]?)
-    case captureText(blocks: [VisionWorkerDocumentBlock]?, plainText: String?)
+    case textAndQR(lines: [VisionWorkerTextLine]?, qrCodes: [VisionWorkerQRCode])
+    case captureText(blocks: [VisionWorkerDocumentBlock]?, plainText: String?, qrCodes: [VisionWorkerQRCode])
     case redactions([VisionWorkerRedactionRegion])
     case described(insight: CaptureInsight?, retryLater: Bool)
     case warmedUp
@@ -349,22 +364,40 @@ nonisolated enum VisionWorkerServer {
             }
             return .lines(lines?.map(VisionWorkerTextLine.init))
 
+        case .recognizeTextAndQR(let filePath):
+            let url = URL(fileURLWithPath: filePath)
+            let result: (lines: [CaptureTextLine]?, qrCodes: [RecognizedQRCode]) = autoreleasepool {
+                guard let decoded = resolveDecodedImage(at: url, maxPixelSize: nil, cacheForTiles: false) else {
+                    return (nil, [])
+                }
+                let qrCodes = (try? ImageTextRecognizer.detectQRCodesInProcess(in: decoded)) ?? []
+                let lines = try? ImageTextRecognizer.recognizeLinesInProcess(in: decoded)
+                return (lines, qrCodes)
+            }
+            return .textAndQR(
+                lines: result.lines?.map(VisionWorkerTextLine.init),
+                qrCodes: result.qrCodes.map(VisionWorkerQRCode.init)
+            )
+
         case .captureText(let filePath, let area):
             let url = URL(fileURLWithPath: filePath)
             let readable: CGImage? = autoreleasepool {
                 CapturedDocumentText.readableImage(at: url, area: area?.cgRect)
             }
             guard let readable else {
-                return .captureText(blocks: nil, plainText: nil)
+                return .captureText(blocks: nil, plainText: nil, qrCodes: [])
+            }
+            let qrCodes: [VisionWorkerQRCode] = autoreleasepool {
+                ((try? ImageTextRecognizer.detectQRCodesInProcess(in: readable)) ?? []).map(VisionWorkerQRCode.init)
             }
             if let blocks = await CapturedDocumentText.structuredBlocksInProcess(in: readable) {
-                return .captureText(blocks: blocks.map(VisionWorkerDocumentBlock.init), plainText: nil)
+                return .captureText(blocks: blocks.map(VisionWorkerDocumentBlock.init), plainText: nil, qrCodes: qrCodes)
             }
             let plain: String? = autoreleasepool {
                 guard let lines = try? ImageTextRecognizer.recognizeLinesInProcess(in: readable) else { return nil }
                 return lines.map(\.text).joined(separator: "\n")
             }
-            return .captureText(blocks: nil, plainText: plain)
+            return .captureText(blocks: nil, plainText: plain, qrCodes: qrCodes)
 
         case .smartRedaction(let filePath):
             let url = URL(fileURLWithPath: filePath)

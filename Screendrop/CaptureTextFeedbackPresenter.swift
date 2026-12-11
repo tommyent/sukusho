@@ -17,10 +17,12 @@ final class CaptureTextFeedbackPresenter {
     static let shared = CaptureTextFeedbackPresenter()
 
     private static let panelSize = NSSize(width: 300, height: 52)
+    private static let actionablePanelSize = NSSize(width: 356, height: 52)
     /// Clears the bottom edge by more than the toast is tall, so it reads as
     /// floating over the work rather than stuck to the screen edge.
     private static let bottomInset: CGFloat = 96
     private static let visibleDuration: Duration = .seconds(2.5)
+    private static let actionableVisibleDuration: Duration = .seconds(4.5)
     private static let fadeOutDuration: TimeInterval = 0.2
 
     private var panel: NSPanel?
@@ -46,6 +48,30 @@ final class CaptureTextFeedbackPresenter {
             title: words == 1 ? "Copied 1 word" : "Copied \(words) words",
             detail: CaptureTextParagraphs.firstWords(of: text),
             displayID: displayID
+        )
+    }
+
+    /// Confirms a copied QR code, previewing the decoded payload and offering an
+    /// optional one-click Open button when the payload is an http/https link.
+    func showCopiedQRCode(payload: String, count: Int, openURL: URL?, displayID: CGDirectDisplayID?) {
+        let singleLine = payload
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        let action: ToastAction? = openURL.map { url in
+            ToastAction(title: "Open") { [weak self] in
+                self?.dismissTask?.cancel()
+                self?.dismiss()
+                NSWorkspace.shared.open(url)
+            }
+        }
+        present(
+            symbol: "qrcode.viewfinder",
+            title: count == 1 ? "Copied QR code" : "Copied \(count) QR codes",
+            detail: singleLine.isEmpty ? payload : singleLine,
+            displayID: displayID,
+            action: action
         )
     }
 
@@ -77,17 +103,26 @@ final class CaptureTextFeedbackPresenter {
         // Text recognition's first run can take many seconds.
         showReading(detail: "Recognizing the screenshot.", displayID: displayID)
         Task {
-            guard let text = await ImageTextRecognizer.recognizeText(at: url) else {
+            guard let recognized = await ImageTextRecognizer.recognizeTextOrQR(at: url) else {
                 showRecognitionFailed(displayID: displayID)
                 return
             }
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                showNoTextFound(displayID: displayID)
-                return
+            switch recognized {
+            case .qrCodes(let codes):
+                let payload = CapturedDocumentText.qrPayloadText(codes)
+                let openURL = codes.count == 1 ? CapturedDocumentText.safeWebURL(from: payload) : nil
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(payload, forType: .string)
+                showCopiedQRCode(payload: payload, count: codes.count, openURL: openURL, displayID: displayID)
+            case .text(let text):
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    showNoTextFound(displayID: displayID)
+                    return
+                }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                showCopied(text: text, displayID: displayID)
             }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
-            showCopied(text: text, displayID: displayID)
         }
     }
 
@@ -107,24 +142,32 @@ final class CaptureTextFeedbackPresenter {
         )
     }
 
+    private struct ToastAction {
+        let title: String
+        let perform: @MainActor () -> Void
+    }
+
     private func present(
         symbol: String,
         title: String,
         detail: String,
         displayID: CGDirectDisplayID?,
-        isReading: Bool = false
+        isReading: Bool = false,
+        action: ToastAction? = nil
     ) {
         dismissTask?.cancel()
         dismiss()
 
-        let size = Self.panelSize
+        let size = action == nil ? Self.panelSize : Self.actionablePanelSize
         let hostingView = NSHostingView(
             rootView: CaptureTextFeedbackView(
                 symbol: symbol,
                 title: title,
                 detail: detail,
                 size: size,
-                isReading: isReading
+                isReading: isReading,
+                actionTitle: action?.title,
+                onAction: action?.perform
             )
         )
         // The panel is framed by hand below, so the hosting view must not try
@@ -141,7 +184,8 @@ final class CaptureTextFeedbackPresenter {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.level = .statusBar
-        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.ignoresMouseEvents = action == nil
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         panel.contentView = hostingView
         panel.setFrame(
@@ -162,8 +206,15 @@ final class CaptureTextFeedbackPresenter {
         self.panel = panel
         // The panel never takes focus, so VoiceOver wouldn't read it otherwise.
         if !isReading { AccessibilityNotification.Announcement(title).post() }
+        let duration: Duration = if isReading {
+            .seconds(60)
+        } else if action != nil {
+            Self.actionableVisibleDuration
+        } else {
+            Self.visibleDuration
+        }
         dismissTask = Task { [weak self] in
-            try? await Task.sleep(for: isReading ? .seconds(60) : Self.visibleDuration)
+            try? await Task.sleep(for: duration)
             guard !Task.isCancelled else { return }
             await self?.fadeOutAndDismiss()
         }
@@ -213,6 +264,9 @@ private struct CaptureTextFeedbackView: View {
     let detail: String
     let size: NSSize
     let isReading: Bool
+    let actionTitle: String?
+    let onAction: (@MainActor () -> Void)?
+    @State private var isHoveringAction = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -237,6 +291,22 @@ private struct CaptureTextFeedbackView: View {
             }
 
             Spacer(minLength: 0)
+
+            if let actionTitle, let onAction {
+                Button(action: onAction) {
+                    Text(actionTitle)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(.white.opacity(isHoveringAction ? 0.28 : 0.18))
+                        )
+                }
+                .buttonStyle(BarButtonStyle())
+                .onHover { isHoveringAction = $0 }
+            }
         }
         .padding(.horizontal, 14)
         .frame(width: size.width, height: size.height)

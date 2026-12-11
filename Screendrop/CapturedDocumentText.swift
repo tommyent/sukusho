@@ -118,26 +118,76 @@ nonisolated enum CapturedDocumentText {
         return readable(image, pixelsPerPoint: CGFloat(image.width) / area.width)
     }
 
-    /// Runs Capture Text end-to-end (decoding, 1× upscaling, document-block detection, and plain-text fallback).
-    /// Routes through `VisionWorkerClient` in the app so `CIContext`, `RecognizeDocumentsRequest`, and
-    /// `VNRecognizeTextRequest` never remain resident in `Sukusho.app`.
-    static func captureText(at url: URL, area: CGRect?) async -> (blocks: [CapturedTextBlock]?, plainText: String?) {
+    /// Combined output from a Capture Text pass (structured blocks or plain text, plus any QR codes).
+    struct CaptureResult: Equatable, Sendable {
+        var blocks: [CapturedTextBlock]?
+        var plainText: String?
+        var qrCodes: [RecognizedQRCode] = []
+    }
+
+    /// Chooses QR decoding over OCR text when a QR code is the clear subject of the capture
+    /// (so a short "Scan me" caption next to a QR code doesn't mask the QR payload), while
+    /// letting normal text win when a large page of text merely contains a small corner QR code.
+    static func shouldPreferQRCodes(_ qrCodes: [RecognizedQRCode], overText text: String?) -> Bool {
+        guard !qrCodes.isEmpty else { return false }
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty { return true }
+        let largestArea = qrCodes.map(\.area).max() ?? 0
+        let words = CaptureTextParagraphs.wordCount(of: trimmed)
+        return (largestArea >= 0.15 && words <= 12) || (largestArea >= 0.08 && words <= 6)
+    }
+
+    /// Joins decoded QR payloads in reading order.
+    static func qrPayloadText(_ qrCodes: [RecognizedQRCode]) -> String {
+        qrCodes.map(\.payload).joined(separator: "\n")
+    }
+
+    /// Returns a web URL only when the payload is a single unambiguous `http` or `https` link.
+    static func safeWebURL(from payload: String) -> URL? {
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else {
+            return nil
+        }
+        return components.url
+    }
+
+    /// Runs Capture Text end-to-end (decoding, 1× upscaling, QR detection, document-block detection,
+    /// and plain-text fallback). Routes through `VisionWorkerClient` in the app so `CIContext`,
+    /// `RecognizeDocumentsRequest`, `VNRecognizeTextRequest`, and `VNDetectBarcodesRequest` never
+    /// remain resident in `Sukusho.app`.
+    static func captureText(at url: URL, area: CGRect?) async -> CaptureResult {
         if VisionWorker.shouldUseSubprocess {
-            if case .captureText(let blocks, let plainText) = await VisionWorkerClient.interactive.send(
+            if case .captureText(let blocks, let plainText, let qrCodes) = await VisionWorkerClient.interactive.send(
                 .captureText(filePath: url.path, area: area.map(VisionWorkerRect.init))
             ) {
-                return (blocks?.map(\.capturedTextBlock), plainText)
+                return CaptureResult(
+                    blocks: blocks?.map(\.capturedTextBlock),
+                    plainText: plainText,
+                    qrCodes: qrCodes.map(\.recognizedQRCode)
+                )
             }
-            return (nil, nil)
+            return CaptureResult(blocks: nil, plainText: nil, qrCodes: [])
         }
         let readable = await Task.detached(priority: .userInitiated) {
             Self.readableImage(at: url, area: area)
         }.value
+        let qrCodes: [RecognizedQRCode] = if let readable {
+            await Task.detached(priority: .userInitiated) {
+                (try? ImageTextRecognizer.detectQRCodesInProcess(in: readable)) ?? []
+            }.value
+        } else {
+            []
+        }
         if let readable, let blocks = await structuredBlocksInProcess(in: readable) {
-            return (blocks, nil)
+            return CaptureResult(blocks: blocks, plainText: nil, qrCodes: qrCodes)
         }
         let read = if let readable { await ImageTextRecognizer.recognizeText(in: readable) } else { await ImageTextRecognizer.recognizeText(at: url) }
-        return (nil, read)
+        return CaptureResult(blocks: nil, plainText: read, qrCodes: qrCodes)
     }
 
     static func structuredBlocks(in image: CGImage) async -> [CapturedTextBlock]? {

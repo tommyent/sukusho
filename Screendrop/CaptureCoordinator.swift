@@ -224,15 +224,34 @@ final class CaptureCoordinator {
         // Paragraphs rather than the screen's lines, unless the user keeps them (Settings › Screenshots).
         let keepsLines = ScreendropPreferences.captureTextKeepsLineBreaks
         if !keepsLines { blocks = blocks.map(CaptureTextParagraphs.reflowed) }
-        let text: String
-        if let blocks {
-            text = CapturedDocumentText.plainText(blocks)
+        let candidateText: String? = if let blocks {
+            CapturedDocumentText.plainText(blocks)
+        } else if let read = capturedResult.plainText {
+            keepsLines ? read : CaptureTextParagraphs.reflowed(read)
         } else {
-            guard let read = capturedResult.plainText else {
-                CaptureTextFeedbackPresenter.shared.showRecognitionFailed(displayID: displayID)
-                return .recognitionFailed
+            nil
+        }
+
+        if CapturedDocumentText.shouldPreferQRCodes(capturedResult.qrCodes, overText: candidateText) {
+            let qrText = CapturedDocumentText.qrPayloadText(capturedResult.qrCodes)
+            let openURL = capturedResult.qrCodes.count == 1 ? CapturedDocumentText.safeWebURL(from: qrText) : nil
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(qrText, forType: .string)
+            CaptureTextFeedbackPresenter.shared.showCopiedQRCode(
+                payload: qrText,
+                count: capturedResult.qrCodes.count,
+                openURL: openURL,
+                displayID: displayID
+            )
+            if ScreendropPreferences.playSounds {
+                CaptureFeedbackSound.play()
             }
-            text = keepsLines ? read : CaptureTextParagraphs.reflowed(read)
+            return .copied(qrText)
+        }
+
+        guard let text = candidateText else {
+            CaptureTextFeedbackPresenter.shared.showRecognitionFailed(displayID: displayID)
+            return .recognitionFailed
         }
 
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

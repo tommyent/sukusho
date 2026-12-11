@@ -24,6 +24,7 @@ struct MemoryOptimizationTests {
                 imagePath: "/tmp/shot.png",
                 maxImageSize: 1280
             ),
+            .recognizeTextAndQR(filePath: "/tmp/qr.png"),
         ]
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
@@ -36,13 +37,18 @@ struct MemoryOptimizationTests {
             .pong,
             .warmedUp,
             .lines([VisionWorkerTextLine(CaptureTextLine(text: "Line 1", box: CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.04)))]),
+            .textAndQR(
+                lines: [VisionWorkerTextLine(CaptureTextLine(text: "Scan me", box: CGRect(x: 0.1, y: 0.8, width: 0.3, height: 0.05)))],
+                qrCodes: [VisionWorkerQRCode(RecognizedQRCode(payload: "https://example.com", box: CGRect(x: 0.2, y: 0.1, width: 0.6, height: 0.6)))]
+            ),
             .captureText(
                 blocks: [
                     .paragraph("Para"),
                     .list([.init(marker: "-", text: "Item")]),
                     .table([["A", "B"], ["1", "2"]]),
                 ],
-                plainText: nil
+                plainText: nil,
+                qrCodes: [VisionWorkerQRCode(RecognizedQRCode(payload: "https://example.com", box: CGRect(x: 0.2, y: 0.1, width: 0.6, height: 0.6)))]
             ),
             .redactions([VisionWorkerRedactionRegion(SmartRedactionRegion(text: "a@b.com", bounds: CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.05)))]),
             .described(insight: CaptureInsight(title: "Test title", keywords: ["Swift"], category: "Code"), retryLater: false),
