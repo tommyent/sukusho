@@ -124,10 +124,11 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         if let fading = scrollView as? LibraryFadingScrollView {
             fading.fadesBottom = layout == .list && floatingChrome
         }
-        if coordinator.headerPlates != context.environment.overGlassPicture {
+        if coordinator.headerPlates != context.environment.overGlassPicture || coordinator.glassHeaderPlates != floatingChrome {
             coordinator.headerPlates = context.environment.overGlassPicture
+            coordinator.glassHeaderPlates = floatingChrome
             for case let header as LibrarySectionHeader in collection.visibleSupplementaryViews(ofKind: NSCollectionView.elementKindSectionHeader) {
-                header.plate.isHidden = !coordinator.headerPlates
+                header.setPlate(shown: coordinator.headerPlates, glass: coordinator.glassHeaderPlates)
             }
         }
         let footerInset: CGFloat = floatingChrome
@@ -193,6 +194,7 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         var initialLoad = true
         /// A picture or custom color is under the headers, so each title takes a plate.
         var headerPlates = false
+        var glassHeaderPlates = true
         var order = LibraryDisplayOrder(sectionCounts: [])
         var indices: [String: Int] = [:]
         var rowYOffsets: [CGFloat] = []
@@ -233,7 +235,8 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
                             at indexPath: IndexPath) -> NSView {
             let header = collectionView.makeSupplementaryView(ofKind: kind, withIdentifier: LibrarySectionHeader.identifier, for: indexPath) as! LibrarySectionHeader
             let section = parent.sections[indexPath.section]
-            header.configure(title: section.title, count: section.count, listMode: parent.layout == .list, showsPlate: headerPlates)
+            header.configure(title: section.title, count: section.count, listMode: parent.layout == .list,
+                             showsPlate: headerPlates, usesGlass: glassHeaderPlates)
             return header
         }
 
@@ -577,38 +580,64 @@ struct LibraryCollectionSection: Equatable {
 
 private final class LibrarySectionHeader: NSView, NSCollectionViewElement {
     static let identifier = NSUserInterfaceItemIdentifier("LibrarySectionHeader")
+
     let title = NSTextField(labelWithString: "")
-    /// Glass: the opaque chrome behind the title, as under the empty pages' text, so it never sits on the bare picture.
-    let plate = NSBox()
+    /// Liquid Glass capsule behind the section title over wallpapers/custom backgrounds.
+    let glassPlate = CapsuleGlassView()
+    /// Opaque pill fallback under Reduce Transparency or Increase Contrast.
+    let opaquePlate = NSBox()
     private var leadingConstraint: NSLayoutConstraint?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
         title.translatesAutoresizingMaskIntoConstraints = false
-        plate.boxType = .custom
-        plate.borderWidth = 0
-        plate.cornerRadius = 7
-        plate.fillColor = WorkspaceChrome.nsBackground
-        plate.isHidden = true
-        plate.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(plate)
+
+        glassPlate.style = .regular
+        glassPlate.isHidden = true
+        glassPlate.translatesAutoresizingMaskIntoConstraints = false
+
+        opaquePlate.boxType = .custom
+        opaquePlate.borderWidth = 0
+        opaquePlate.fillColor = WorkspaceChrome.nsBackground
+        opaquePlate.isHidden = true
+        opaquePlate.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(glassPlate)
+        addSubview(opaquePlate)
         addSubview(title)
         let leading = title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: LibraryGridMetrics.edgeMargin)
         leadingConstraint = leading
-        NSLayoutConstraint.activate([leading,
-                                     title.bottomAnchor.constraint(equalTo: bottomAnchor),
-                                     plate.leadingAnchor.constraint(equalTo: title.leadingAnchor, constant: -8),
-                                     plate.trailingAnchor.constraint(equalTo: title.trailingAnchor, constant: 8),
-                                     plate.topAnchor.constraint(equalTo: title.topAnchor, constant: -3),
-                                     plate.bottomAnchor.constraint(equalTo: title.bottomAnchor, constant: 3)])
+        NSLayoutConstraint.activate([
+            leading,
+            title.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glassPlate.leadingAnchor.constraint(equalTo: title.leadingAnchor, constant: -10),
+            glassPlate.trailingAnchor.constraint(equalTo: title.trailingAnchor, constant: 10),
+            glassPlate.topAnchor.constraint(equalTo: title.topAnchor, constant: -3),
+            glassPlate.bottomAnchor.constraint(equalTo: title.bottomAnchor, constant: 3),
+            opaquePlate.leadingAnchor.constraint(equalTo: glassPlate.leadingAnchor),
+            opaquePlate.trailingAnchor.constraint(equalTo: glassPlate.trailingAnchor),
+            opaquePlate.topAnchor.constraint(equalTo: glassPlate.topAnchor),
+            opaquePlate.bottomAnchor.constraint(equalTo: glassPlate.bottomAnchor),
+        ])
     }
 
-    func configure(title text: String, count: Int, listMode: Bool, showsPlate: Bool) {
-        plate.isHidden = !showsPlate
+    override func layout() {
+        super.layout()
+        if opaquePlate.bounds.height > 0 {
+            opaquePlate.cornerRadius = opaquePlate.bounds.height / 2
+        }
+    }
+
+    func setPlate(shown: Bool, glass: Bool) {
+        glassPlate.isHidden = !(shown && glass)
+        opaquePlate.isHidden = !(shown && !glass)
+    }
+
+    func configure(title text: String, count: Int, listMode: Bool, showsPlate: Bool, usesGlass: Bool) {
+        setPlate(shown: showsPlate, glass: usesGlass)
         if listMode {
             leadingConstraint?.constant = LibraryListMetrics.sheetHorizontalMargin + 6
-            plate.cornerRadius = 9
             let baseFont = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
             let countFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
             let attributed = NSMutableAttributedString(
@@ -622,7 +651,6 @@ private final class LibrarySectionHeader: NSView, NSCollectionViewElement {
             title.attributedStringValue = attributed
         } else {
             leadingConstraint?.constant = LibraryGridMetrics.edgeMargin
-            plate.cornerRadius = 7
             title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
             title.textColor = .labelColor
             title.stringValue = text
