@@ -130,7 +130,7 @@ actor ScrollingCaptureFrameStitcher {
                ignoredTrailingColumns: ignoredTrailingColumns, maskedRects: activeMotionRects),
            found.offset != 0, abs(found.offset - fallback) <= ScrollingCaptureOffsetVerifier.search {
             lastWasUpward = wasUpward
-            return (apply(found, to: frame, allowUpward: allowUpward), candidate)
+            return (apply(found, to: frame, oldLastSel: lastSel, frameSel: frameSel, allowUpward: allowUpward), candidate)
         }
         // If a prior stationary frame left a tentative full-band mask, try verifying a non-zero
         // scroll against `lastSel` with it (never offset 0, so a sticky-chrome jump still refuses).
@@ -150,7 +150,8 @@ actor ScrollingCaptureFrameStitcher {
                found.offset != 0 {
                 lastWasUpward = wasUpward
                 activeMotionRects = tentativeMotionRects
-                return (apply(found, to: frame, allowUpward: allowUpward), maskedCandidate ?? candidate)
+                return (apply(found, to: frame, oldLastSel: lastSel, frameSel: frameSel, allowUpward: allowUpward),
+                        maskedCandidate ?? candidate)
             }
         }
         // Stationary motion rescue: a wide playing video on an unmoved screen can push exact
@@ -164,7 +165,8 @@ actor ScrollingCaptureFrameStitcher {
                 if found.offset == 0 && !found.sidesOnly {
                     lastWasUpward = wasUpward
                     activeMotionRects = stationary
-                    return (apply(found, to: frame, allowUpward: allowUpward, detectedMotion: stationary), candidate)
+                    return (apply(found, to: frame, oldLastSel: lastSel, frameSel: frameSel,
+                                  allowUpward: allowUpward, detectedMotion: stationary), candidate)
                 }
                 // A sides-only 0 means only a pinned sidebar matched while everything between moved:
                 // never accept it as redrawn or arm an active mask. Only hold as tentative if the
@@ -204,13 +206,15 @@ actor ScrollingCaptureFrameStitcher {
                     maskedRects: activeMotionRects, maskedNewRects: newMask),
                    found.offset != 0, !found.sidesOnly {
                     lastWasUpward = wasUpward
-                    return (apply(found, to: frame, allowUpward: allowUpward, detectedMotion: newMask), maskedCandidate ?? candidate)
+                    return (apply(found, to: frame, oldLastSel: lastSel, frameSel: frameSel,
+                                  allowUpward: allowUpward, detectedMotion: newMask), maskedCandidate ?? candidate)
                 }
             }
         }
         // Vertically expanded fallback: when the selection itself is filled by a changing video
         // (so selection-only matching couldn't lock on), use the static window rows above/below
-        // the selection to align non-zero scroll offsets while still appending only from `outputRows`.
+        // the selection to align non-zero scroll offsets while still appending only from `outputRows`
+        // below any sticky header inside the selection (`selUnmovedTop`).
         if isExpanded {
             let expCandidate = ScrollingCaptureOffsetEstimator.candidate(from: last, to: frame,
                 width: width, height: height, ignoredTrailingColumns: ignoredTrailingColumns)
@@ -223,8 +227,21 @@ actor ScrollingCaptureFrameStitcher {
                    votes: expCandidate?.bands ?? [], from: last, to: frame, width: width, height: height,
                    ignoredTrailingColumns: ignoredTrailingColumns),
                found.offset != 0, !found.sidesOnly {
+                let usable = ScrollingCaptureOffsetVerifier.hashedWidth(width: width,
+                                                                        ignoredTrailingColumns: ignoredTrailingColumns)
+                let selUnmovedTop = lastSel.withUnsafeBytes { old in frameSel.withUnsafeBytes { now in
+                    ScrollingCaptureOffsetVerifier.unmovedEdges(height: selHeight) { y in
+                        memcmp(now.baseAddress! + y * width * 4, old.baseAddress! + y * width * 4, usable * 4) == 0
+                    }.top
+                } }
+                let maxSafeStep = (cut - outputRows.lowerBound) - selUnmovedTop
+                    - ScrollingCaptureOffsetVerifier.minimumMatchedRows
+                if found.offset > 0 && found.offset > maxSafeStep {
+                    previousSkipped = frameSel
+                    return (.skipped, ScrollingCaptureOffsetEstimator.Candidate(offset: found.offset, bandsAgree: true))
+                }
                 lastWasUpward = wasUpward
-                let expPlacement = apply(found, to: frame, allowUpward: allowUpward)
+                let expPlacement = apply(found, to: frame, oldLastSel: lastSel, frameSel: frameSel, allowUpward: allowUpward)
                 if expPlacement != .skipped {
                     return (expPlacement, expCandidate ?? candidate)
                 }
@@ -283,10 +300,11 @@ actor ScrollingCaptureFrameStitcher {
             lastWasUpward = false
             return .skipped
         }
-        return apply(found, to: frame, allowUpward: allowUpward)
+        return apply(found, to: frame, oldLastSel: lastSel, frameSel: frameSel, allowUpward: allowUpward)
     }
 
     private func apply(_ found: ScrollingCaptureOffsetVerifier.Verified, to frame: [UInt8],
+                       oldLastSel: [UInt8]? = nil, frameSel: [UInt8]? = nil,
                        allowUpward: Bool = true, detectedMotion: [ScrollingCaptureMotionRect]? = nil) -> Placement {
         let k = found.offset, rowBytes = width * 4
         if k < 0 {
@@ -326,7 +344,8 @@ actor ScrollingCaptureFrameStitcher {
             appended.append(contentsOf: frame[((cut - k) * rowBytes)..<(cut * rowBytes)])
             lastStep = k
         }
-        updateMotionAndStamps(oldLastSel: selectionPixels(of: oldLast), frameSel: selectionPixels(of: frame),
+        updateMotionAndStamps(oldLastSel: oldLastSel ?? selectionPixels(of: oldLast),
+                              frameSel: frameSel ?? selectionPixels(of: frame),
                               offset: k, hadDisagreement: found.hadDisagreement, predetected: detectedMotion)
         return k > 0 ? .appended(k) : .redrawn
     }

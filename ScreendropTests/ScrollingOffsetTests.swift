@@ -1206,4 +1206,46 @@ private final class OffsetFixtureBundle: NSObject {}
         }
         #expect(markerRows == 0, "pinned playing video must not be stamped onto lower page rows (found \(markerRows))")
     }
+
+    @Test("Expanded fallback never pastes a sticky header inside the selection into the middle of the image on large steps")
+    func expandedFallbackRespectsStickyHeaderInsideSelection() async throws {
+        // Opus review 3 finding 1 (N1): 600-row expanded column, 40 rows of static window chrome,
+        // selection 40..<440 (height 400, cut 340) with a 60-row sticky header at its top (40..<100).
+        // Steps 250..300 exceed the selection path's safe reach (`300 - 60 - 8 = 232`) and must stay
+        // `.skipped` instead of letting the expanded fallback paste sticky header rows mid-page.
+        let width = 200, height = 600
+        func frame(top: Int) -> [UInt8] {
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                let row: Int
+                if y < 40 {
+                    row = 9000 + y // window chrome
+                } else if y < 100 {
+                    row = 8000 + y // 60-row sticky header inside selection
+                } else {
+                    row = top + y
+                }
+                let stride = (row % 11) + 3
+                let hi = row / 256
+                for x in 0..<width {
+                    let i = (y * width + x) * 4
+                    pixels[i] = UInt8(truncatingIfNeeded: row &* 31 &+ x &* stride &+ hi &* 71)
+                    pixels[i + 1] = UInt8(truncatingIfNeeded: (row &* 17 ^ (x &* 13)) &+ hi &* 113)
+                    pixels[i + 2] = UInt8(truncatingIfNeeded: row &* 43 &+ x &* (stride + 2) &+ hi &* 29)
+                }
+            }
+            return pixels
+        }
+        let first = frame(top: 0)
+        for largeStep in [250, 260, 280, 300] {
+            let stitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: first, width: width, height: height,
+                                                                      outputRows: 40..<440, ignoredTrailingColumns: 0))
+            #expect(await stitcher.add(frame(top: largeStep)).placement == .skipped,
+                    "step \(largeStep) must stay skipped so sticky header rows aren't pasted mid-page")
+        }
+        let okStitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: first, width: width, height: height,
+                                                                    outputRows: 40..<440, ignoredTrailingColumns: 0))
+        #expect(await okStitcher.add(frame(top: 200)).placement == .appended(200))
+        #expect(await okStitcher.stitchedHeight == 600)
+    }
 }
