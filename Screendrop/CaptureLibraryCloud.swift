@@ -193,6 +193,10 @@ final class CloudLibraryModel {
                 isHistoryFallback = false
                 loadError = nil
                 FileRequestsModel.shared.notice(uploads)
+                let liveThumbnailIDs = Set(listed.map(\.id)).union(
+                    listed.compactMap(\.thumbnailUrl).compactMap(URL.init(string:)).compactMap(CloudThumbnailDiskStore.uploadID(from:))
+                )
+                CloudThumbnails.pruneDisk(keepingUploadIDs: liveThumbnailIDs)
             } catch CloudUploadError.listUnavailable {
                 uploads = Self.historyUploads()
                 isHistoryFallback = true
@@ -609,7 +613,10 @@ final class CloudLibraryModel {
                         ClipboardHistoryModel.shared.refresh()
                     }
                     selection.remove(upload.id)
-                    for id in removed { CloudPreviewCache.shared.remove(id) }
+                    for id in removed {
+                        CloudPreviewCache.shared.remove(id)
+                        CloudThumbnails.remove(uploadID: id)
+                    }
                 } catch {
                     failures.append("\(CloudUploadText.title(upload, local: self.localItems[upload.id])): \(error.localizedDescription)")
                 }
@@ -1251,11 +1258,6 @@ enum CloudThumbnails {
         return cache
     }()
 
-    nonisolated static let defaultDiskCache = CaptureThumbnailDiskCache(
-        directory: URL.cachesDirectory
-            .appending(path: Bundle.main.bundleIdentifier ?? "Screendrop", directoryHint: .isDirectory)
-            .appending(path: "Cloud Thumbnails", directoryHint: .isDirectory)
-    )
     private static let diskTrimLimitBytes = 64 * 1024 * 1024
     nonisolated private static let trimLock = NSLock()
     nonisolated(unsafe) private static var storesSinceTrim = 0
@@ -1264,28 +1266,37 @@ enum CloudThumbnails {
         cache.removeAllObjects()
     }
 
-    nonisolated static func diskKey(for url: URL, pixels: Int) -> String {
-        "v1:\(pixels):\(url.absoluteString)"
+    /// Forgets every cached RAM and disk thumbnail for a deleted or replaced upload.
+    nonisolated static func remove(uploadID id: String, disk: CloudThumbnailDiskStore = .shared) {
+        Task { @MainActor in cache.removeAllObjects() }
+        Task.detached(priority: .utility) { disk.remove(uploadID: id) }
+    }
+
+    /// Purges on-disk thumbnails for uploads that expired or disappeared from the Worker.
+    nonisolated static func pruneDisk(keepingUploadIDs liveIDs: Set<String>, disk: CloudThumbnailDiskStore = .shared) {
+        Task.detached(priority: .utility) { disk.prune(keepingUploadIDs: liveIDs) }
     }
 
     static func image(at url: URL, owner: (workerBase: String, token: String)?) async -> CGImage? {
         let request = CloudUploadList.mediaRequest(url, workerBase: owner?.workerBase, token: owner?.token)
-        return await read(request, limit: CloudTransport.thumbnailBytes, pixels: 640)
+        return await read(request, limit: CloudTransport.thumbnailBytes, pixels: 640, cacheToDisk: true)
     }
 
     static func avatar(at url: URL) async -> CGImage? {
+        // Keep commenter avatars RAM-only so updated profile pictures never go stale on disk.
         await read(URLRequest(url: url), limit: 1 << 20, pixels: 128,
-                   destinations: CloudTransport.Destinations { $0.host?.isEmpty == false })
+                   destinations: CloudTransport.Destinations { $0.host?.isEmpty == false },
+                   cacheToDisk: false)
     }
 
     private static func read(_ request: URLRequest, limit: Int, pixels: Int,
                              destinations: CloudTransport.Destinations? = nil,
-                             disk: CaptureThumbnailDiskCache = defaultDiskCache) async -> CGImage? {
+                             cacheToDisk: Bool,
+                             disk: CloudThumbnailDiskStore = .shared) async -> CGImage? {
         guard let url = request.url else { return nil }
         if let image = cache.object(forKey: url as NSURL) { return image }
-        let key = diskKey(for: url, pixels: pixels)
         let load = Task.detached(priority: .utility) { () -> CGImage? in
-            if let cached = autoreleasepool(invoking: { disk.image(for: key, source: url) }) {
+            if cacheToDisk, let cached = autoreleasepool(invoking: { disk.image(for: url, pixels: pixels) }) {
                 return cached
             }
             let downloaded: CGImage? = try? await CloudTransport.download(for: request, limit: limit, destinations: destinations, budget: CloudTransport.thumbnails) { file, response -> CGImage? in
@@ -1298,13 +1309,13 @@ enum CloudThumbnails {
                     kCGImageSourceThumbnailMaxPixelSize: pixels,
                 ] as CFDictionary)
             }
-            if let downloaded {
+            if cacheToDisk, let downloaded {
                 let shouldTrim = trimLock.withLock {
                     storesSinceTrim += 1
                     return storesSinceTrim % 32 == 0
                 }
                 autoreleasepool {
-                    disk.store(downloaded, for: key, source: url)
+                    disk.store(downloaded, for: url, pixels: pixels)
                     if shouldTrim { disk.trim(to: diskTrimLimitBytes) }
                 }
             }

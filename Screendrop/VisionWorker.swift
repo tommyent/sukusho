@@ -291,6 +291,28 @@ nonisolated enum VisionWorkerServer {
         var response: VisionWorkerResponse?
     }
 
+    private struct TileDecodeCache {
+        let filePath: String
+        let maxPixelSize: Int?
+        let modified: Date?
+        let image: CGImage
+    }
+
+    private static let tileDecodeLock = NSLock()
+    private nonisolated(unsafe) static var lastTileDecode: TileDecodeCache?
+    private nonisolated(unsafe) static var tileDecodeCountForTests = 0
+
+    static func clearTileDecodeCache() {
+        tileDecodeLock.withLock {
+            lastTileDecode = nil
+            tileDecodeCountForTests = 0
+        }
+    }
+
+    static var tileDecodeCount: Int {
+        tileDecodeLock.withLock { tileDecodeCountForTests }
+    }
+
     /// Executes one worker request in-process (used inside the worker subprocess and unit tests).
     static func handle(_ request: VisionWorkerRequest) async -> VisionWorkerResponse {
         switch request {
@@ -304,7 +326,7 @@ nonisolated enum VisionWorkerServer {
         case .recognizeLines(let filePath, let maxPixelSize, let cropRect):
             let url = URL(fileURLWithPath: filePath)
             let lines: [CaptureTextLine]? = autoreleasepool {
-                guard let decoded = decodeImage(at: url, maxPixelSize: maxPixelSize) else {
+                guard let decoded = resolveDecodedImage(at: url, maxPixelSize: maxPixelSize, cacheForTiles: cropRect != nil) else {
                     return nil
                 }
                 let target: CGImage
@@ -362,6 +384,34 @@ nonisolated enum VisionWorkerServer {
                 return .described(insight: insight, retryLater: false)
             }
         }
+    }
+
+    /// Reuses the single decoded image across sequential cropped tiles of the same tall file,
+    /// while clearing immediately on non-tiled reads so normal screenshots never linger in RAM.
+    private static func resolveDecodedImage(at url: URL, maxPixelSize: Int?, cacheForTiles: Bool) -> CGImage? {
+        if !cacheForTiles {
+            tileDecodeLock.withLock { lastTileDecode = nil }
+            return decodeImage(at: url, maxPixelSize: maxPixelSize)
+        }
+        let path = url.path
+        let modified = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate]) as? Date
+        if let cached = tileDecodeLock.withLock({ () -> CGImage? in
+            guard let entry = lastTileDecode,
+                  entry.filePath == path,
+                  entry.maxPixelSize == maxPixelSize,
+                  entry.modified == modified else { return nil }
+            return entry.image
+        }) {
+            return cached
+        }
+        guard let decoded = decodeImage(at: url, maxPixelSize: maxPixelSize) else {
+            return nil
+        }
+        tileDecodeLock.withLock {
+            tileDecodeCountForTests += 1
+            lastTileDecode = TileDecodeCache(filePath: path, maxPixelSize: maxPixelSize, modified: modified, image: decoded)
+        }
+        return decoded
     }
 
     private static func decodeImage(at url: URL, maxPixelSize: Int?) -> CGImage? {

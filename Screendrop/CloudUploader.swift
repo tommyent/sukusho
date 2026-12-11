@@ -229,6 +229,7 @@ final class CloudUploader: NSObject {
             if replacingUploadID != nil {
                 guard let mediaKey = result.mediaKey, result.id == replacingUploadID else { throw CloudUploadError.invalidResponse }
                 CloudPreviewCache.shared.remove(result.id)
+                CloudThumbnails.remove(uploadID: result.id)
                 try await CloudSidecarUploader.uploadVideoSidecars(uploadID: result.id, uploadedFileURL: uploadedFileURL,
                     transcriptData: transcriptData, chapterData: frozenChapters, createdAt: createdAt, customTitle: result.sharedTitle,
                     mediaKey: mediaKey, replacingVideo: true, omitsNarration: result.omitsNarration, shareText: shareText, creds: creds)

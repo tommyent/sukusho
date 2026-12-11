@@ -209,6 +209,7 @@ final class AgentLiveBackend: AgentBackend {
             for id in deleted {
                 CloudShareLinks.forget(uploadID: id, worker: worker)
                 CloudPreviewCache.shared.remove(id)
+                CloudThumbnails.remove(uploadID: id)
             }
             CaptureLibraryModel.shared.refresh()
         }

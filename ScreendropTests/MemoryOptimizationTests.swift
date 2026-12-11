@@ -193,4 +193,93 @@ struct MemoryOptimizationTests {
         #expect(folded.contains("hello"))
         #expect(folded.contains("world"))
     }
+
+    @Test func visionWorkerServerReusesSingleDecodeAcrossSequentialTiles() async throws {
+        VisionWorkerServer.clearTileDecodeCache()
+        defer { VisionWorkerServer.clearTileDecodeCache() }
+
+        let image = try #require(ImageTextWarmUp.sampleImage())
+        let url = try #require(VisionWorker.writeTemporaryPNG(image))
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let topHalf = VisionWorkerRect(CGRect(x: 0, y: 0, width: image.width, height: image.height / 2))
+        let bottomHalf = VisionWorkerRect(CGRect(x: 0, y: image.height / 2, width: image.width, height: image.height / 2))
+
+        _ = await VisionWorkerServer.handle(.recognizeLines(filePath: url.path, maxPixelSize: 320, cropRect: topHalf))
+        _ = await VisionWorkerServer.handle(.recognizeLines(filePath: url.path, maxPixelSize: 320, cropRect: bottomHalf))
+        #expect(VisionWorkerServer.tileDecodeCount == 1)
+
+        // A non-tiled read clears the tile decode cache, so a subsequent tiled read decodes fresh.
+        _ = await VisionWorkerServer.handle(.recognizeLines(filePath: url.path, maxPixelSize: 320, cropRect: nil))
+        _ = await VisionWorkerServer.handle(.recognizeLines(filePath: url.path, maxPixelSize: 320, cropRect: topHalf))
+        #expect(VisionWorkerServer.tileDecodeCount == 2)
+    }
+
+    @Test func visionWorkerClientRetriesOnceWhenWorkerDiesMidRequest() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vw-crash-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let marker = dir.appendingPathComponent("failed-once")
+        let script = dir.appendingPathComponent("flaky-worker.sh")
+        let pongJSON = String(decoding: try JSONEncoder().encode(VisionWorkerResponse.pong), as: UTF8.self)
+        // First spawn reads the request and dies without writing a response; second spawn answers cleanly.
+        let body = """
+            #!/bin/sh
+            IFS= read -r _line || exit 1
+            if [ ! -f '\(marker.path)' ]; then
+                : > '\(marker.path)'
+                exit 1
+            fi
+            printf '\\n\\036SUKUSHO_VW:%s\\n' '\(pongJSON)'
+            exit 0
+            """
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let client = VisionWorkerClient(lane: .interactive, executableURLProvider: { script }, extraArguments: [])
+        let response = await client.send(.ping)
+        #expect(response == .pong)
+        await client.shutdown()
+    }
+
+    @Test func cloudThumbnailDiskStoreForgetsDeletedAndExpiredUploads() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cloud-thumbs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = CloudThumbnailDiskStore(directory: dir)
+        let img = try #require(ImageTextWarmUp.sampleImage())
+
+        let imgURL = try #require(URL(string: "https://example.ts.net/api/image/up-123"))
+        let posterURL = try #require(URL(string: "https://example.ts.net/api/poster/up-123?v=2"))
+        let keepURL = try #require(URL(string: "https://example.ts.net/api/image/up-keep"))
+        let expiredURL = try #require(URL(string: "https://example.ts.net/api/image/up-expired"))
+        let avatarURL = try #require(URL(string: "https://example.ts.net/avatars/user.png"))
+
+        #expect(CloudThumbnailDiskStore.uploadID(from: imgURL) == "up-123")
+        #expect(CloudThumbnailDiskStore.uploadID(from: posterURL) == "up-123")
+        #expect(CloudThumbnailDiskStore.uploadID(from: avatarURL) == nil)
+
+        store.store(img, for: imgURL, pixels: 640)
+        store.store(img, for: posterURL, pixels: 640)
+        store.store(img, for: keepURL, pixels: 640)
+        store.store(img, for: expiredURL, pixels: 640)
+        store.store(img, for: avatarURL, pixels: 128) // non-upload URL must not write to disk
+
+        #expect(store.image(for: imgURL, pixels: 640) != nil)
+        #expect(store.image(for: posterURL, pixels: 640) != nil)
+        #expect(store.image(for: avatarURL, pixels: 128) == nil)
+
+        // Deleting upload "up-123" forgets both its image and poster thumbnails.
+        store.remove(uploadID: "up-123")
+        #expect(store.image(for: imgURL, pixels: 640) == nil)
+        #expect(store.image(for: posterURL, pixels: 640) == nil)
+        #expect(store.image(for: keepURL, pixels: 640) != nil)
+
+        // Pruning to live IDs forgets expired uploads while keeping live ones.
+        store.prune(keepingUploadIDs: ["up-keep"])
+        #expect(store.image(for: expiredURL, pixels: 640) == nil)
+        #expect(store.image(for: keepURL, pixels: 640) != nil)
+    }
 }
