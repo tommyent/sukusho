@@ -197,8 +197,10 @@ final class ScrollingCapturePresenter {
             while first == nil, let event = await events.next() {
                 if case .frame(let frame) = event { first = frame }
             }
+            let matchingRows = 0..<max(output.rows.upperBound, rowsBelow.upperBound)
             guard let firstFrame = first, outcome == nil,
                   let firstFeed = ScrollingCaptureFeed(firstFrame: firstFrame.image, at: firstFrame.time, selection: output,
+                      matchingRows: matchingRows,
                       ignoredTrailingColumns: page.trimsScrollBar ? 0 : Int((Self.scrollBarWidth * scale).rounded())) else { return nil }
             feed = firstFeed
             firstTime = firstFrame.time

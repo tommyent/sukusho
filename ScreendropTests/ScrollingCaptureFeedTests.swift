@@ -207,4 +207,33 @@ private final class FeedFixtureBundle: NSObject {}
         #expect(!jumped.keepsChanging)
         #expect(!jumped.skippedUnmoved)
     }
+
+    @Test("Expanded vertical matching aligns a short selection filled by a changing video while outputting only the selection")
+    func expandedVerticalMatchingAlignsVideoFilledSelection() async throws {
+        // Wikipedia frames are 600x400, frame 4 is frame 3 scrolled 180 px.
+        // Draw a short selection (rows 80..<220, height 140) and paint a changing video box over ALL of it.
+        // Cropped to the selection alone, nothing matches; with matchingRows = 0..<400, the static rows
+        // above and below lock onto offset 180 while the stitched output keeps only the selection height (140 + 180).
+        func paintedVideo(_ image: CGImage, rect: CGRect, gray: CGFloat) throws -> CGImage {
+            let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                bytesPerRow: 0, space: ScrollingCapturePixels.colorSpace(of: image),
+                bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            context.setFillColor(gray: gray, alpha: 1)
+            // CGContext is y-up, image rows are y-down.
+            context.fill(CGRect(x: rect.minX, y: CGFloat(image.height) - rect.maxY, width: rect.width, height: rect.height))
+            return try #require(context.makeImage())
+        }
+        let top = try paintedVideo(try frame(3), rect: CGRect(x: 20, y: 80, width: 560, height: 140), gray: 0.2)
+        let lower = try paintedVideo(try frame(4), rect: CGRect(x: 20, y: 80, width: 560, height: 140), gray: 0.8)
+        let shortSelection = ScrollingCaptureOutputRect(columns: 0..<600, rows: 80..<220)
+
+        let feed = try #require(ScrollingCaptureFeed(firstFrame: top, at: 0, selection: shortSelection,
+                                                     matchingRows: 0..<400, ignoredTrailingColumns: 0))
+        let update = try #require(await feed.add(lower, at: 1))
+        #expect(update.placement == .appended(180))
+        let stitched = try #require(await feed.makeImage())
+        #expect(stitched.width == 600)
+        #expect(stitched.height == 140 + 180)
+    }
 }

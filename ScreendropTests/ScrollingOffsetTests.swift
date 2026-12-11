@@ -889,4 +889,174 @@ private final class OffsetFixtureBundle: NSObject {}
         #expect(image == expected)
         #expect(await stitcher.makeImageData() == Data(expected))
     }
+
+    /// A 200x400 synthetic page with unique non-blank rows everywhere and an embedded playing
+    /// video rectangle at page coordinates `(videoX, videoY)` whose solid fill changes per `videoFrame`.
+    private func pageWithVideo(top: Int, width: Int = 200, height: Int = 400,
+                               videoX: Range<Int>, videoY: Range<Int>, videoColor: (UInt8, UInt8, UInt8)) -> [UInt8] {
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            let pageRow = top + y
+            let inVideoY = videoY.contains(pageRow)
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                if inVideoY && videoX.contains(x) {
+                    // Add a subtle gradient inside the video so rows inside the video aren't flagged as blank.
+                    let localX = UInt8(truncatingIfNeeded: (x - videoX.lowerBound) &* 3)
+                    let localY = UInt8(truncatingIfNeeded: (pageRow - videoY.lowerBound) &* 5)
+                    pixels[i] = videoColor.0 &+ localX
+                    pixels[i + 1] = videoColor.1 &+ localY
+                    pixels[i + 2] = videoColor.2
+                } else if pageRow % 6 < 5 {
+                    let stride = (pageRow % 11) + 3
+                    let hi = pageRow / 256
+                    let r = UInt8(truncatingIfNeeded: pageRow &* 31 &+ x &* stride &+ hi &* 71)
+                    let g = UInt8(truncatingIfNeeded: (pageRow &* 17 ^ (x &* 13)) &+ hi &* 113)
+                    let b = UInt8(truncatingIfNeeded: pageRow &* 43 &+ (x &* (stride + 2)) &+ hi &* 29)
+                    pixels[i] = r; pixels[i + 1] = g; pixels[i + 2] = b
+                }
+            }
+        }
+        return pixels
+    }
+
+    @Test("Motion detector finds a large playing video at rest and refuses to mask a real scroll")
+    func motionDetectorFindsVideoAndRejectsScroll() {
+        let width = 200, height = 400
+        let videoX = 16..<184, videoY = 80..<304 // ~56% of frame area
+        let f0 = pageWithVideo(top: 0, width: width, height: height, videoX: videoX, videoY: videoY, videoColor: (20, 40, 200))
+        let f1 = pageWithVideo(top: 0, width: width, height: height, videoX: videoX, videoY: videoY, videoColor: (210, 80, 30))
+        let detected = ScrollingCaptureMotionDetector.detect(from: f0, to: f1, offset: 0, width: width, height: height,
+                                                             ignoredTrailingColumns: 0)
+        #expect(detected.count == 1)
+        #expect(detected[0].x == videoX && detected[0].y == videoY)
+
+        // A real scroll with no stationary rows matching at offset 0 must not fabricate a motion mask.
+        let scrolled = pageWithVideo(top: 60, width: width, height: height, videoX: videoX, videoY: videoY, videoColor: (20, 40, 200))
+        let onScroll = ScrollingCaptureMotionDetector.detect(from: f0, to: scrolled, offset: 0, width: width, height: height,
+                                                             ignoredTrailingColumns: 0)
+        #expect(onScroll.isEmpty)
+    }
+
+    @Test("Stitcher rescues a wide playing video covering most of the frame via motion masking without accepting jumps")
+    func stitcherMasksLargePlayingVideo() async throws {
+        let width = 200, height = 400
+        // 1. Wide video with 16 px margins over 60% of the frame height (y = 80..<320):
+        // static margins inside `band` immediately confirm offset 0 and prime the mask.
+        let marginedX = 16..<184, videoY = 80..<320
+        let m0 = pageWithVideo(top: 0, width: width, height: height, videoX: marginedX, videoY: videoY, videoColor: (10, 30, 180))
+        let m0Playing = pageWithVideo(top: 0, width: width, height: height, videoX: marginedX, videoY: videoY, videoColor: (190, 60, 20))
+        let m1 = pageWithVideo(top: 50, width: width, height: height, videoX: marginedX, videoY: videoY, videoColor: (40, 200, 90))
+        let marginedStitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: m0, width: width, height: height,
+                                                                          ignoredTrailingColumns: 0))
+        #expect(await marginedStitcher.add(m0Playing).placement == .redrawn)
+        #expect(await marginedStitcher.add(m1).placement == .appended(50))
+
+        // 2. Edge-to-edge full-width video covering 100% of `unmovedEdges`'s band (0..<200, 80..<320):
+        // stationary frame stays tentative (`.skipped`) so a sticky-chrome jump is never accepted at 0,
+        // and the tentative mask rescues the real scroll steps cleanly.
+        let fullX = 0..<200
+        let f0 = pageWithVideo(top: 0, width: width, height: height, videoX: fullX, videoY: videoY, videoColor: (10, 30, 180))
+        let f0Playing = pageWithVideo(top: 0, width: width, height: height, videoX: fullX, videoY: videoY, videoColor: (190, 60, 20))
+        let f1 = pageWithVideo(top: 50, width: width, height: height, videoX: fullX, videoY: videoY, videoColor: (40, 200, 90))
+        let f2 = pageWithVideo(top: 100, width: width, height: height, videoX: fullX, videoY: videoY, videoColor: (220, 20, 140))
+
+        let stitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: f0, width: width, height: height,
+                                                                  ignoredTrailingColumns: 0))
+        #expect(await stitcher.add(f0Playing).placement == .skipped)
+        #expect(await stitcher.add(f1).placement == .appended(50))
+        #expect(await stitcher.add(f2).placement == .appended(50))
+        #expect(await stitcher.stitchedHeight == height + 100)
+
+        // A jump past overlap must still be refused even with an active motion mask.
+        let jumped = pageWithVideo(top: 1000, width: width, height: height, videoX: fullX, videoY: videoY, videoColor: (99, 99, 99))
+        #expect(await stitcher.add(jumped).placement == .skipped)
+    }
+
+    @Test("A large jump between a sticky header and sticky footer is never misclassified as a playing video")
+    func stickyChromeJumpIsRefused() async throws {
+        let width = 200, height = 400
+        func stickyFrame(top: Int) -> [UInt8] {
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                let row = (y < 80 || y >= 320) ? y : top + y
+                let stride = (row % 11) + 3
+                let hi = row / 256
+                for x in 0..<width {
+                    let i = (y * width + x) * 4
+                    pixels[i] = UInt8(truncatingIfNeeded: row &* 37 &+ x &* stride &+ hi &* 71)
+                    pixels[i + 1] = UInt8(truncatingIfNeeded: (row &* 19 ^ (x &* 11)) &+ hi &* 113)
+                    pixels[i + 2] = UInt8(truncatingIfNeeded: row &* 43 &+ x &* (stride + 2) &+ hi &* 29)
+                }
+            }
+            return pixels
+        }
+        let stitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: stickyFrame(top: 0), width: width, height: height,
+                                                                  ignoredTrailingColumns: 0))
+        #expect(await stitcher.add(stickyFrame(top: 1000)).placement == .skipped)
+        #expect(await stitcher.add(stickyFrame(top: 1000)).placement == .skipped)
+        #expect(await stitcher.add(stickyFrame(top: 1050)).placement == .skipped)
+        #expect(await stitcher.add(stickyFrame(top: 2000)).placement == .skipped)
+        #expect(await stitcher.stitchedHeight == height)
+    }
+
+    @Test("Stitcher composites a playing video rectangle intact from a single frame instead of shearing across steps")
+    func stitcherStampsPlayingVideoIntact() async throws {
+        let width = 200, height = 400
+        // Video sits at page rows 220..<348 (128 px tall), which crosses `cut = 300` over multiple steps.
+        let videoX = 32..<160, videoY = 220..<348
+        let colors: [(UInt8, UInt8, UInt8)] = [(20, 60, 220), (220, 40, 40), (30, 200, 60), (210, 180, 20)]
+        let frames = (0..<4).map { step in
+            pageWithVideo(top: step * 60, width: width, height: height, videoX: videoX, videoY: videoY, videoColor: colors[step])
+        }
+        let stitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: frames[0], width: width, height: height,
+                                                                  ignoredTrailingColumns: 0))
+        for step in 1..<frames.count {
+            #expect(await stitcher.add(frames[step]).placement == .appended(60))
+        }
+        let stitched = await stitcher.makeImage()
+        #expect(await stitcher.stitchedHeight == height + 180)
+
+        // Every row inside the video rectangle in the final image must come from ONE single frame's color
+        // (no horizontal seam tear mixing two timestamps across row 300).
+        let topSampleIndex = (videoY.lowerBound * width + videoX.lowerBound) * 4
+        let bottomSampleIndex = ((videoY.upperBound - 1) * width + videoX.lowerBound) * 4
+        let topBlue = stitched[topSampleIndex + 2]
+        let bottomBlue = stitched[bottomSampleIndex + 2]
+        #expect(topBlue == bottomBlue, "video top blue (\(topBlue)) and bottom blue (\(bottomBlue)) must come from one intact frame")
+        #expect(colors.map(\.2).contains(topBlue))
+
+        // Upward trim back above the stamped video's bottom prunes stale stamps cleanly without overflowing.
+        let back1 = pageWithVideo(top: 120, width: width, height: height, videoX: videoX, videoY: videoY, videoColor: (15, 90, 140))
+        let back2 = pageWithVideo(top: 120, width: width, height: height, videoX: videoX, videoY: videoY, videoColor: (15, 90, 140))
+        #expect(await stitcher.add(back1).placement == .upward(-60))
+        #expect(await stitcher.add(back2).placement == .trimmed(-60))
+        #expect(await stitcher.stitchedHeight == height + 120)
+        #expect(await stitcher.makeImage().count == width * (height + 120) * 4)
+    }
+
+    @Test("Static fixed overlay pinned during scrolling is not stamped mid-page")
+    func staticFixedOverlayIsNotStamped() async throws {
+        let width = 200, height = 400
+        let badgeX = 144..<184, badgeY = 40..<80
+        func frameWithBadge(top: Int) -> [UInt8] {
+            var pixels = pageWithVideo(top: top, width: width, height: height, videoX: 0..<0, videoY: 0..<0, videoColor: (0, 0, 0))
+            for y in badgeY {
+                for x in badgeX {
+                    let i = (y * width + x) * 4
+                    pixels[i] = 250; pixels[i + 1] = 10; pixels[i + 2] = 240
+                }
+            }
+            return pixels
+        }
+        let stitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: frameWithBadge(top: 0), width: width, height: height,
+                                                                  ignoredTrailingColumns: 0))
+        #expect(await stitcher.add(frameWithBadge(top: 50)).placement == .appended(50))
+        #expect(await stitcher.add(frameWithBadge(top: 100)).placement == .appended(50))
+        let image = await stitcher.makeImage()
+        // At page row 110 (where the badge sat in screen coords during step 1: 50 + 60),
+        // the clean page from `first` must remain intact rather than being overwritten by the magenta badge.
+        let sample = (110 * width + 160) * 4
+        #expect(!(image[sample] == 250 && image[sample + 1] == 10 && image[sample + 2] == 240))
+    }
 }
