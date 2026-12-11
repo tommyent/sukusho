@@ -54,8 +54,6 @@ struct EditorInteractionTests {
         forced.pointerUp(pointer(165, 165))
         #expect(forced.shapes.count == 2 && forced.shapes[0].x == 100 && forced.tool.createsAnnotation)
         forced.escapeSelectionOrDisarm()
-        #expect(forced.selectedIds.count == 1 && forced.tool == .select)
-        forced.escapeSelectionOrDisarm()
         #expect(forced.selectedIds.isEmpty && forced.tool == .select && !AnnotationTool.paletteTools.contains(.select))
         forced.pointerDown(pointer(30, 30))
         guard case .brushing = forced.interaction else { Issue.record("Disarmed drag is not a marquee"); return }
@@ -93,7 +91,7 @@ struct EditorInteractionTests {
         #expect(text.hoveredShapeId == textID && hoverChanges == 1)
         text.setHoveredShape(nil)
         #expect(text.hoveredShapeId == nil && hoverChanges == 2)
-        print("PASS: every tool grabs; hollow interiors draw; Command and intent latch; handles, Escape to Select then deselect, marquee, committed text and hover updates")
+        print("PASS: every tool grabs; hollow interiors draw; Command and intent latch; handles, single Escape to Select and deselect, marquee, committed text and hover updates")
     }
 
     @Test static func drawingCommitsSelectTheNewShapeAndKeepTheTool() {
@@ -137,10 +135,32 @@ struct EditorInteractionTests {
                 #expect(engine.shapes.compactMap { $0.numberedProps?.value } == [1, 2, 3])
             }
             engine.escapeSelectionOrDisarm()
-            #expect(engine.selectedIds.count == 1 && engine.tool == .select)
-            engine.escapeSelectionOrDisarm()
             #expect(engine.selectedIds.isEmpty && engine.tool == .select)
         }
+    }
+
+    @Test static func singleEscapeDisarmsToolAndClearsSelectionForCopy() {
+        let engine = editor()
+        engine.replaceDocument(shapes: [])
+        engine.tool = .arrow
+        engine.pointerDown(pointer(100, 100))
+        engine.pointerMove(pointer(260, 180))
+        engine.pointerUp(pointer(260, 180))
+        #expect(engine.tool == .arrow && engine.selectedIds.count == 1)
+
+        // One Escape disarms the tool and deselects the arrow so Cmd-C copies the image.
+        engine.escapeSelectionOrDisarm()
+        #expect(engine.tool == .select && engine.selectedIds.isEmpty && engine.selectedShapes.isEmpty)
+
+        // Escape while typing commits the text, switches to Select, and clears selection too.
+        engine.tool = .text
+        engine.pointerDown(pointer(300, 200))
+        if let textID = engine.editingTextId {
+            engine.updateEditingText(textID, to: "Note")
+        }
+        engine.escapeSelectionOrDisarm()
+        #expect(engine.editingTextId == nil && engine.tool == .select && engine.selectedIds.isEmpty)
+        #expect(engine.shapes.count == 2)
     }
 
     @Test static func uncommittedDrawsAndExplicitToolChanges() {

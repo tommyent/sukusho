@@ -402,16 +402,13 @@ final class AnnoEditor {
         notifyChanged()
     }
 
-    /// Escape puts an armed drawing tool away, keeping what it just drew selected; with Select
-    /// it clears the selection.
+    /// Escape puts any armed drawing tool away and clears the selection so
+    /// Command-C immediately copies the annotated image.
     func escapeSelectionOrDisarm() {
         guard case .idle = interaction else { return }
         stopEditingText()
-        if tool != .select {
-            tool = .select
-        } else {
-            selectedIds.removeAll()
-        }
+        tool = .select
+        selectedIds.removeAll()
         hoveredShapeId = nil
         notifyChanged()
     }
