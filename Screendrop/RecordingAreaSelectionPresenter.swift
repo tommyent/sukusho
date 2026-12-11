@@ -725,7 +725,15 @@ private final class RecordingAreaSelectionView: NSView {
         }
         currentPoint = point
         let minimum: CGFloat = isScreenshot ? 4 : 16
-        guard let rect = selectionRect, rect.width >= minimum, rect.height >= minimum else {
+        let validRect: CGRect?
+        if let activeWindowTarget, let drag = currentDrag {
+            validRect = ScrollingCaptureWindowSelection.isValidSelection(drag, in: activeWindowTarget) ? drag.rect : nil
+        } else if let rect = selectionRect, rect.width >= minimum, rect.height >= minimum {
+            validRect = rect
+        } else {
+            validRect = nil
+        }
+        guard let rect = validRect else {
             // A stray click leaves the screenshot picker open; Escape closes it.
             guard isScreenshot else {
                 onCancel?()

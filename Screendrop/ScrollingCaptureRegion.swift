@@ -198,10 +198,12 @@ nonisolated enum ScrollingCapturePreviewPlacement {
 /// horizontal drag (`x1 -> x2` at the chosen top `y`) down to that window's visible bottom.
 /// All rectangles and points use AppKit view-local coordinates (bottom-left origin on the display).
 nonisolated struct ScrollingCaptureWindowSelection: Sendable {
-    static let horizontalSnapMaxDY: CGFloat = 30
-    static let horizontalSnapMinDX: CGFloat = 24
-    static let horizontalSnapMinAspect: CGFloat = 2.5
+    static let horizontalSnapMaxDY: CGFloat = 140
+    static let horizontalSnapMinDX: CGFloat = 40
+    static let horizontalSnapMinAspect: CGFloat = 2.0
     static let minimumSnapHeight: CGFloat = 16
+    static let minimumCustomWidth: CGFloat = 40
+    static let minimumCustomHeight: CGFloat = 120
 
     struct Target: Equatable, Sendable {
         /// Usable bounds of the target window in view coordinates (inside `visibleBounds`,
@@ -272,7 +274,7 @@ nonisolated struct ScrollingCaptureWindowSelection: Sendable {
     }
 
     /// Selection rectangle for a drag from `start` to `current` clamped strictly inside `target.bounds`.
-    /// When the drag is clearly horizontal (`dx >= 24`, `dy < 30`, `dx >= dy * 2.5`), snaps the
+    /// When the drag is clearly horizontal (`dx >= 40`, `dy < 140`, `dx >= dy * 2.0`), snaps the
     /// bottom edge to `target.bounds.minY` (stopped short of any front obstacle overlapping the
     /// drag's columns below `start.y`).
     static func dragRect(from start: CGPoint, to current: CGPoint, in target: Target) -> DragResult {
@@ -302,5 +304,14 @@ nonisolated struct ScrollingCaptureWindowSelection: Sendable {
             rect: CGRect(x: minX, y: min(sy, cy), width: dx, height: dy),
             snappedToBottom: false
         )
+    }
+
+    /// Whether a released drag is large enough to start a scrolling capture cleanly.
+    /// Snapped horizontal swipes need only `minimumCustomWidth` × `minimumSnapHeight`;
+    /// unsnapped custom boxes need at least `minimumCustomHeight` (capped to the window's height).
+    static func isValidSelection(_ drag: DragResult, in target: Target) -> Bool {
+        guard drag.rect.width >= minimumCustomWidth else { return false }
+        if drag.snappedToBottom { return drag.rect.height >= minimumSnapHeight }
+        return drag.rect.height >= min(minimumCustomHeight, target.bounds.height)
     }
 }

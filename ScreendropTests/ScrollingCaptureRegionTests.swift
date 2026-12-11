@@ -185,14 +185,16 @@ import Testing
         let target = try #require(picker.target(at: CGPoint(x: 200, y: 760)))
         #expect(target.bounds == CGRect(x: 100, y: 70, width: 1100, height: 800))
 
-        // Horizontal swipe (dx = 500, slight upward wobble dy = 12) on the left side clears the obstacle and snaps to Dock (y = 70).
+        // Horizontal swipe with generous downward drift (dx = 500, dy = 80 < 140, aspect 6.25 >= 2.0)
+        // stays locked to the window bottom (Dock at y = 70).
         let horiz = ScrollingCaptureWindowSelection.dragRect(
             from: CGPoint(x: 200, y: 760),
-            to: CGPoint(x: 700, y: 772),
+            to: CGPoint(x: 700, y: 680),
             in: target
         )
         #expect(horiz.snappedToBottom)
         #expect(horiz.rect == CGRect(x: 200, y: 70, width: 500, height: 690))
+        #expect(ScrollingCaptureWindowSelection.isValidSelection(horiz, in: target))
 
         // Horizontal swipe overlapping the floating panel's columns stops above the panel (y = 200).
         let blocked = ScrollingCaptureWindowSelection.dragRect(
@@ -202,24 +204,38 @@ import Testing
         )
         #expect(blocked.snappedToBottom)
         #expect(blocked.rect == CGRect(x: 600, y: 200, width: 350, height: 560))
+        #expect(ScrollingCaptureWindowSelection.isValidSelection(blocked, in: target))
 
-        // Pulling down past the vertical threshold (dy = 40) switches to a normal X-Y box (for split panes / composers).
+        // Pulling down past the vertical threshold (dy = 160 >= 140) switches to a normal X-Y box (for split panes / composers).
         let vertical = ScrollingCaptureWindowSelection.dragRect(
             from: CGPoint(x: 200, y: 760),
-            to: CGPoint(x: 700, y: 720),
+            to: CGPoint(x: 700, y: 600),
             in: target
         )
         #expect(!vertical.snappedToBottom)
-        #expect(vertical.rect == CGRect(x: 200, y: 720, width: 500, height: 40))
+        #expect(vertical.rect == CGRect(x: 200, y: 600, width: 500, height: 160))
+        #expect(ScrollingCaptureWindowSelection.isValidSelection(vertical, in: target))
 
-        // A 45-degree short diagonal drag (dx = 25, dy = 22) does NOT prematurely snap to the bottom.
+        // A 45-degree short diagonal drag (dx = 60, dy = 55) does NOT snap to the bottom, and is too short (< 120 pt) on release.
         let diag = ScrollingCaptureWindowSelection.dragRect(
             from: CGPoint(x: 200, y: 760),
-            to: CGPoint(x: 225, y: 738),
+            to: CGPoint(x: 260, y: 705),
             in: target
         )
         #expect(!diag.snappedToBottom)
-        #expect(diag.rect == CGRect(x: 200, y: 738, width: 25, height: 22))
+        #expect(diag.rect == CGRect(x: 200, y: 705, width: 60, height: 55))
+        #expect(!ScrollingCaptureWindowSelection.isValidSelection(diag, in: target))
+
+        // On a short 90 pt tall window, the minimum custom height caps to the window's height (90 pt).
+        let shortTarget = ScrollingCaptureWindowSelection.Target(
+            bounds: CGRect(x: 100, y: 400, width: 400, height: 90),
+            frontObstacles: []
+        )
+        let shortDrag = ScrollingCaptureWindowSelection.DragResult(
+            rect: CGRect(x: 120, y: 400, width: 200, height: 90),
+            snappedToBottom: false
+        )
+        #expect(ScrollingCaptureWindowSelection.isValidSelection(shortDrag, in: shortTarget))
     }
 
     @Test("Fractional window edges round inward so integral selection rects stay inside the target window")
