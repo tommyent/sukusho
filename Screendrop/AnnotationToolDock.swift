@@ -11,6 +11,7 @@ struct AnnotationToolDock: View {
     let isDisabled: Bool
     let onSelectTool: (AnnotationTool) -> Void
     let onCrop: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     static let height: CGFloat = 44
     static let topPadding: CGFloat = 12
@@ -82,7 +83,7 @@ struct AnnotationToolDock: View {
         }
         .padding(.horizontal, 5)
         .frame(height: Self.height)
-        .glassEffect(.regular, in: .capsule)
+        .glassEffect(.floating(dark: colorScheme == .dark), in: .capsule)
         .disabled(isDisabled)
         .motion(.morphQuick, value: model.selectedTool)
     }
@@ -133,6 +134,7 @@ struct AnnotationDockButton: View {
 struct PixelColorBadge: View {
     let color: PixelColor
     let copied: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 6) {
@@ -145,7 +147,7 @@ struct PixelColorBadge: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .glassEffect(.regular, in: .capsule)
+        .glassEffect(.floating(dark: colorScheme == .dark), in: .capsule)
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(copied ? "Copied \(color.hex)" : "Color under the pointer, \(color.hex)")

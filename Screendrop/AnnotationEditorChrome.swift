@@ -8,6 +8,7 @@ import SwiftUI
 
 struct AnnotationZoomControl: View {
     @Bindable var model: AnnotationEditorModel
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Menu {
@@ -39,7 +40,7 @@ struct AnnotationZoomControl: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .contentShape(Capsule())
-                .glassEffect(.regular.interactive())
+                .glassEffect(.floating(dark: colorScheme == .dark).interactive())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -56,6 +57,7 @@ struct AnnotationZoomControl: View {
 /// control capsule on the opposite side.
 struct CropResolutionBadge: View {
     let size: CGSize
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 1) {
@@ -69,7 +71,7 @@ struct CropResolutionBadge: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .fixedSize()
-        .glassEffect()
+        .glassEffect(.floating(dark: colorScheme == .dark))
         .help("Crop size")
     }
 }
@@ -80,6 +82,7 @@ struct CropResolutionBadge: View {
 /// to Settings to disable it.
 struct LowResolutionPreviewNotice: View {
     @State private var isExpanded = false
+    @Environment(\.colorScheme) private var colorScheme
 
     private let diameter: CGFloat = 28
 
@@ -107,7 +110,7 @@ struct LowResolutionPreviewNotice: View {
             }
             .frame(height: diameter)
             .fixedSize()
-            .glassEffect()
+            .glassEffect(.floating(dark: colorScheme == .dark))
         }
         .buttonStyle(.plain)
         .help("Why is this preview low resolution?")
@@ -708,10 +711,11 @@ private struct WorkspaceWallpaper: View {
 }
 
 extension View {
-    /// A frosted backing under text drawn straight on the workspace, shown only
-    /// while a wallpaper, transparency or custom color may be behind it. With
-    /// default Solid nothing changes. `capsule` fits a small padded label, such
-    /// as section headings and the editor's zoom readout.
+    /// A glass or frosted backing under text drawn straight on the workspace, shown
+    /// only while a wallpaper, transparency or custom color may be behind it. With
+    /// default Solid nothing changes. `capsule` fits a small padded label, such as
+    /// section headings and the editor's zoom readout. Also shapes empty-state
+    /// action buttons as capsules.
     func workspaceTextPlate(capsule: Bool = false) -> some View { modifier(WorkspaceTextPlate(capsule: capsule)) }
 }
 
@@ -719,28 +723,32 @@ private struct WorkspaceTextPlate: ViewModifier {
     let capsule: Bool
 
     @Environment(\.backgroundDestination) private var destination
-
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.overGlassPicture) private var overGlassPicture
     @ViewBuilder
     func body(content: Content) -> some View {
         let needsBacking = overGlassPicture || WindowAppearanceStore.shared.background(for: destination).needsTextBacking
+        let shaped = content.buttonBorderShape(.capsule)
         if reduceTransparency || contrast == .increased || !needsBacking {
-            content
+            shaped
         } else if capsule {
-            content.glassFrostBacking(in: Capsule(), force: true)
+            shaped.glassFrostBacking(in: Capsule(), force: true)
         } else {
             // Drawn past the text without padding or fixedSize, so the page's
             // layout stays as it is. A padded, fixedSize plate crashed AppKit
             // (an update-constraints loop) when a search emptied the Library
             // on 27.0.1; the size change is the inferred cause.
-            content
+            let usesDarkGlass = overGlassPicture && colorScheme == .dark
+            shaped
                 .frame(maxWidth: 520)
                 .background {
-                    let plate = RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
+                    let plate = RoundedRectangle(cornerRadius: usesDarkGlass ? DS.Radius.card : DS.Radius.panel, style: .continuous)
                     Group {
-                        if overGlassPicture {
+                        if usesDarkGlass {
+                            Color.clear.glassEffect(.floating(dark: true), in: plate)
+                        } else if overGlassPicture {
                             Color.clear.glassFrostBacking(in: plate)
                         } else {
                             plate.fill(WorkspaceChrome.background)

@@ -95,6 +95,7 @@ struct ClipboardLibraryPage: View {
             } actions: {
                 Button("New Snippet") { Task { await model.newSnippet() } }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
             }
             .workspaceTextPlate()
         } else {
@@ -135,8 +136,8 @@ struct LibraryFilterChipSurface: ViewModifier {
     func body(content: Content) -> some View {
         if floatingChrome {
             let selectedTint = colorScheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.16)
-            content.glassEffect(.regular.tint(selected ? selectedTint : nil).interactive(),
-                                in: Capsule())
+            let glass = selected ? Glass.regular.tint(selectedTint) : Glass.floating(dark: colorScheme == .dark)
+            content.glassEffect(glass.interactive(), in: Capsule())
         } else {
             content.background(selected ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.quaternary),
                                in: Capsule())

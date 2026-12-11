@@ -99,7 +99,7 @@ struct DropZoneLibraryPage: View {
     private var headerRow: some View {
         HStack(spacing: DS.Space.m) {
             Spacer(minLength: DS.Space.m)
-            GlassCapsuleButton(title: "Add Files…", systemImage: "plus.rectangle.on.folder", height: 30) {
+            GlassCapsuleButton(title: "Add Files…", systemImage: "plus.rectangle.on.folder", height: 30, matchesFloatingChrome: true) {
                 chooseFilesForActivePipeline()
             }
             .disabled(activePipeline == nil || coordinator.isRunning)

@@ -100,6 +100,16 @@ import SwiftUI
     static func toggles(out: URL) {
         let control = host(CapsuleGlass().frame(width: 80, height: 34))
         expect(control.glass == 1, "control: the title pill's glass (CapsuleGlass) is found when hosted")
+        expect(LibraryFloatingSidebar.cornerRadius == 11, "floating glass panes use an 11 pt corner radius (\(LibraryFloatingSidebar.cornerRadius))")
+        let capsule = CapsuleGlassView(frame: NSRect(x: 0, y: 0, width: 80, height: 34))
+        let tintWindow = makeWindow(content: capsule)
+        tintWindow.appearance = NSAppearance(named: .aqua)
+        spin()
+        expect(capsule.tintColor == nil, "light: CapsuleGlassView has no dark tint")
+        tintWindow.appearance = NSAppearance(named: .darkAqua)
+        spin()
+        expect(capsule.tintColor == CapsuleGlassView.darkTint, "dark: CapsuleGlassView wears darkTint")
+        tintWindow.close()
         for scheme in [ColorScheme.light, .dark] {
             let name = scheme == .dark ? "dark" : "light"
             let floating = host(GlassPaneToggleButton(title: "Show Sidebar", symbol: "sidebar.left", diameter: 34) {}, scheme: scheme)

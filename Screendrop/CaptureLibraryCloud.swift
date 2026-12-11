@@ -820,14 +820,14 @@ private struct CloudPageActions: View {
                 if cloud.showsReceived {
                     let open = requests.openRequests.count
                     if open > 0 {
-                        GlassCapsuleButton(title: "Manage \(open)", height: 36) { requests.showsOpenLinks.toggle() }
+                        GlassCapsuleButton(title: "Manage \(open)", height: 36, matchesFloatingChrome: true) { requests.showsOpenLinks.toggle() }
                             .help("Open links people can use to send you files")
                             .accessibilityLabel("Manage open links, \(open) open")
                             .popover(isPresented: $requests.showsOpenLinks, arrowEdge: .bottom) { FileRequestsOpenLinks() }
                     }
-                    GlassCircleButton(title: "Request Files…", systemImage: "link.badge.plus", size: 36) { requests.showsSheet = true }
+                    GlassCircleButton(title: "Request Files…", systemImage: "link.badge.plus", size: 36, matchesFloatingChrome: true) { requests.showsSheet = true }
                 } else if cloud.showsFiles {
-                    GlassCircleButton(title: "Add Files…", systemImage: "plus", size: 36) { cloud.chooseFiles() }
+                    GlassCircleButton(title: "Add Files…", systemImage: "plus", size: 36, matchesFloatingChrome: true) { cloud.chooseFiles() }
                         .disabled(cloud.fileUploads != nil)
                 }
             }

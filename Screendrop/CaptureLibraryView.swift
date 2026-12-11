@@ -1040,7 +1040,31 @@ private struct FeedCount: View {
 
 /// Liquid Glass capsule shared by floating controls.
 final class CapsuleGlassView: NSGlassEffectView {
+    /// Smoked dark tint in Dark mode so floating capsules (title, search, footer count/slider,
+    /// floating toggles, section headers) match the sidebar and inspector panes' darkness over bright wallpapers.
+    static let darkTint = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: GlassMetrics.darkTintOpacity)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        updateTint()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        updateTint()
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateTint()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateTint()
+    }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
@@ -1050,6 +1074,10 @@ final class CapsuleGlassView: NSGlassEffectView {
     override func layout() {
         super.layout()
         if bounds.height > 0 { cornerRadius = bounds.height / 2 }
+    }
+
+    private func updateTint() {
+        tintColor = effectiveAppearance.isDarkAppearance ? Self.darkTint : nil
     }
 }
 
@@ -1235,7 +1263,8 @@ enum LibraryFloatingSidebar {
     static let outerInset: CGFloat = 8
     static let verticalInset: CGFloat = 8
     private static let innerInset: CGFloat = 0
-    private static let cornerRadius: CGFloat = 16
+    /// Concentric with the window corner (~19-20 pt minus 8 pt inset), giving crisp panes rather than pill-like corners.
+    static let cornerRadius: CGFloat = 11
     private static let rimID = NSUserInterfaceItemIdentifier("LibraryFloatingSidebarRim")
     private static let shadowID = NSUserInterfaceItemIdentifier("LibraryFloatingSidebarShadow")
     private static let paneGlassID = NSUserInterfaceItemIdentifier("LibraryFloatingPaneGlass")
