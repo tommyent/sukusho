@@ -33,10 +33,13 @@ nonisolated enum ScrollingCaptureOffsetEstimator {
     /// shift. Vision's confidence is no gate (1.0 for all 63 whole-frame
     /// results on the corpus, unrelated frames included); the verifier is.
     static func candidate(from last: [UInt8], to new: [UInt8], width: Int, height: Int,
-                          ignoredTrailingColumns: Int) -> Candidate? {
+                          ignoredTrailingColumns: Int,
+                          maskedRects: [ScrollingCaptureMotionRect] = [],
+                          maskedNewRects: [ScrollingCaptureMotionRect] = []) -> Candidate? {
         guard let images = images(last, new, width: width, height: height) else { return nil }
         let usable = ScrollingCaptureOffsetVerifier.hashedWidth(width: width, ignoredTrailingColumns: ignoredTrailingColumns)
-        let bandRect = activeBand(from: last, to: new, width: width, height: height, usable: usable)
+        let bandRect = activeBand(from: last, to: new, width: width, height: height, usable: usable,
+                                  maskedRects: maskedRects, maskedNewRects: maskedNewRects)
         let shifts = bandShifts(images, band: bandRect)
         let bands = shifts.map { Int($0.rounded()) }
         if let agreed = consensus(shifts) { return Candidate(offset: agreed, bandsAgree: true, bands: bands) }
@@ -73,7 +76,9 @@ nonisolated enum ScrollingCaptureOffsetEstimator {
         return Int((run.reduce(0, +) / Double(run.count)).rounded())
     }
 
-    private static func activeBand(from last: [UInt8], to new: [UInt8], width: Int, height: Int, usable: Int) -> CGRect {
+    private static func activeBand(from last: [UInt8], to new: [UInt8], width: Int, height: Int, usable: Int,
+                                   maskedRects: [ScrollingCaptureMotionRect] = [],
+                                   maskedNewRects: [ScrollingCaptureMotionRect] = []) -> CGRect {
         guard last.count == width * height * 4, new.count == last.count else {
             return CGRect(x: 0, y: 0, width: usable, height: height)
         }
@@ -82,9 +87,28 @@ nonisolated enum ScrollingCaptureOffsetEstimator {
                 memcmp(now.baseAddress! + y * width * 4, old.baseAddress! + y * width * 4, usable * 4) == 0
             }
         }}
-        let bandHeight = height - edges.top - edges.bottom
-        guard bandHeight >= 64 else { return CGRect(x: 0, y: 0, width: usable, height: height) }
-        return CGRect(x: 0, y: edges.top, width: usable, height: bandHeight)
+        let top = edges.top, bottom = height - edges.bottom
+        let baseBand = bottom - top >= 64
+            ? CGRect(x: 0, y: top, width: usable, height: bottom - top)
+            : CGRect(x: 0, y: 0, width: usable, height: height)
+        let allMasks = maskedRects + maskedNewRects
+        guard !allMasks.isEmpty else { return baseBand }
+        // If a wide motion rect covers most of the active band horizontally, focus Vision on
+        // the largest unmasked vertical strip above or below it (when at least 64 px tall).
+        let wide = allMasks.filter { $0.x.count * 2 >= usable }
+        guard !wide.isEmpty else { return baseBand }
+        let maskTop = wide.map(\.y.lowerBound).min() ?? Int(baseBand.minY)
+        let maskBottom = wide.map(\.y.upperBound).max() ?? Int(baseBand.maxY)
+        let aboveHeight = maskTop - Int(baseBand.minY)
+        let belowHeight = Int(baseBand.maxY) - maskBottom
+        if aboveHeight >= 64 || belowHeight >= 64 {
+            if aboveHeight >= belowHeight {
+                return CGRect(x: 0, y: Int(baseBand.minY), width: usable, height: aboveHeight)
+            } else {
+                return CGRect(x: 0, y: maskBottom, width: usable, height: belowHeight)
+            }
+        }
+        return baseBand
     }
 
     private static func bandShifts(_ images: (last: CGImage, new: CGImage), band: CGRect) -> [Double] {

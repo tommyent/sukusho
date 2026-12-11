@@ -207,4 +207,83 @@ private final class FeedFixtureBundle: NSObject {}
         #expect(!jumped.keepsChanging)
         #expect(!jumped.skippedUnmoved)
     }
+
+    @Test("Expanded vertical matching aligns a video-filled selection while outputting only the selection")
+    func expandedVerticalMatchingAlignsVideoFilledSelection() async throws {
+        // Synthetic 600x400 window scrolling 60 px down; the user drew a short selection (rows 80..<220,
+        // height 140, cut 185) and a changing video covers 100% of it. Cropped to the selection alone,
+        // nothing matches (`.skipped`); with matchingRows = 0..<400, the static rows above and below
+        // lock onto offset 60 while the stitched output keeps only the selection height (140 + 60)
+        // and appends strictly from inside outputRows (125..<185).
+        func windowFrame(top: Int, videoGray: UInt8) throws -> CGImage {
+            let width = 600, height = 400
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                let pageRow = top + y
+                let inVideo = (80..<220).contains(pageRow)
+                for x in 0..<width {
+                    let i = (y * width + x) * 4
+                    if inVideo {
+                        let gx = UInt8(truncatingIfNeeded: videoGray &+ UInt8(truncatingIfNeeded: x &* 3))
+                        pixels[i] = gx; pixels[i + 1] = videoGray; pixels[i + 2] = videoGray ^ 0x40
+                    } else if pageRow % 6 < 5 {
+                        let stride = (pageRow % 11) + 3
+                        let hi = pageRow / 256
+                        pixels[i] = UInt8(truncatingIfNeeded: pageRow &* 31 &+ x &* stride &+ hi &* 71)
+                        pixels[i + 1] = UInt8(truncatingIfNeeded: (pageRow &* 17 ^ (x &* 13)) &+ hi &* 113)
+                        pixels[i + 2] = UInt8(truncatingIfNeeded: pageRow &* 43 &+ x &* (stride + 2) &+ hi &* 29)
+                    }
+                }
+            }
+            return try #require(ScrollingCapturePixels.image(pixels, width: width, height: height,
+                                                             colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!))
+        }
+        let top = try windowFrame(top: 0, videoGray: 40)
+        let lower = try windowFrame(top: 60, videoGray: 200)
+        let shortSelection = ScrollingCaptureOutputRect(columns: 0..<600, rows: 80..<220)
+
+        let unexpanded = try #require(ScrollingCaptureFeed(firstFrame: top, at: 0, selection: shortSelection,
+                                                           ignoredTrailingColumns: 0))
+        let unexpandedUpdate = try #require(await unexpanded.add(lower, at: 1))
+        #expect(unexpandedUpdate.placement == .skipped)
+
+        let feed = try #require(ScrollingCaptureFeed(firstFrame: top, at: 0, selection: shortSelection,
+                                                     matchingRows: 0..<400, ignoredTrailingColumns: 0))
+        let update = try #require(await feed.add(lower, at: 1))
+        #expect(update.placement == .appended(60))
+        let stitched = try #require(await feed.makeImage())
+        #expect(stitched.width == 600)
+        #expect(stitched.height == 140 + 60)
+    }
+
+    @Test("Oversized jump on a short expanded selection does not report keepsChanging video advice")
+    func oversizedJumpOnShortExpandedSelectionDoesNotReportKeepsChanging() async throws {
+        // Opus review 2 finding 3: 200-row selection in a 600-row expanded column with a 250 px jump.
+        // `canConfirm` must measure against `outputRows.count` (200), not `captureRect.height` (600),
+        // so the bar shows "This view doesn't line up yet" instead of bogus video advice.
+        func tallFrame(top: Int) throws -> CGImage {
+            let width = 200, height = 600
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                let row = top + y
+                let stride = (row % 11) + 3
+                let hi = row / 256
+                for x in 0..<width {
+                    let i = (y * width + x) * 4
+                    pixels[i] = UInt8(truncatingIfNeeded: row &* 31 &+ x &* stride &+ hi &* 71)
+                    pixels[i + 1] = UInt8(truncatingIfNeeded: (row &* 17 ^ (x &* 13)) &+ hi &* 113)
+                    pixels[i + 2] = UInt8(truncatingIfNeeded: row &* 43 &+ x &* (stride + 2) &+ hi &* 29)
+                }
+            }
+            return try #require(ScrollingCapturePixels.image(pixels, width: width, height: height,
+                                                             colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!))
+        }
+        let shortSelection = ScrollingCaptureOutputRect(columns: 0..<200, rows: 100..<300)
+        let feed = try #require(ScrollingCaptureFeed(firstFrame: try tallFrame(top: 0), at: 0,
+                                                     selection: shortSelection, matchingRows: 0..<600,
+                                                     ignoredTrailingColumns: 0))
+        let update = try #require(await feed.add(try tallFrame(top: 250), at: 1))
+        #expect(update.placement == .skipped)
+        #expect(!update.keepsChanging)
+    }
 }

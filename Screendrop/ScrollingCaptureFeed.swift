@@ -27,7 +27,10 @@ actor ScrollingCaptureFeed {
 
     private var stitcher: ScrollingCaptureFrameStitcher
     private let dump: ScrollingCaptureFrameDump?
-    private let selection: CGRect
+    /// Vertically expanded matching rect (selection columns, expanded rows) cropped out of each stream frame.
+    private let captureRect: CGRect
+    /// Selection rows inside `captureRect` that belong to the exported output.
+    private let outputRows: Range<Int>
     private let frameSize: CGSize
     private let colorSpace: CGColorSpace
     private let ignoredTrailingColumns: Int
@@ -41,16 +44,23 @@ actor ScrollingCaptureFeed {
     private var previousWasUpward = false
 
     init?(firstFrame: CGImage, at time: TimeInterval = ScrollingCaptureSampleTiming.now(),
-          selection rect: ScrollingCaptureOutputRect, ignoredTrailingColumns: Int) {
-        let selection = CGRect(x: rect.columns.lowerBound, y: rect.rows.lowerBound,
-                               width: rect.columns.count, height: rect.rows.count)
+          selection rect: ScrollingCaptureOutputRect, matchingRows: Range<Int>? = nil, ignoredTrailingColumns: Int) {
+        let matchRows = matchingRows.flatMap {
+            let lower = max(0, min($0.lowerBound, rect.rows.lowerBound))
+            let upper = min(firstFrame.height, max($0.upperBound, rect.rows.upperBound))
+            return lower < upper ? lower..<upper : nil
+        } ?? rect.rows
+        let captureRect = CGRect(x: rect.columns.lowerBound, y: matchRows.lowerBound,
+                                 width: rect.columns.count, height: matchRows.count)
+        let outRows = (rect.rows.lowerBound - matchRows.lowerBound)..<(rect.rows.upperBound - matchRows.lowerBound)
         let space = ScrollingCapturePixels.colorSpace(of: firstFrame)
-        guard let cropped = Self.crop(firstFrame, to: selection),
+        guard let cropped = Self.crop(firstFrame, to: captureRect),
               let pixels = ScrollingCapturePixels.bytes(of: cropped, in: space),
               let stitcher = ScrollingCaptureFrameStitcher(firstFrame: pixels, width: cropped.width,
-                  height: cropped.height, ignoredTrailingColumns: ignoredTrailingColumns) else { return nil }
+                  height: cropped.height, outputRows: outRows, ignoredTrailingColumns: ignoredTrailingColumns) else { return nil }
         self.stitcher = stitcher
-        self.selection = selection
+        self.captureRect = captureRect
+        self.outputRows = outRows
         frameSize = CGSize(width: firstFrame.width, height: firstFrame.height)
         colorSpace = space
         self.ignoredTrailingColumns = ignoredTrailingColumns
@@ -71,10 +81,11 @@ actor ScrollingCaptureFeed {
     /// first can be stale (the selection's dimming caught mid-fade) and would refuse every frame
     /// after it. A frame that moved is placed as always (a page that scrolls itself).
     func add(_ frame: CGImage, at time: TimeInterval, mayReplaceFirst: Bool = false, allowUpward: Bool = true) async -> Update? {
-        let cropped = CGSize(width: frame.width, height: frame.height) == frameSize ? Self.crop(frame, to: selection) : nil
+        let cropped = CGSize(width: frame.width, height: frame.height) == frameSize ? Self.crop(frame, to: captureRect) : nil
         let pixels = cropped.flatMap { ScrollingCapturePixels.bytes(of: $0, in: colorSpace) }
         if !previousWasUpward, let pixels, let previous, ScrollingCaptureOffsetVerifier.sameView(pixels, previous,
-               width: Int(selection.width), height: Int(selection.height), ignoredTrailingColumns: ignoredTrailingColumns) {
+               width: Int(captureRect.width), height: Int(captureRect.height),
+               ignoredTrailingColumns: ignoredTrailingColumns, rows: outputRows) {
             return nil
         }
         let oldPrevious = previous
@@ -85,9 +96,9 @@ actor ScrollingCaptureFeed {
         let (placement, candidate) = await stitcher.add(pixels ?? [], allowUpward: allowUpward)
         if !allowUpward, placement == .skipped { previous = oldPrevious }
         if placement == .skipped || placement == .redrawn, mayReplaceFirst, let pixels, let cropped,
-           await stitcher.stitchedHeight == cropped.height,
+           await stitcher.stitchedHeight == outputRows.count,
            let restarted = ScrollingCaptureFrameStitcher(firstFrame: pixels, width: cropped.width,
-               height: cropped.height, ignoredTrailingColumns: ignoredTrailingColumns) {
+               height: cropped.height, outputRows: outputRows, ignoredTrailingColumns: ignoredTrailingColumns) {
             stitcher = restarted
             reference = index
             referenceFrame = frame
@@ -96,7 +107,7 @@ actor ScrollingCaptureFeed {
             return nil
         }
         let keepsChanging = placement == .skipped && candidate.map {
-            $0.bandsAgree && ScrollingCaptureOffsetVerifier.canConfirm($0.offset, height: Int(selection.height))
+            $0.bandsAgree && ScrollingCaptureOffsetVerifier.canConfirm($0.offset, height: outputRows.count)
         } ?? false
         let skippedUnmoved = placement == .skipped && candidate.map {
             $0.bandsAgree && $0.offset == 0
@@ -175,9 +186,9 @@ actor ScrollingCaptureFeed {
     /// The stitched capture; with `rowsBelow` (frame rows), the reference frame's rows there go on under
     /// it, over the selection's columns: the window below the selection at the end of the page.
     func makeImage(rowsBelow: Range<Int>? = nil) async -> CGImage? {
-        let width = Int(selection.width)
+        let width = Int(captureRect.width)
         let below = rowsBelow.flatMap { rows in
-            referenceFrame.cropping(to: CGRect(x: Int(selection.minX), y: rows.lowerBound, width: width, height: rows.count))
+            referenceFrame.cropping(to: CGRect(x: Int(captureRect.minX), y: rows.lowerBound, width: width, height: rows.count))
         }.flatMap { ScrollingCapturePixels.bytes(of: $0, in: colorSpace) } ?? []
         let data = await stitcher.makeImageData(appending: below)
         return ScrollingCapturePixels.image(data: data, width: width, height: data.count / (width * 4), colorSpace: colorSpace)
