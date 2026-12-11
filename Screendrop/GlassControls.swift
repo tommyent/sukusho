@@ -38,14 +38,22 @@ enum GlassMetrics {
     static let symbolSize: CGFloat = 12
 }
 
+extension Glass {
+    /// Regular Liquid Glass tinted in Dark mode to match the floating sidebar and inspector panes
+    /// (`CapsuleGlassView.darkTint`), and untinted in Light mode.
+    static func floating(dark: Bool) -> Glass {
+        dark ? .regular.tint(.black.opacity(CapsuleGlassView.darkTintOpacity)) : .regular
+    }
+}
+
 private extension Glass {
-    /// Clear glass, accent glass when selected or prominent, or a functional tint.
-    static func screendrop(isInked: Bool, tint: Color?, isEnabled: Bool) -> Glass {
-        var glass = Glass.regular
+    /// Floating glass, accent glass when selected or prominent, or a functional tint.
+    static func screendrop(isInked: Bool, tint: Color?, isEnabled: Bool, dark: Bool) -> Glass {
+        var glass = Glass.floating(dark: dark)
         if let tint {
-            glass = glass.tint(tint)
+            glass = Glass.regular.tint(tint)
         } else if isInked {
-            glass = glass.tint(Palette.accent.opacity(isEnabled ? 1 : 0.35))
+            glass = Glass.regular.tint(Palette.accent.opacity(isEnabled ? 1 : 0.35))
         }
         return glass.interactive(isEnabled)
     }
@@ -73,6 +81,7 @@ struct GlassIconButton: View {
     let action: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button(action: action) {
@@ -84,7 +93,7 @@ struct GlassIconButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.screendrop(isInked: isOn, tint: tint, isEnabled: isEnabled), in: .circle)
+        .glassEffect(.screendrop(isInked: isOn, tint: tint, isEnabled: isEnabled, dark: colorScheme == .dark), in: .circle)
         .help(help)
         .accessibilityLabel(help)
         .accessibilityAddTraits(isOn ? .isSelected : [])
@@ -103,6 +112,7 @@ struct GlassCapsuleButton: View {
     let action: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button(action: action) {
@@ -124,7 +134,7 @@ struct GlassCapsuleButton: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .glassEffect(.screendrop(isInked: isProminent, tint: tint, isEnabled: isEnabled), in: .capsule)
+        .glassEffect(.screendrop(isInked: isProminent, tint: tint, isEnabled: isEnabled, dark: colorScheme == .dark), in: .capsule)
     }
 }
 
@@ -136,6 +146,7 @@ struct GlassCircleButton: View {
     let action: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button(action: action) {
@@ -146,7 +157,7 @@ struct GlassCircleButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.screendrop(isInked: false, tint: nil, isEnabled: isEnabled), in: .circle)
+        .glassEffect(.screendrop(isInked: false, tint: nil, isEnabled: isEnabled, dark: colorScheme == .dark), in: .circle)
         .help(title)
         .accessibilityLabel(title)
     }

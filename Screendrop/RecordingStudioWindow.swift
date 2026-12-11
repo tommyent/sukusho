@@ -742,7 +742,7 @@ private struct StudioCanvas: View {
                         model.beginVideoCrop()
                     }
                 }
-                .glassEffect(.regular, in: .circle)
+                .glassEffect(.floating(dark: colorScheme == .dark), in: .circle)
                 .disabled(!model.isLoaded || model.exportState.isExporting || model.isImportingVideoClip)
                 .padding(12)
             }

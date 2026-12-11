@@ -17,6 +17,7 @@ import UniformTypeIdentifiers
 
 struct StudioTimelineEditor: View {
     @Bindable var model: RecordingStudioModel
+    @Environment(\.colorScheme) private var colorScheme
 
     /// Horizontal scale of the lanes, as a multiplier over "the whole
     /// recording fits the viewport". Zoom 1 is the timeline's original
@@ -738,7 +739,7 @@ struct StudioTimelineEditor: View {
                     }
                     .padding(.horizontal, 10)
                     .frame(height: GlassMetrics.buttonSize)
-                    .glassEffect(.regular, in: .capsule)
+                    .glassEffect(.floating(dark: colorScheme == .dark), in: .capsule)
                 }
             }
         }
@@ -1045,6 +1046,7 @@ struct StudioTimelineEditor: View {
 /// (`AnnotationToolDock`, `GlassControls`).
 private struct StudioTransportTray<Content: View>: View {
     @ViewBuilder let content: () -> Content
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 0) {
@@ -1052,7 +1054,7 @@ private struct StudioTransportTray<Content: View>: View {
         }
         .padding(.horizontal, 3)
         .frame(height: GlassMetrics.buttonSize)
-        .glassEffect(.regular, in: .capsule)
+        .glassEffect(.floating(dark: colorScheme == .dark), in: .capsule)
     }
 }
 
