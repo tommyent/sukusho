@@ -11,7 +11,8 @@ struct MemoryOptimizationTests {
     @Test func visionWorkerWireProtocolRoundTripsAllVariants() throws {
         let requests: [VisionWorkerRequest] = [
             .ping,
-            .recognizeLines(filePath: "/tmp/shot.png", maxPixelSize: 2560, tiled: true),
+            .warmUp,
+            .recognizeLines(filePath: "/tmp/shot.png", maxPixelSize: 2560, cropRect: VisionWorkerRect(CGRect(x: 0, y: 100, width: 800, height: 1200))),
             .captureText(filePath: "/tmp/shot.png", area: VisionWorkerRect(CGRect(x: 10, y: 20, width: 300, height: 150))),
             .smartRedaction(filePath: "/tmp/shot.png"),
             .describe(
@@ -32,6 +33,7 @@ struct MemoryOptimizationTests {
 
         let responses: [VisionWorkerResponse] = [
             .pong,
+            .warmedUp,
             .lines([VisionWorkerTextLine(CaptureTextLine(text: "Line 1", box: CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.04)))]),
             .captureText(
                 blocks: [
@@ -52,15 +54,16 @@ struct MemoryOptimizationTests {
         }
     }
 
-    @Test func visionWorkerServerHandlesPingAndImageLines() async throws {
-        let pong = await VisionWorkerServer.handle(.ping)
-        #expect(pong == .pong)
+    @Test func visionWorkerServerHandlesPingWarmUpAndCroppedImageLines() async throws {
+        #expect(await VisionWorkerServer.handle(.ping) == .pong)
+        #expect(await VisionWorkerServer.handle(.warmUp) == .warmedUp)
 
         let image = try #require(ImageTextWarmUp.sampleImage())
         let url = try #require(VisionWorker.writeTemporaryPNG(image))
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let response = await VisionWorkerServer.handle(.recognizeLines(filePath: url.path, maxPixelSize: nil, tiled: false))
+        let fullRect = VisionWorkerRect(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let response = await VisionWorkerServer.handle(.recognizeLines(filePath: url.path, maxPixelSize: nil, cropRect: fullRect))
         guard case .lines(let lines) = response, let lines else {
             Issue.record("Expected .lines response from VisionWorkerServer")
             return
@@ -69,33 +72,93 @@ struct MemoryOptimizationTests {
         #expect(joined.contains("text"))
     }
 
-    @Test func visionWorkerClientIgnoresStdoutNoiseAndRecoversAfterWorkerExit() async throws {
-        // Stub worker script: prints stray noise before each prefixed JSON response,
-        // and exits after answering one request so the second call verifies transparent respawn.
+    @Test func visionWorkerServerExitsCleanlyAfterIdleTimeout() async throws {
+        let inPipe = Pipe()
+        let outPipe = Pipe()
+        let start = ContinuousClock.now
+
+        let serverTask = Task.detached(priority: .utility) {
+            VisionWorkerServer.run(
+                lane: .background,
+                idleTimeoutSeconds: 1,
+                inputFD: inPipe.fileHandleForReading.fileDescriptor,
+                outputFD: outPipe.fileHandleForWriting.fileDescriptor
+            )
+        }
+
+        // Send one ping and verify we get a prefixed pong back, then leave stdin open so idle timeout fires.
+        var ping = try JSONEncoder().encode(VisionWorkerRequest.ping)
+        ping.append(0x0A)
+        try inPipe.fileHandleForWriting.write(contentsOf: ping)
+
+        await serverTask.value
+        let elapsed = start.duration(to: .now)
+        try? inPipe.fileHandleForWriting.close()
+        try? outPipe.fileHandleForWriting.close()
+
+        let output = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let text = String(decoding: output, as: UTF8.self)
+        #expect(text.contains(VisionWorker.responsePrefix))
+        #expect(text.contains("pong"))
+        #expect(elapsed >= .milliseconds(900))
+        #expect(elapsed < .seconds(5))
+    }
+
+    @Test func visionWorkerClientHandlesNoNewlineNoiseConcurrentFIFOAndRespawn() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vw-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let script = dir.appendingPathComponent("stub-worker.sh")
         let pongJSON = String(decoding: try JSONEncoder().encode(VisionWorkerResponse.pong), as: UTF8.self)
+        // Prints noise WITHOUT a trailing newline, then a leading newline + prefixed JSON response,
+        // and exits after 1 request so concurrent callers exercise FIFO serialization + clean respawn.
         let body = """
             #!/bin/sh
             IFS= read -r _line || exit 0
-            printf 'framework noise line\\n'
-            printf '\\036SUKUSHO_VW:%s\\n' '\(pongJSON)'
+            printf 'no-newline-noise'
+            printf '\\n\\036SUKUSHO_VW:%s\\n' '\(pongJSON)'
             exit 0
             """
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
 
-        let client = VisionWorkerClient(executableURLProvider: { script }, extraArguments: [])
-        let first = await client.send(.ping)
-        #expect(first == .pong)
+        let client = VisionWorkerClient(lane: .interactive, executableURLProvider: { script }, extraArguments: [])
+        async let first = client.send(.ping)
+        async let second = client.send(.ping)
+        async let third = client.send(.ping)
+        let results = await [first, second, third]
+        #expect(results == [.pong, .pong, .pong])
 
-        // First worker exited immediately after 1 response; second call must transparently respawn.
-        let second = await client.send(.ping)
-        #expect(second == .pong)
+        await client.shutdown()
+    }
 
+    @Test func visionWorkerClientEnforcesReadTimeoutOnHungWorker() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vw-timeout-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let script = dir.appendingPathComponent("hang-worker.sh")
+        let body = """
+            #!/bin/sh
+            IFS= read -r _line || exit 0
+            sleep 30
+            """
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let client = VisionWorkerClient(
+            lane: .background,
+            executableURLProvider: { script },
+            extraArguments: [],
+            readTimeoutSeconds: 1
+        )
+        let start = ContinuousClock.now
+        let response = await client.send(.ping)
+        let elapsed = start.duration(to: .now)
+        #expect(response == nil)
+        // 2 attempts × 1s timeout = ~2s, nowhere near 30s.
+        #expect(elapsed < .seconds(6))
         await client.shutdown()
     }
 

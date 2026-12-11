@@ -16,8 +16,8 @@ enum ImageTextRecognizer {
     /// nothing is found, or nil if the image could not be read.
     static func recognizeText(at url: URL) async -> String? {
         if VisionWorker.shouldUseSubprocess {
-            if case .lines(let lines) = await VisionWorkerClient.shared.send(
-                .recognizeLines(filePath: url.path, maxPixelSize: nil, tiled: false)
+            if case .lines(let lines) = await VisionWorkerClient.interactive.send(
+                .recognizeLines(filePath: url.path, maxPixelSize: nil, cropRect: nil)
             ), let lines {
                 return lines.map(\.text).joined(separator: "\n")
             }
@@ -28,17 +28,7 @@ enum ImageTextRecognizer {
 
     /// The same for an image already prepared, such as Capture Text's 2× read (`CapturedDocumentText.readable`).
     static func recognizeText(in image: CGImage) async -> String? {
-        if VisionWorker.shouldUseSubprocess {
-            guard let tempURL = VisionWorker.writeTemporaryPNG(image) else { return nil }
-            defer { try? FileManager.default.removeItem(at: tempURL) }
-            if case .lines(let lines) = await VisionWorkerClient.shared.send(
-                .recognizeLines(filePath: tempURL.path, maxPixelSize: nil, tiled: false)
-            ), let lines {
-                return lines.map(\.text).joined(separator: "\n")
-            }
-            return nil
-        }
-        return await read { image }
+        await read { image }
     }
 
     private static func read(_ load: @escaping @Sendable () -> CGImage?) async -> String? {

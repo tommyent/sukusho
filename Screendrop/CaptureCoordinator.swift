@@ -190,7 +190,12 @@ final class CaptureCoordinator {
     @discardableResult
     private func performCaptureText() async -> CaptureTextOutcome {
         guard ScreenRecordingManager.ensureScreenCapturePermission(to: "capture text") else { return .cancelled }
-        if !VisionWorker.shouldUseSubprocess { ImageTextWarmUp.shared.start() }
+        // Pre-warm Vision in the interactive worker while the user aims and drags the Capture Text box.
+        if VisionWorker.shouldUseSubprocess {
+            Task(priority: .userInitiated) { _ = await VisionWorkerClient.interactive.send(.warmUp) }
+        } else {
+            ImageTextWarmUp.shared.start()
+        }
         let delay = ScreendropPreferences.captureDelaySeconds
         var captured: URL?
         var area: CGRect?

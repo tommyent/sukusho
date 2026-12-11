@@ -20,7 +20,7 @@ nonisolated enum SmartRedactionRecognizer {
 
     nonisolated static func sensitiveRegions(at url: URL) async -> [SmartRedactionRegion] {
         if VisionWorker.shouldUseSubprocess {
-            if case .redactions(let regions) = await VisionWorkerClient.shared.send(
+            if case .redactions(let regions) = await VisionWorkerClient.interactive.send(
                 .smartRedaction(filePath: url.path)
             ) {
                 return regions.map(\.region)

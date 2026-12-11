@@ -18,8 +18,8 @@ actor CaptureLibraryThumbnails {
 
     init(disk: CaptureThumbnailDiskCache = .shared) {
         self.disk = disk
-        cache.totalCostLimit = 32 * 1024 * 1024
-        cache.countLimit = 96
+        cache.totalCostLimit = 48 * 1024 * 1024
+        cache.countLimit = 128
     }
 
     nonisolated static func bucket(for pixelSize: CGFloat) -> Int { pixelSize > 320 ? 640 : 320 }

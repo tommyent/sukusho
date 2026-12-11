@@ -636,13 +636,8 @@ final class CaptureLibraryIndex {
         } else {
             guard !(await shouldPause()) else { return .paused }
             if VisionWorker.shouldUseSubprocess {
-                if case .lines(let workerLines) = await VisionWorkerClient.shared.send(
-                    .recognizeLines(filePath: item.fileURL.path, maxPixelSize: nil, tiled: true)
-                ) {
-                    frames.append(workerLines?.map(\.captureTextLine))
-                } else {
-                    frames.append(nil)
-                }
+                guard let lines = await readScreenshotInWorker(at: item.fileURL) else { return .paused }
+                frames.append(lines)
             } else {
                 guard let lines = await lines(in: await decode(item.fileURL)) else { return .paused }
                 frames.append(lines)
@@ -718,6 +713,45 @@ final class CaptureLibraryIndex {
         return CaptureTextTiling.merge(pieces, width: image.width, height: image.height)
     }
 
+    /// Reads a screenshot in the background worker, checking `shouldPause()` before every tile of tall captures.
+    /// Returns `nil` when paused, `.some(nil)` when unreadable, or `.some(lines)` on success.
+    nonisolated private static func readScreenshotInWorker(at url: URL) async -> [CaptureTextLine]?? {
+        guard let headerSize = ScreenshotImageLoader.imageSize(at: url),
+              headerSize.width > 0, headerSize.height > 0 else {
+            return .some(nil)
+        }
+        let rawWidth = Int(headerSize.width.rounded())
+        let rawHeight = Int(headerSize.height.rounded())
+        let readingSize = CaptureTextIndexPlan.readingSize(width: rawWidth, height: rawHeight)
+        let longest = max(rawWidth, rawHeight)
+        let scale = longest > readingSize ? Double(readingSize) / Double(longest) : 1.0
+        let decodedWidth = max(1, Int((Double(rawWidth) * scale).rounded()))
+        let decodedHeight = max(1, Int((Double(rawHeight) * scale).rounded()))
+        let tiles = CaptureTextTiling.tiles(width: decodedWidth, height: decodedHeight)
+
+        if tiles.count <= 1 {
+            guard !(await shouldPause()) else { return nil }
+            guard case .lines(let workerLines) = await VisionWorkerClient.background.send(
+                .recognizeLines(filePath: url.path, maxPixelSize: readingSize, cropRect: nil)
+            ), let workerLines else {
+                return .some(nil)
+            }
+            return workerLines.map(\.captureTextLine)
+        }
+
+        var pieces: [(tile: CaptureTextTiling.Tile, lines: [CaptureTextLine])] = []
+        for tile in tiles {
+            guard !(await shouldPause()) else { return nil }
+            guard case .lines(let workerLines) = await VisionWorkerClient.background.send(
+                .recognizeLines(filePath: url.path, maxPixelSize: readingSize, cropRect: VisionWorkerRect(tile.rect))
+            ), let workerLines else {
+                return .some(nil)
+            }
+            pieces.append((tile, workerLines.map(\.captureTextLine)))
+        }
+        return CaptureTextTiling.merge(pieces, width: decodedWidth, height: decodedHeight)
+    }
+
     /// Reads one image on a background queue: Vision's work is synchronous,
     /// and 25 s or more while it's cold.
     nonisolated private static func recognize(_ image: CGImage?) async -> [CaptureTextLine]? {
@@ -725,8 +759,8 @@ final class CaptureLibraryIndex {
         if VisionWorker.shouldUseSubprocess {
             guard let tempURL = VisionWorker.writeTemporaryPNG(image) else { return nil }
             defer { try? FileManager.default.removeItem(at: tempURL) }
-            if case .lines(let workerLines) = await VisionWorkerClient.shared.send(
-                .recognizeLines(filePath: tempURL.path, maxPixelSize: nil, tiled: false)
+            if case .lines(let workerLines) = await VisionWorkerClient.background.send(
+                .recognizeLines(filePath: tempURL.path, maxPixelSize: nil, cropRect: nil)
             ) {
                 return workerLines?.map(\.captureTextLine)
             }

@@ -45,7 +45,7 @@ nonisolated enum CaptureIntelligence {
     static func describe(paragraphs: [String], transcript: String?, source: CaptureSource?, isVideo: Bool,
                          imageURL: URL?, maxImageSize: Int = 1280) async -> Outcome {
         if VisionWorker.shouldUseSubprocess {
-            if case .described(let insight, let retryLater) = await VisionWorkerClient.shared.send(
+            if case .described(let insight, let retryLater) = await VisionWorkerClient.background.send(
                 .describe(
                     paragraphs: paragraphs,
                     transcript: transcript,

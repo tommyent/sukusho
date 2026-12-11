@@ -49,14 +49,8 @@ final class ClipboardHistoryModel {
 
     private var store: ClipboardHistoryStore? { ClipboardMonitor.shared.store }
 
-    /// True while any window or popup can show clipboard entries or sidebar counts.
-    private var hasActiveUI: Bool {
-        !AppActivationPolicy.isIdle || ClipboardPopupPresenter.shared.isVisible || isShown
-    }
-
     func refresh() {
-        let activeUI = hasActiveUI
-        if activeUI && !watchesCaptures {
+        if !watchesCaptures {
             watchesCaptures = true
             watchCaptures()
         }
@@ -70,43 +64,25 @@ final class ClipboardHistoryModel {
             do {
                 let fetched = try await store.entries(limit: 3000, includeArchive: true)
                 guard !Task.isCancelled else { return }
-                if hasActiveUI {
-                    if !watchesCaptures {
-                        watchesCaptures = true
-                        watchCaptures()
-                    }
-                    let linked = ClipboardList.linked(presented(fetched), to: captures)
-                    if linked != entries {
-                        entries = linked
-                        contentRevision &+= 1
-                    }
-                    hasLoaded = true
-                    // Linked, so it leaves copies of Library captures alone.
-                    ClipboardDescriber.shared.update(linked, store: store)
-                } else {
-                    // Keep idle memory flat while still letting background OCR/Intelligence describe new copies.
-                    let linked = ClipboardList.linked(fetched, to: libraryCaptures())
-                    ClipboardDescriber.shared.update(linked, store: store)
+                let linked = ClipboardList.linked(presented(fetched), to: captures)
+                if linked != entries {
+                    entries = linked
+                    contentRevision &+= 1
                 }
+                // Linked, so it leaves copies of Library captures alone.
+                ClipboardDescriber.shared.update(linked, store: store)
             } catch {
                 logger.error("Clipboard history can't be read: \(String(describing: error), privacy: .public)")
-                if hasActiveUI { hasLoaded = true }
             }
+            hasLoaded = true
         }
     }
 
-    /// Drops resident clipboard arrays and rasterized icons once no window or popup is open.
-    /// Next open reloads from local SQLite in a few milliseconds.
+    /// Drops cached rasterized app icons once no window or popup is open, while keeping
+    /// clipboard entries resident so ⌃⌘V opens instantly with no loading flash.
     func trimWhenIdle() {
-        guard !hasActiveUI else { return }
-        loading?.cancel()
-        loading = nil
-        watchesCaptures = false
-        entries = []
-        savedCaptures = []
-        captures = []
+        guard AppActivationPolicy.isIdle && !ClipboardPopupPresenter.shared.isVisible else { return }
         appIcons = [:]
-        hasLoaded = false
     }
 
     /// Apply the intelligence preference without changing stored descriptions.
@@ -165,7 +141,6 @@ final class ClipboardHistoryModel {
 
     /// Reads the captures, and again each time they change; one watch at a time.
     private func watchCaptures() {
-        guard watchesCaptures else { return }
         let (links, saved) = withObservationTracking { (libraryCaptures(), savedCaptureRows()) } onChange: {
             Task { @MainActor in ClipboardHistoryModel.shared.watchCaptures() }
         }

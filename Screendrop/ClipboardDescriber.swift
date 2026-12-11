@@ -69,8 +69,8 @@ final class ClipboardDescriber {
     /// The image's text as paragraphs, one per line, capped; "" when it has none, nil when Vision failed.
     nonisolated private static func readText(at url: URL) async -> String? {
         if VisionWorker.shouldUseSubprocess {
-            guard case .lines(let workerLines) = await VisionWorkerClient.shared.send(
-                .recognizeLines(filePath: url.path, maxPixelSize: 2560, tiled: false)
+            guard case .lines(let workerLines) = await VisionWorkerClient.background.send(
+                .recognizeLines(filePath: url.path, maxPixelSize: 2560, cropRect: nil)
             ), let workerLines else {
                 return nil
             }

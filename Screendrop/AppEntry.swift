@@ -7,7 +7,7 @@ import SwiftUI
 enum AppEntry {
     static func main() {
         if CommandLine.arguments.contains(VisionWorker.launchFlag) {
-            VisionWorkerServer.run()
+            VisionWorkerServer.runFromCommandLine()
             return
         }
         importFromScreendrop()

@@ -123,7 +123,7 @@ nonisolated enum CapturedDocumentText {
     /// `VNRecognizeTextRequest` never remain resident in `Sukusho.app`.
     static func captureText(at url: URL, area: CGRect?) async -> (blocks: [CapturedTextBlock]?, plainText: String?) {
         if VisionWorker.shouldUseSubprocess {
-            if case .captureText(let blocks, let plainText) = await VisionWorkerClient.shared.send(
+            if case .captureText(let blocks, let plainText) = await VisionWorkerClient.interactive.send(
                 .captureText(filePath: url.path, area: area.map(VisionWorkerRect.init))
             ) {
                 return (blocks?.map(\.capturedTextBlock), plainText)

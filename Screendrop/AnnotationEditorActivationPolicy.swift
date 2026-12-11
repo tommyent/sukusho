@@ -63,7 +63,6 @@ enum AppActivationPolicy {
             CloudThumbnails.removeAll()
             RedactionImageProcessor.removeAllCachedPreviewImages()
             AnnotationRenderer.clearCaches()
-            URLCache.shared.removeAllCachedResponses()
 
             do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
             guard activeWindowCount == 0 else { return }

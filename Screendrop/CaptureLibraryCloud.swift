@@ -1251,8 +1251,21 @@ enum CloudThumbnails {
         return cache
     }()
 
+    nonisolated static let defaultDiskCache = CaptureThumbnailDiskCache(
+        directory: URL.cachesDirectory
+            .appending(path: Bundle.main.bundleIdentifier ?? "Screendrop", directoryHint: .isDirectory)
+            .appending(path: "Cloud Thumbnails", directoryHint: .isDirectory)
+    )
+    private static let diskTrimLimitBytes = 64 * 1024 * 1024
+    nonisolated private static let trimLock = NSLock()
+    nonisolated(unsafe) private static var storesSinceTrim = 0
+
     static func removeAll() {
         cache.removeAllObjects()
+    }
+
+    nonisolated static func diskKey(for url: URL, pixels: Int) -> String {
+        "v1:\(pixels):\(url.absoluteString)"
     }
 
     static func image(at url: URL, owner: (workerBase: String, token: String)?) async -> CGImage? {
@@ -1266,11 +1279,16 @@ enum CloudThumbnails {
     }
 
     private static func read(_ request: URLRequest, limit: Int, pixels: Int,
-                             destinations: CloudTransport.Destinations? = nil) async -> CGImage? {
+                             destinations: CloudTransport.Destinations? = nil,
+                             disk: CaptureThumbnailDiskCache = defaultDiskCache) async -> CGImage? {
         guard let url = request.url else { return nil }
         if let image = cache.object(forKey: url as NSURL) { return image }
+        let key = diskKey(for: url, pixels: pixels)
         let load = Task.detached(priority: .utility) { () -> CGImage? in
-            try? await CloudTransport.download(for: request, limit: limit, destinations: destinations, budget: CloudTransport.thumbnails) { file, response in
+            if let cached = autoreleasepool(invoking: { disk.image(for: key, source: url) }) {
+                return cached
+            }
+            let downloaded: CGImage? = try? await CloudTransport.download(for: request, limit: limit, destinations: destinations, budget: CloudTransport.thumbnails) { file, response -> CGImage? in
                 guard response.statusCode == 200,
                       let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
                 return CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -1280,6 +1298,17 @@ enum CloudThumbnails {
                     kCGImageSourceThumbnailMaxPixelSize: pixels,
                 ] as CFDictionary)
             }
+            if let downloaded {
+                let shouldTrim = trimLock.withLock {
+                    storesSinceTrim += 1
+                    return storesSinceTrim % 32 == 0
+                }
+                autoreleasepool {
+                    disk.store(downloaded, for: key, source: url)
+                    if shouldTrim { disk.trim(to: diskTrimLimitBytes) }
+                }
+            }
+            return downloaded
         }
         let image = await withTaskCancellationHandler {
             await load.value
