@@ -57,11 +57,9 @@ nonisolated enum ScrollingCaptureOffsetVerifier {
         /// Zero passed over the whole width, but not over the columns between the still sides: a
         /// sidebar pinned on each side confirmed it while the content between them moved.
         var sidesOnly = false
-        /// True when any compared strip differed (or a motion mask was active) at the winning offset,
-        /// telling the stitcher that localized animation may be present and residual detection should run.
+        /// True when any compared strip differed at the winning offset, telling the stitcher
+        /// that localized animation may be present and residual detection should run.
         var hadDisagreement = false
-        /// Top unmoved edge rows (static browser chrome or sticky header) excluded from matching.
-        var unmovedTop = 0
 
         static func == (lhs: Verified, rhs: Verified) -> Bool {
             lhs.offset == rhs.offset && lhs.pinnedLeft == rhs.pinnedLeft
@@ -199,7 +197,7 @@ nonisolated enum ScrollingCaptureOffsetVerifier {
                             && offsets.contains(k - 1) && offsets.contains(k + 1)
                     guard agrees else { return nil }
                     matchedRows[k] = Array(matched.values)
-                    offsetDisagreed[k] = hasMask || agreed < compared
+                    offsetDisagreed[k] = agreed < compared
                     return matched.count
                 }
                 return offsets.compactMap { k in score(k).map { (k, $0) } }.sorted { $0.1 > $1.1 }
@@ -325,11 +323,11 @@ nonisolated enum ScrollingCaptureOffsetVerifier {
                 // Did only the still sides say so? Then the content between them moved.
                 return Verified(offset: 0, sidesOnly: still.left + still.right > 0
                     && passing([0], over: still.left..<(usable - still.right)).isEmpty,
-                    hadDisagreement: disagreed, unmovedTop: edges.top)
+                    hadDisagreement: disagreed)
             }
             return Verified(offset: k, pinnedLeft: pinned(0..<still.left, at: k) ? still.left : 0,
                             pinnedRight: pinned((usable - still.right)..<usable, at: k) ? still.right : 0,
-                            hadDisagreement: disagreed, unmovedTop: edges.top)
+                            hadDisagreement: disagreed)
         } }
     }
 
@@ -379,8 +377,7 @@ nonisolated enum ScrollingCaptureOffsetVerifier {
                     if let oldY = onceOld[hash], committed.contains(oldY), oldY != y { lineUp[oldY - y, default: 0] += 1 }
                 }
                 let sorted = lineUp.sorted { $0.value > $1.value }
-                let minPeak = (maskedRects.isEmpty && maskedNewRects.isEmpty) ? 2 * minimumMatchedRows : minimumMatchedRows
-                guard let best = sorted.first, best.value >= minPeak else { return nil }
+                guard let best = sorted.first, best.value >= 2 * minimumMatchedRows else { return nil }
                 let second = sorted.dropFirst().first?.value ?? 0
                 guard best.value >= second * 3 else { return nil }
                 return best.key

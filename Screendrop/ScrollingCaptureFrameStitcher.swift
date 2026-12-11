@@ -132,6 +132,7 @@ actor ScrollingCaptureFrameStitcher {
                    ignoredTrailingColumns: ignoredTrailingColumns, maskedRects: tentativeMotionRects),
                found.offset != 0 {
                 lastWasUpward = wasUpward
+                activeMotionRects = tentativeMotionRects
                 return (apply(found, to: frame, allowUpward: allowUpward), maskedCandidate ?? candidate)
             }
         }
@@ -142,11 +143,20 @@ actor ScrollingCaptureFrameStitcher {
         if !stationary.isEmpty {
             if let found = ScrollingCaptureOffsetVerifier.verifiedOffset(candidates: [0],
                 votes: candidate?.bands ?? [], from: last, to: frame, width: width, height: height,
-                ignoredTrailingColumns: ignoredTrailingColumns, maskedRects: stationary),
-               found.offset == 0 {
-                lastWasUpward = wasUpward
-                activeMotionRects = stationary
-                return (apply(found, to: frame, allowUpward: allowUpward, detectedMotion: stationary), candidate)
+                ignoredTrailingColumns: ignoredTrailingColumns, maskedRects: stationary) {
+                if found.offset == 0 && !found.sidesOnly {
+                    lastWasUpward = wasUpward
+                    activeMotionRects = stationary
+                    return (apply(found, to: frame, allowUpward: allowUpward, detectedMotion: stationary), candidate)
+                }
+                // A sides-only 0 means only a pinned sidebar matched while everything between moved:
+                // never accept it as redrawn or arm an active mask. Only hold as tentative if the
+                // changed region is vertically bounded (not a full-height scrolled content column).
+                if stationary.allSatisfy({ $0.y.lowerBound > 0 || $0.y.upperBound < height }) {
+                    tentativeMotionRects = stationary
+                }
+                previousSkipped = frame
+                return (.skipped, candidate)
             }
             // `stationary` covered the entire unmoved-edges band (indistinguishable from a jump
             // between a sticky header and sticky footer at offset 0). Keep `last` unchanged and
@@ -172,7 +182,8 @@ actor ScrollingCaptureFrameStitcher {
                 if let found = ScrollingCaptureOffsetVerifier.verifiedOffset(candidates: candidates,
                     votes: maskedCandidate?.bands ?? [], from: last, to: frame, width: width, height: height,
                     ignoredTrailingColumns: ignoredTrailingColumns,
-                    maskedRects: activeMotionRects, maskedNewRects: newMask) {
+                    maskedRects: activeMotionRects, maskedNewRects: newMask),
+                   !found.sidesOnly {
                     lastWasUpward = wasUpward
                     return (apply(found, to: frame, allowUpward: allowUpward, detectedMotion: newMask), maskedCandidate ?? candidate)
                 }
@@ -201,7 +212,8 @@ actor ScrollingCaptureFrameStitcher {
         let moved = alternatives.filter { $0 != 0 && $0 != candidate }
         var found = candidate.flatMap { verified([$0]) }
         if found?.sidesOnly == true {
-            found = verified(Array(Set(moved + bands + [lastStep].compactMap { $0 }).filter { $0 != 0 })) ?? found
+            let retried = verified(Array(Set(moved + bands + [lastStep].compactMap { $0 }).filter { $0 != 0 }))
+            found = maskedRects.isEmpty ? (retried ?? found) : retried
         } else if found?.offset == 0, !moved.isEmpty {
             found = verified(moved) ?? found
         } else if found == nil {
@@ -241,9 +253,12 @@ actor ScrollingCaptureFrameStitcher {
             return .trimmed(k)
         }
         lastWasUpward = false
-        // Never pull rows from static chrome/sticky header above `unmovedTop` when matching
-        // uses vertically expanded frames.
-        guard k < cut, cut - k >= found.unmovedTop else { return .skipped }
+        // When appending rows (`k > 0`), never pull from above `outputRows.lowerBound` (which
+        // may hold window toolbars, translucent blur chrome, or an upper split pane when
+        // matching uses vertically expanded frames). At `k == 0`, nothing is appended.
+        if k > 0 {
+            guard k < cut, cut - k >= outputRows.lowerBound else { return .skipped }
+        }
         let oldLast = last
         last = frame
         previousSkipped = nil
@@ -267,23 +282,24 @@ actor ScrollingCaptureFrameStitcher {
             ignoredTrailingColumns: ignoredTrailingColumns)
         let appendedRows = appended.count / (width * 4)
         for rect in detected {
-            // Only stamp page-attached motion rects wholly visible inside `outputRows` (never clipped
-            // at the frame edges, and never pinned in the held-back bottom quarter where floating
-            // corner widgets sit).
+            // Only stamp page-attached motion rects wholly visible inside the committed output band
+            // (`outputRows.lowerBound..<cut`): never clipped at frame edges, and never reaching into
+            // the held-back bottom quarter where floating corner widgets or hover controls sit.
             guard rect.y.lowerBound >= outputRows.lowerBound,
-                  rect.y.upperBound <= outputRows.upperBound,
-                  rect.y.lowerBound > 0, rect.y.upperBound < height,
-                  rect.y.lowerBound < cut else { continue }
+                  rect.y.upperBound <= cut,
+                  rect.y.lowerBound > 0, rect.y.upperBound < height else { continue }
             if k > 0 && isStaticOverlay(rect, oldLast: oldLast, new: frame) { continue }
             let pageY = (appendedRows + rect.y.lowerBound - outputRows.lowerBound)
                 ..< (appendedRows + rect.y.upperBound - outputRows.lowerBound)
-            let margin = min(rect.y.lowerBound - outputRows.lowerBound, outputRows.upperBound - rect.y.upperBound)
+            let margin = min(rect.y.lowerBound - outputRows.lowerBound, cut - rect.y.upperBound)
             recordStamp(rect: rect, pageY: pageY, margin: margin, from: frame)
         }
         if !detected.isEmpty {
             activeMotionRects = detected
         } else if k > 0 {
             activeMotionRects = activeMotionRects.compactMap { $0.shifted(dy: -k).clamped(toHeight: height) }
+        } else {
+            activeMotionRects = []
         }
     }
 

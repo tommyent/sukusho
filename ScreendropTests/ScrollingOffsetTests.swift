@@ -941,12 +941,12 @@ private final class OffsetFixtureBundle: NSObject {}
     @Test("Stitcher rescues a wide playing video covering most of the frame via motion masking without accepting jumps")
     func stitcherMasksLargePlayingVideo() async throws {
         let width = 200, height = 400
-        // 1. Wide video with 16 px margins over 60% of the frame height (y = 80..<320):
-        // static margins inside `band` immediately confirm offset 0 and prime the mask.
-        let marginedX = 16..<184, videoY = 80..<320
-        let m0 = pageWithVideo(top: 0, width: width, height: height, videoX: marginedX, videoY: videoY, videoColor: (10, 30, 180))
-        let m0Playing = pageWithVideo(top: 0, width: width, height: height, videoX: marginedX, videoY: videoY, videoColor: (190, 60, 20))
-        let m1 = pageWithVideo(top: 50, width: width, height: height, videoX: marginedX, videoY: videoY, videoColor: (40, 200, 90))
+        // 1. Wide video with 16 px margins and static rows inside `band` (y = 152..<320):
+        // static rows inside `band` immediately confirm offset 0 and prime the mask.
+        let marginedX = 16..<184, marginedY = 152..<320
+        let m0 = pageWithVideo(top: 0, width: width, height: height, videoX: marginedX, videoY: marginedY, videoColor: (10, 30, 180))
+        let m0Playing = pageWithVideo(top: 0, width: width, height: height, videoX: marginedX, videoY: marginedY, videoColor: (190, 60, 20))
+        let m1 = pageWithVideo(top: 50, width: width, height: height, videoX: marginedX, videoY: marginedY, videoColor: (40, 200, 90))
         let marginedStitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: m0, width: width, height: height,
                                                                           ignoredTrailingColumns: 0))
         #expect(await marginedStitcher.add(m0Playing).placement == .redrawn)
@@ -955,7 +955,7 @@ private final class OffsetFixtureBundle: NSObject {}
         // 2. Edge-to-edge full-width video covering 100% of `unmovedEdges`'s band (0..<200, 80..<320):
         // stationary frame stays tentative (`.skipped`) so a sticky-chrome jump is never accepted at 0,
         // and the tentative mask rescues the real scroll steps cleanly.
-        let fullX = 0..<200
+        let fullX = 0..<200, videoY = 80..<320
         let f0 = pageWithVideo(top: 0, width: width, height: height, videoX: fullX, videoY: videoY, videoColor: (10, 30, 180))
         let f0Playing = pageWithVideo(top: 0, width: width, height: height, videoX: fullX, videoY: videoY, videoColor: (190, 60, 20))
         let f1 = pageWithVideo(top: 50, width: width, height: height, videoX: fullX, videoY: videoY, videoColor: (40, 200, 90))
@@ -1058,5 +1058,73 @@ private final class OffsetFixtureBundle: NSObject {}
         // the clean page from `first` must remain intact rather than being overwritten by the magenta badge.
         let sample = (110 * width + 160) * 4
         #expect(!(image[sample] == 250 && image[sample + 1] == 10 && image[sample + 2] == 240))
+    }
+
+    @Test("A refused jump beside a pinned sidebar stays skipped instead of locking into redrawn")
+    func pinnedSidebarJumpDoesNotLockRedrawn() async throws {
+        // Opus review finding 1: a 30% pinned sidebar leaves the scrolled content under 72% of the frame.
+        // One refused jump (350 px) must stay `.skipped` rather than arming a motion mask over the content.
+        let width = 200, height = 400, sidebarWidth = 60
+        func frame(top: Int) -> [UInt8] {
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let row = x < sidebarWidth ? y : top + y
+                    let stride = (row % 11) + 3
+                    let hi = row / 256
+                    let i = (y * width + x) * 4
+                    pixels[i] = UInt8(truncatingIfNeeded: row &* 31 &+ x &* stride &+ hi &* 71)
+                    pixels[i + 1] = UInt8(truncatingIfNeeded: (row &* 17 ^ (x &* 13)) &+ hi &* 113)
+                    pixels[i + 2] = UInt8(truncatingIfNeeded: row &* 43 &+ x &* (stride + 2) &+ hi &* 29)
+                }
+            }
+            return pixels
+        }
+        let stitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: frame(top: 0), width: width, height: height,
+                                                                  ignoredTrailingColumns: 0))
+        for top in [350, 400, 450, 500, 550] {
+            #expect(await stitcher.add(frame(top: top)).placement == .skipped)
+        }
+        #expect(await stitcher.stitchedHeight == height)
+    }
+
+    @Test("Expanded matching never pulls changing toolbar rows above outputRows into the stitched output")
+    func expandedMatchingNeverAppendsAboveOutputRows() async throws {
+        // Opus review finding 2: translucent/changing toolbar rows 0..<40 above selection 60..<260 (cut 210).
+        // A 190 px scroll would pull rows 20..<60 (including toolbar pixels) if unbounded by outputRows.lowerBound.
+        let width = 200, height = 400
+        func frame(top: Int, toolbarTint: UInt8) -> [UInt8] {
+            var pixels = pageWithVideo(top: top, width: width, height: height, videoX: 0..<0, videoY: 0..<0, videoColor: (0, 0, 0))
+            for y in 0..<40 {
+                for x in 0..<width {
+                    let i = (y * width + x) * 4
+                    pixels[i] = toolbarTint; pixels[i + 1] = toolbarTint &+ 10; pixels[i + 2] = toolbarTint &+ 20
+                }
+            }
+            return pixels
+        }
+        let stitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: frame(top: 0, toolbarTint: 40),
+                                                                  width: width, height: height, outputRows: 60..<260,
+                                                                  ignoredTrailingColumns: 0))
+        #expect(await stitcher.add(frame(top: 190, toolbarTint: 90)).placement == .skipped)
+        #expect(await stitcher.stitchedHeight == 200)
+        // A normal step within `cut - outputRows.lowerBound` (150 px) still appends strictly from inside outputRows.
+        #expect(await stitcher.add(frame(top: 100, toolbarTint: 120)).placement == .appended(100))
+        #expect(await stitcher.stitchedHeight == 300)
+    }
+
+    @Test("Animation below a short selection near the top of the window stays redrawn at rest")
+    func animationBelowShortSelectionStaysRedrawn() async throws {
+        // Opus review finding 3: selection 20..<100 (cut 80) in a 400-row expanded frame while a block
+        // at rows 300..<360 animates at rest (`unmovedTop == 133 > cut`). Must return `.redrawn`, not `.skipped`.
+        let width = 200, height = 400
+        let f0 = pageWithVideo(top: 0, width: width, height: height, videoX: 32..<168, videoY: 300..<360, videoColor: (20, 40, 200))
+        let f1 = pageWithVideo(top: 0, width: width, height: height, videoX: 32..<168, videoY: 300..<360, videoColor: (200, 60, 30))
+        let f2 = pageWithVideo(top: 0, width: width, height: height, videoX: 32..<168, videoY: 300..<360, videoColor: (40, 210, 80))
+        let stitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: f0, width: width, height: height,
+                                                                  outputRows: 20..<100, ignoredTrailingColumns: 0))
+        #expect(await stitcher.add(f1).placement == .redrawn)
+        #expect(await stitcher.add(f2).placement == .redrawn)
+        #expect(await stitcher.stitchedHeight == 80)
     }
 }

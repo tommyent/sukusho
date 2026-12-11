@@ -208,32 +208,51 @@ private final class FeedFixtureBundle: NSObject {}
         #expect(!jumped.skippedUnmoved)
     }
 
-    @Test("Expanded vertical matching aligns a short selection filled by a changing video while outputting only the selection")
+    @Test("Expanded vertical matching aligns a video-filled selection while outputting only the selection")
     func expandedVerticalMatchingAlignsVideoFilledSelection() async throws {
-        // Wikipedia frames are 600x400, frame 4 is frame 3 scrolled 180 px.
-        // Draw a short selection (rows 80..<220, height 140) and paint a changing video box over ALL of it.
-        // Cropped to the selection alone, nothing matches; with matchingRows = 0..<400, the static rows
-        // above and below lock onto offset 180 while the stitched output keeps only the selection height (140 + 180).
-        func paintedVideo(_ image: CGImage, rect: CGRect, gray: CGFloat) throws -> CGImage {
-            let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
-                bytesPerRow: 0, space: ScrollingCapturePixels.colorSpace(of: image),
-                bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
-            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-            context.setFillColor(gray: gray, alpha: 1)
-            // CGContext is y-up, image rows are y-down.
-            context.fill(CGRect(x: rect.minX, y: CGFloat(image.height) - rect.maxY, width: rect.width, height: rect.height))
-            return try #require(context.makeImage())
+        // Synthetic 600x400 window scrolling 60 px down; the user drew a short selection (rows 80..<220,
+        // height 140, cut 185) and a changing video covers 100% of it. Cropped to the selection alone,
+        // nothing matches (`.skipped`); with matchingRows = 0..<400, the static rows above and below
+        // lock onto offset 60 while the stitched output keeps only the selection height (140 + 60)
+        // and appends strictly from inside outputRows (125..<185).
+        func windowFrame(top: Int, videoGray: UInt8) throws -> CGImage {
+            let width = 600, height = 400
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                let pageRow = top + y
+                let inVideo = (80..<220).contains(pageRow)
+                for x in 0..<width {
+                    let i = (y * width + x) * 4
+                    if inVideo {
+                        let gx = UInt8(truncatingIfNeeded: videoGray &+ UInt8(truncatingIfNeeded: x &* 3))
+                        pixels[i] = gx; pixels[i + 1] = videoGray; pixels[i + 2] = videoGray ^ 0x40
+                    } else if pageRow % 6 < 5 {
+                        let stride = (pageRow % 11) + 3
+                        let hi = pageRow / 256
+                        pixels[i] = UInt8(truncatingIfNeeded: pageRow &* 31 &+ x &* stride &+ hi &* 71)
+                        pixels[i + 1] = UInt8(truncatingIfNeeded: (pageRow &* 17 ^ (x &* 13)) &+ hi &* 113)
+                        pixels[i + 2] = UInt8(truncatingIfNeeded: pageRow &* 43 &+ x &* (stride + 2) &+ hi &* 29)
+                    }
+                }
+            }
+            return try #require(ScrollingCapturePixels.image(pixels, width: width, height: height,
+                                                             colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!))
         }
-        let top = try paintedVideo(try frame(3), rect: CGRect(x: 20, y: 80, width: 560, height: 140), gray: 0.2)
-        let lower = try paintedVideo(try frame(4), rect: CGRect(x: 20, y: 80, width: 560, height: 140), gray: 0.8)
+        let top = try windowFrame(top: 0, videoGray: 40)
+        let lower = try windowFrame(top: 60, videoGray: 200)
         let shortSelection = ScrollingCaptureOutputRect(columns: 0..<600, rows: 80..<220)
+
+        let unexpanded = try #require(ScrollingCaptureFeed(firstFrame: top, at: 0, selection: shortSelection,
+                                                           ignoredTrailingColumns: 0))
+        let unexpandedUpdate = try #require(await unexpanded.add(lower, at: 1))
+        #expect(unexpandedUpdate.placement == .skipped)
 
         let feed = try #require(ScrollingCaptureFeed(firstFrame: top, at: 0, selection: shortSelection,
                                                      matchingRows: 0..<400, ignoredTrailingColumns: 0))
         let update = try #require(await feed.add(lower, at: 1))
-        #expect(update.placement == .appended(180))
+        #expect(update.placement == .appended(60))
         let stitched = try #require(await feed.makeImage())
         #expect(stitched.width == 600)
-        #expect(stitched.height == 140 + 180)
+        #expect(stitched.height == 140 + 60)
     }
 }
