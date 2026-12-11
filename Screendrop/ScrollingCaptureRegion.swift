@@ -193,3 +193,125 @@ nonisolated enum ScrollingCapturePreviewPlacement {
         return frame.height >= 80 ? frame : nil
     }
 }
+
+/// Clamps Scrolling Capture's drag picker to the target window under `mouseDown` and snaps a
+/// horizontal drag (`x1 -> x2` at the chosen top `y`) down to that window's visible bottom.
+/// All rectangles and points use AppKit view-local coordinates (bottom-left origin on the display).
+nonisolated struct ScrollingCaptureWindowSelection: Sendable {
+    static let horizontalSnapMaxDY: CGFloat = 140
+    static let horizontalSnapMinDX: CGFloat = 40
+    static let horizontalSnapMinAspect: CGFloat = 2.0
+    static let minimumSnapHeight: CGFloat = 16
+    static let minimumCustomWidth: CGFloat = 40
+    static let minimumCustomHeight: CGFloat = 120
+
+    struct Target: Equatable, Sendable {
+        /// Usable bounds of the target window in view coordinates (inside `visibleBounds`,
+        /// clear of `ScrollingCaptureRegion.windowBottomChrome`).
+        let bounds: CGRect
+        /// Non-overlay windows in front of this target in view coordinates.
+        let frontObstacles: [CGRect]
+    }
+
+    struct DragResult: Equatable, Sendable {
+        let rect: CGRect
+        let snappedToBottom: Bool
+    }
+
+    let windows: [(frame: CGRect, isTarget: Bool)]
+    let displayBounds: CGRect
+    let visibleBounds: CGRect
+
+    /// Converts display-local top-left window frames (from `ScrollingCaptureRegion.frontToBackWindows`)
+    /// into AppKit view-local bottom-left coordinates for the picker view.
+    static func fromDisplayTopLeft(
+        windows: [(frame: CGRect, isTarget: Bool)],
+        displaySize: CGSize,
+        visibleBounds: CGRect
+    ) -> ScrollingCaptureWindowSelection {
+        let displayBounds = CGRect(origin: .zero, size: displaySize)
+        let flipped = windows.map { window -> (frame: CGRect, isTarget: Bool) in
+            let r = window.frame
+            let viewRect = CGRect(x: r.minX, y: displaySize.height - r.maxY, width: r.width, height: r.height)
+            return (viewRect, window.isTarget)
+        }
+        return ScrollingCaptureWindowSelection(
+            windows: flipped,
+            displayBounds: displayBounds,
+            visibleBounds: visibleBounds.intersection(displayBounds)
+        )
+    }
+
+    /// The front-most target app window under `point`, or nil on bare desktop.
+    /// Full-display non-target overlays (Dock, Notification Center) are ignored, while display-sized
+    /// target windows (native full-screen apps) remain selectable. Non-target floating overlays above
+    /// `point` (such as idle dictation/recorder panels) don't block selecting the app window beneath.
+    func target(at point: CGPoint) -> Target? {
+        let considered = windows.filter { !($0.frame.contains(displayBounds) && !$0.isTarget) }
+        guard let index = considered.firstIndex(where: { window in
+            guard window.isTarget, window.frame.contains(point) else { return false }
+            let visible = window.frame.intersection(visibleBounds)
+            return !visible.isNull && visible.width >= 80 && visible.height >= 80
+        }) else { return nil }
+        let raw = considered[index].frame
+        let visible = raw.intersection(visibleBounds)
+        let chromeBottom = raw.minY + ScrollingCaptureRegion.windowBottomChrome
+        let safeBottom = visible.maxY - chromeBottom >= Self.minimumSnapHeight
+            ? max(visible.minY, chromeBottom)
+            : visible.minY
+        // Round inward to whole points so `.integral` in `ScrollingCapturePresenter` can never
+        // spill outside the target window's frame or into a front obstacle.
+        let minX = visible.minX.rounded(.up)
+        let maxX = visible.maxX.rounded(.down)
+        let minY = safeBottom.rounded(.up)
+        let maxY = visible.maxY.rounded(.down)
+        guard maxX - minX >= Self.minimumSnapHeight, maxY - minY >= Self.minimumSnapHeight else {
+            return nil
+        }
+        let bounds = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        let obstacles = considered[..<index].map { $0.frame.intersection(visibleBounds) }.filter { !$0.isNull && !$0.isEmpty }
+        return Target(bounds: bounds, frontObstacles: obstacles)
+    }
+
+    /// Selection rectangle for a drag from `start` to `current` clamped strictly inside `target.bounds`.
+    /// When the drag is clearly horizontal (`dx >= 40`, `dy < 140`, `dx >= dy * 2.0`), snaps the
+    /// bottom edge to `target.bounds.minY` (stopped short of any front obstacle overlapping the
+    /// drag's columns below `start.y`).
+    static func dragRect(from start: CGPoint, to current: CGPoint, in target: Target) -> DragResult {
+        let b = target.bounds
+        let sx = min(max(start.x, b.minX), b.maxX)
+        let sy = min(max(start.y, b.minY), b.maxY)
+        let cx = min(max(current.x, b.minX), b.maxX)
+        let cy = min(max(current.y, b.minY), b.maxY)
+        let minX = min(sx, cx), maxX = max(sx, cx)
+        let dx = maxX - minX
+        let dy = abs(cy - sy)
+        if dx >= horizontalSnapMinDX, dy < horizontalSnapMaxDY, dx >= dy * horizontalSnapMinAspect {
+            var bottom = b.minY
+            for obstacle in target.frontObstacles {
+                if obstacle.minX < maxX && obstacle.maxX > minX && obstacle.maxY <= sy {
+                    bottom = max(bottom, obstacle.maxY.rounded(.up))
+                }
+            }
+            if sy - bottom >= minimumSnapHeight {
+                return DragResult(
+                    rect: CGRect(x: minX, y: bottom, width: dx, height: sy - bottom),
+                    snappedToBottom: true
+                )
+            }
+        }
+        return DragResult(
+            rect: CGRect(x: minX, y: min(sy, cy), width: dx, height: dy),
+            snappedToBottom: false
+        )
+    }
+
+    /// Whether a released drag is large enough to start a scrolling capture cleanly.
+    /// Snapped horizontal swipes need only `minimumCustomWidth` × `minimumSnapHeight`;
+    /// unsnapped custom boxes need at least `minimumCustomHeight` (capped to the window's height).
+    static func isValidSelection(_ drag: DragResult, in target: Target) -> Bool {
+        guard drag.rect.width >= minimumCustomWidth else { return false }
+        if drag.snappedToBottom { return drag.rect.height >= minimumSnapHeight }
+        return drag.rect.height >= min(minimumCustomHeight, target.bounds.height)
+    }
+}
