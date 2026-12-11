@@ -88,6 +88,8 @@ final class ScrollingCapturePresenter {
     @ObservationIgnored private var lastSampleTime: TimeInterval = 0
     /// The display time of the first frame refused since the last one placed.
     @ObservationIgnored private var waitingSince: TimeInterval = 0
+    /// The latest skipped frame had Vision's bands agreeing on zero shift (stationary animation).
+    @ObservationIgnored private var skippedUnmoved = false
 
     private init() {}
 
@@ -144,6 +146,8 @@ final class ScrollingCapturePresenter {
 
         stitchedHeight = output.rows.count
         isWaiting = false
+        waitingSince = 0
+        skippedUnmoved = false
         showsWaiting = false
         hasReachedLimit = false
         keepsChanging = false
@@ -171,8 +175,12 @@ final class ScrollingCapturePresenter {
         // start or Cancel included, removes them.
         autoScroller = ScrollingCaptureAutoScroller(region: rect, scale: scale, state: { [unowned self] in
             .init(height: stitchedHeight, lastFrameTime: lastFrameTime, lastSampleTime: lastSampleTime,
-                  isWaiting: isWaiting, canContinue: outcome == nil && !hasReachedLimit)
-        }, bar: { [weak self] in self?.panel?.frame }, onStop: { [weak self] in self?.isAutoScrolling = false },
+                  isWaiting: isWaiting, waitingSince: waitingSince, skippedUnmoved: skippedUnmoved,
+                  canContinue: outcome == nil && !hasReachedLimit)
+        }, bar: { [weak self] in self?.panel?.frame }, onStop: { [weak self] in
+            self?.isAutoScrolling = false
+            self?.updateShowsWaiting(at: ScrollingCaptureSampleTiming.now())
+        },
            onEndOfPage: { [weak self] in
             self?.reachedEndOfPage = true
             self?.finishReason = "endOfPage"
@@ -261,6 +269,7 @@ final class ScrollingCapturePresenter {
             if update.placement == .skipped, !isWaiting { waitingSince = latestTime }
             isWaiting = update.placement == .skipped
             keepsChanging = update.keepsChanging
+            skippedUnmoved = update.skippedUnmoved
             updateShowsWaiting(at: latestTime)
             hasReachedLimit = update.height >= Self.maximumHeight
             // Auto-scroll saves at the limit, as at the end of the page; by hand, the bar waits for Done.
@@ -306,7 +315,7 @@ final class ScrollingCapturePresenter {
     /// Set only on a change: idle ticks arrive at the frame rate.
     private func updateShowsWaiting(at time: TimeInterval) {
         let delay = keepsChanging ? Self.quietWait : Self.jumpWait
-        let shows = isWaiting && time - waitingSince >= delay
+        let shows = isWaiting && !(isAutoScrolling && skippedUnmoved) && time - waitingSince >= delay
         if shows != showsWaiting { showsWaiting = shows }
     }
 

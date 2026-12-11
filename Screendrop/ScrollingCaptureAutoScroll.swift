@@ -10,25 +10,15 @@ import AppKit
 ///
 /// Steps are posted as pixel scroll events at a point in the region, tagged
 /// so the monitors here can tell them from the user's own scrolling. The
-/// pointer is never moved. Scrolling by hand or moving the pointer off the
-/// bar hands the session back; a frame that doesn't fit pauses the steps until
-/// one is placed again, or hands back if the view rests there; the end of the
-/// page finishes the capture, as Done does, and so does the height limit (the
-/// presenter's). No key is watched.
+/// pointer is never moved. Scrolling by hand or clicking/dragging outside the
+/// bar hands the session back; plain pointer movement does not. A frame that
+/// doesn't fit pauses the steps until one is placed again, or hands back if
+/// the view stays stuck (at rest or animating); the end of the page finishes
+/// the capture, as Done does, and so does the height limit (the presenter's).
+/// No key is watched.
 /// Watching scrolling needs no permission; only posting does.
 final class ScrollingCaptureAutoScroller {
-    struct State {
-        /// The stitched height, in captured pixels.
-        let height: Int
-        /// The display time of the newest frame taken, on the stream's clock.
-        let lastFrameTime: TimeInterval
-        /// The newest stream sample time (idle and identical frames included).
-        let lastSampleTime: TimeInterval
-        /// The latest frame doesn't fit: no steps until one is placed.
-        let isWaiting: Bool
-        /// False once the height limit is reached and when the session has ended.
-        let canContinue: Bool
-    }
+    typealias State = AutoScrollDriver.State
 
     /// A step is a quarter of the region's height, 40-240 pt. For regions
     /// 160 pt and taller that's at most a quarter, so the pacer's three steps
@@ -39,9 +29,6 @@ final class ScrollingCaptureAutoScroller {
     private static let stepRange: ClosedRange<CGFloat> = 40...240
     /// Marks auto-scroll's own scroll events.
     private static let eventTag: Int64 = 0x5344_4153
-    /// Pointer travel, in points, that counts as the user taking over. Below
-    /// it is the hand still resting after the click that started auto-scroll.
-    private static let pointerMoveTolerance: CGFloat = 10
     private static let pollInterval: Duration = .milliseconds(30)
 
     /// Where steps are posted, in Quartz coordinates: the region's centre, then the middle of its
@@ -56,13 +43,10 @@ final class ScrollingCaptureAutoScroller {
     private let bar: () -> CGRect?
     private let onStop: () -> Void
     private let onEndOfPage: () -> Void
-    /// Nil while paused: before the first step and while frames don't fit.
-    private var pacer: AutoScrollPacer?
+    /// Active while running; nil when stopped.
+    private var driver: AutoScrollDriver?
     private var monitors: [Any] = []
     private var poller: Task<Void, Never>?
-    private var pointerAtStart: CGPoint = .zero
-    /// When `start()` ran, on the stream's clock: a pause it starts in is timed from here.
-    private var startedAt: TimeInterval = 0
     private(set) var isRunning = false
 
     /// `region` is the selection in AppKit screen coordinates. `onEndOfPage`
@@ -90,8 +74,8 @@ final class ScrollingCaptureAutoScroller {
     func start() {
         guard !isRunning, state().canContinue else { return }
         isRunning = true
-        startedAt = ScrollingCaptureSampleTiming.now()
-        pointerAtStart = NSEvent.mouseLocation
+        driver = AutoScrollDriver(stepPixels: stepPixels, pointCount: points.count,
+                                  startedAt: ScrollingCaptureSampleTiming.now(), pointIndex: point)
         poller = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.pollInterval)
@@ -108,7 +92,7 @@ final class ScrollingCaptureAutoScroller {
         isRunning = false
         poller?.cancel()
         poller = nil
-        pacer = nil
+        driver = nil
         onStop()
     }
 
@@ -120,37 +104,20 @@ final class ScrollingCaptureAutoScroller {
     }
 
     private func tick() {
-        guard isRunning else { return }
-        let current = state()
-        guard current.canContinue else { return stop() }
-        // A frame that doesn't fit pauses the steps, so the pacer never counts
-        // it as a step without progress. The first frame placed after it
-        // starts a new pacer with a new step: the wait isn't counted either.
-        // A pause the view rests in has lost track: the user takes over.
-        guard !current.isWaiting else {
-            pacer = nil
-            if AutoScrollPacer.hasLostTrack(lastFrameTime: max(current.lastFrameTime, startedAt),
-                                            now: ScrollingCaptureSampleTiming.now()) {
-                stop()
-            }
-            return
-        }
-        guard var pacer else {
-            self.pacer = AutoScrollPacer(stepPixels: stepPixels, height: current.height, now: ScrollingCaptureSampleTiming.now())
-            return post()
-        }
-        let action = pacer.update(height: current.height, lastFrameTime: current.lastFrameTime,
-                                  lastSampleTime: current.lastSampleTime, now: ScrollingCaptureSampleTiming.now())
-        self.pacer = pacer
-        switch action {
-        case .step: post()
-        case .stepElsewhere:
-            point = (point + 1) % points.count
+        guard isRunning, var driver else { return }
+        let effect = driver.tick(state: state(), now: ScrollingCaptureSampleTiming.now())
+        self.driver = driver
+        switch effect {
+        case .postStep(let pointIndex):
+            point = pointIndex
             post()
+        case .stop:
+            stop()
         case .endOfPage:
             stop()
             onEndOfPage()
-        case .wait: break
+        case .wait:
+            break
         }
     }
 
@@ -165,7 +132,11 @@ final class ScrollingCaptureAutoScroller {
     }
 
     private func installMonitors() {
-        let mask: NSEvent.EventTypeMask = [.scrollWheel, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        let mask: NSEvent.EventTypeMask = [
+            .scrollWheel,
+            .leftMouseDown, .rightMouseDown, .otherMouseDown,
+            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged
+        ]
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
             self?.handle(event)
         }) {
@@ -180,17 +151,19 @@ final class ScrollingCaptureAutoScroller {
     }
 
     private func handle(_ event: NSEvent) {
-        if event.type == .scrollWheel {
-            if event.cgEvent?.getIntegerValueField(.eventSourceUserData) != Self.eventTag { stop() }
+        guard isRunning else { return }
+        let input: AutoScrollPacer.UserInput
+        switch event.type {
+        case .scrollWheel:
+            let isOwn = event.cgEvent?.getIntegerValueField(.eventSourceUserData) == Self.eventTag
+            input = isOwn ? .ownScroll : .manualScroll
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            input = .pointerDown(inBar: bar()?.contains(NSEvent.mouseLocation) == true)
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            input = .pointerDragged(inBar: bar()?.contains(NSEvent.mouseLocation) == true)
+        default:
             return
         }
-        guard isRunning else { return }
-        // The pointer starts on the bar, where auto-scroll was turned on, and
-        // goes back there to pause it or click Done; only leaving it counts.
-        let location = NSEvent.mouseLocation
-        guard bar()?.contains(location) != true else { return }
-        if hypot(location.x - pointerAtStart.x, location.y - pointerAtStart.y) > Self.pointerMoveTolerance {
-            stop()
-        }
+        if AutoScrollPacer.shouldHandBack(for: input) { stop() }
     }
 }

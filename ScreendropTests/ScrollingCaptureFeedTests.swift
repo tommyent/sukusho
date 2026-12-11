@@ -182,4 +182,29 @@ private final class FeedFixtureBundle: NSObject {}
         #expect(nextUpward.update.height == 540)
         #expect(try #require(await feed.makeImage()).height == 540)
     }
+
+    @Test("Skipped frames report skippedUnmoved only when Vision's bands agree on zero shift")
+    func skippedUnmovedDistinguishesStationaryAnimationFromScroll() async throws {
+        let top = try frame(3), lower = try frame(4), far = try frame(25)
+        let feed = try #require(ScrollingCaptureFeed(firstFrame: top, at: 0, selection: selection, ignoredTrailingColumns: 0))
+
+        // Stationary content veiled (simulates an overlay/animation defeating exact pixel verification):
+        // Vision's bands still agree on offset 0 -> skippedUnmoved is true.
+        let unmoved = try #require(await feed.add(try veiled(top), at: 1))
+        #expect(unmoved.placement == .skipped)
+        #expect(unmoved.keepsChanging)
+        #expect(unmoved.skippedUnmoved)
+
+        // Scrolled content veiled (offset 180 != 0): keepsChanging is true, but skippedUnmoved is false.
+        let moved = try #require(await feed.add(try veiled(lower), at: 2))
+        #expect(moved.placement == .skipped)
+        #expect(moved.keepsChanging)
+        #expect(!moved.skippedUnmoved)
+
+        // Jumped past overlap: neither keepsChanging nor skippedUnmoved.
+        let jumped = try #require(await feed.add(far, at: 3))
+        #expect(jumped.placement == .skipped)
+        #expect(!jumped.keepsChanging)
+        #expect(!jumped.skippedUnmoved)
+    }
 }
