@@ -40,6 +40,14 @@ nonisolated struct AutoScrollPacer: Equatable {
         case endOfPage
     }
 
+    enum UserInput: Equatable {
+        case ownScroll
+        case manualScroll
+        case pointerMoved
+        case pointerDown(inBar: Bool)
+        case pointerDragged(inBar: Bool)
+    }
+
     /// No new frame for this long means the view has stopped moving.
     static let settleTime: TimeInterval = 0.25
     /// SCK idle/unchanged samples covering this long after a retry probe
@@ -51,6 +59,10 @@ nonisolated struct AutoScrollPacer: Equatable {
     static let retryStepTimeout: TimeInterval = 0.625
     /// Fallback when neither a frame nor an idle stream sample arrived after a step.
     static let responseTime: TimeInterval = 1
+    /// Continuous skipped frames (a video, animation, spinner or hover) for this long
+    /// without a single placed frame count as lost track so auto-scroll never hangs forever.
+    /// Also caps total pause slack accumulated across intermittent skips within one step.
+    static let waitingTimeout: TimeInterval = 1.5
     /// Steps posted since the last stitched progress, the one in flight
     /// included, one at each of the region's points: the view stays within
     /// three quarter-region steps of what was stitched. Five carried the page
@@ -61,11 +73,26 @@ nonisolated struct AutoScrollPacer: Equatable {
     /// view moves back up, so re-covered rows are appended again instead.
     static let maximumStepsWithoutProgress = 3
 
-    /// Paused on a frame that doesn't fit, with no new frame since it for `responseTime`: the
-    /// view is at rest where nothing fits, and no further step can bring one back, so
-    /// auto-scroll hands the session back (lost track).
-    static func hasLostTrack(lastFrameTime: TimeInterval, now: TimeInterval) -> Bool {
-        now - lastFrameTime >= responseTime
+    /// Paused on a frame that doesn't fit: either no new frame arrived for `responseTime`
+    /// (the view is at rest where nothing fits), or skipped frames kept arriving continuously
+    /// since `waitingSince` for `waitingTimeout` without any frame placing (animation/video
+    /// blocking registration). In either case auto-scroll hands the session back (lost track).
+    static func hasLostTrack(lastFrameTime: TimeInterval, waitingSince: TimeInterval? = nil, now: TimeInterval) -> Bool {
+        if now - lastFrameTime >= responseTime { return true }
+        if let waitingSince, now - waitingSince >= waitingTimeout { return true }
+        return false
+    }
+
+    /// Plain pointer movement never cancels auto-scroll (so nudging the pointer after
+    /// starting with Space, moving it off a hover, or reaching toward the bar won't
+    /// abort end-of-page detection). Manual scrolling and clicks/drags outside the bar
+    /// hand control back immediately.
+    static func shouldHandBack(for input: UserInput) -> Bool {
+        switch input {
+        case .ownScroll, .pointerMoved: false
+        case .manualScroll: true
+        case .pointerDown(let inBar), .pointerDragged(let inBar): !inBar
+        }
     }
 
     /// One step's distance, in captured pixels.
@@ -73,6 +100,8 @@ nonisolated struct AutoScrollPacer: Equatable {
     private var postedAt: TimeInterval
     private var startHeight: Int
     private var stepsWithoutProgress = 1
+    private var pausedAt: TimeInterval?
+    private var pausedDuration: TimeInterval = 0
 
     /// Starts pacing with the first step posted at `now`, at this height.
     /// Times are the stream's clock (`ScrollingCaptureSampleTiming.now()`).
@@ -82,20 +111,37 @@ nonisolated struct AutoScrollPacer: Equatable {
         startHeight = height
     }
 
+    /// Freezes the step clock while frames are skipped (`isWaiting`), keeping
+    /// `stepsWithoutProgress` intact so intermittent skips at the bottom of a page
+    /// cannot reset end-of-page detection.
+    mutating func pause(at now: TimeInterval) {
+        if pausedAt == nil { pausedAt = now }
+    }
+
+    /// Resumes after `isWaiting` clears, excluding the pause from this step's timeout
+    /// (capped at `waitingTimeout` so repeated flicker still completes in bounded time).
+    mutating func resume(at now: TimeInterval) {
+        guard let pausedAt else { return }
+        self.pausedAt = nil
+        pausedDuration = min(pausedDuration + max(0, now - pausedAt), Self.waitingTimeout)
+    }
+
     /// Takes the stitched height, the newest placed/changed frame time, and the
     /// newest stream sample time (`.idle` and identical frames included).
     mutating func update(height: Int, lastFrameTime: TimeInterval, lastSampleTime: TimeInterval = -.infinity, now: TimeInterval) -> Action {
         let stitched = height - startHeight
+        let elapsed = max(0, now - postedAt - pausedDuration)
+        let sampleElapsed = max(0, lastSampleTime - postedAt - pausedDuration)
         guard lastFrameTime > postedAt else {
             let idleConfirmed = stepsWithoutProgress > 1
-                && lastSampleTime - postedAt >= Self.idleResponseTime
-                && now - postedAt >= Self.idleResponseTime
-            guard idleConfirmed || now - postedAt >= Self.responseTime else { return .wait }
+                && sampleElapsed >= Self.idleResponseTime
+                && elapsed >= Self.idleResponseTime
+            guard idleConfirmed || elapsed >= Self.responseTime else { return .wait }
             return noProgress(height: height, now: now)
         }
         if stitched >= stepPixels { return progress(height: height, now: now) }
         let timeout = stepsWithoutProgress > 1 ? Self.retryStepTimeout : Self.stepTimeout
-        guard now - lastFrameTime >= Self.settleTime || now - postedAt >= timeout else { return .wait }
+        guard now - lastFrameTime >= Self.settleTime || elapsed >= timeout else { return .wait }
         return stitched > 0 ? progress(height: height, now: now) : noProgress(height: height, now: now)
     }
 
@@ -115,5 +161,7 @@ nonisolated struct AutoScrollPacer: Equatable {
     private mutating func post(height: Int, now: TimeInterval) {
         postedAt = now
         startHeight = height
+        pausedAt = nil
+        pausedDuration = 0
     }
 }

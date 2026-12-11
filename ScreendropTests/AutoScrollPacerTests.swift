@@ -91,6 +91,80 @@ import Testing
         #expect(AutoScrollPacer.hasLostTrack(lastFrameTime: 10, now: 10 + AutoScrollPacer.responseTime))
     }
 
+    @Test("Continuous skipped frames lose track after waitingTimeout instead of hanging forever")
+    func lostTrackWhileChanging() {
+        let start = 10.0
+        // Before waitingTimeout, ongoing skipped frames (e.g. a brief hover or transition) stay paused.
+        #expect(!AutoScrollPacer.hasLostTrack(lastFrameTime: start + 0.97, waitingSince: start, now: start + 1.0))
+        // Once continuous skipped frames reach waitingTimeout, lost track fires even with fresh frames arriving.
+        let timedOut = start + AutoScrollPacer.waitingTimeout
+        #expect(AutoScrollPacer.hasLostTrack(lastFrameTime: timedOut - 0.03, waitingSince: start, now: timedOut))
+        // A still view still loses track at responseTime.
+        #expect(AutoScrollPacer.hasLostTrack(lastFrameTime: start, waitingSince: start, now: start + AutoScrollPacer.responseTime))
+    }
+
+    @Test("Intermittent skipped frames do not reset end-of-page progress")
+    func intermittentSkipsStillEndPage() {
+        var p = pacer()
+        // Step 1: brief skip, then redrawn with no height change -> settles to stepElsewhere.
+        p.pause(at: 10.1)
+        p.resume(at: 10.2)
+        #expect(p.update(height: 1000, lastFrameTime: 10.2, now: 10.2 + AutoScrollPacer.settleTime) == .stepElsewhere)
+        // Step 2: brief skip, then redrawn -> settles to stepElsewhere.
+        p.pause(at: 10.55)
+        p.resume(at: 10.65)
+        #expect(p.update(height: 1000, lastFrameTime: 10.65, now: 10.65 + AutoScrollPacer.settleTime) == .stepElsewhere)
+        // Step 3: brief skip, then redrawn -> settles to endOfPage.
+        p.pause(at: 11.0)
+        p.resume(at: 11.1)
+        #expect(p.update(height: 1000, lastFrameTime: 11.1, now: 11.1 + AutoScrollPacer.settleTime) == .endOfPage)
+    }
+
+    @Test("Pause duration is excluded from step timeout up to waitingTimeout cap")
+    func pauseExcludedAndCapped() {
+        var p = pacer()
+        // 0.5 s pause mid-step is not counted against stepTimeout (1.25 s).
+        p.pause(at: 10.25)
+        p.resume(at: 10.75)
+        #expect(p.update(height: 1000, lastFrameTime: 11.2, now: 11.25) == .wait)
+        #expect(p.update(height: 1000, lastFrameTime: 11.7, now: 10.0 + 0.5 + AutoScrollPacer.stepTimeout) == .stepElsewhere)
+
+        // Pathological repeated flicker cannot extend a step indefinitely past waitingTimeout.
+        var flicker = pacer()
+        var now = 10.0
+        var action: AutoScrollPacer.Action = .wait
+        for _ in 0..<60 {
+            flicker.pause(at: now)
+            now += 0.2
+            flicker.resume(at: now)
+            now += 0.05
+            action = flicker.update(height: 1000, lastFrameTime: now - 0.01, now: now)
+            if action != .wait { break }
+        }
+        #expect(action == .stepElsewhere)
+        #expect(now <= 10.0 + AutoScrollPacer.waitingTimeout + AutoScrollPacer.stepTimeout + 0.25)
+    }
+
+    @Test("Resuming after a pause with a delayed tick still sees stitched progress immediately")
+    func resumeWithDelayedTickSeesProgress() {
+        var p = pacer()
+        p.pause(at: 10.1)
+        // Frame landed at 10.35 with a full step; tick wakes late at 10.48.
+        p.resume(at: 10.48)
+        #expect(p.update(height: 1100, lastFrameTime: 10.35, lastSampleTime: 10.35, now: 10.48) == .step)
+    }
+
+    @Test("Pointer movement does not cancel auto-scroll; manual scroll and clicks/drags outside the bar do")
+    func handBackPolicy() {
+        #expect(!AutoScrollPacer.shouldHandBack(for: .pointerMoved))
+        #expect(!AutoScrollPacer.shouldHandBack(for: .ownScroll))
+        #expect(AutoScrollPacer.shouldHandBack(for: .manualScroll))
+        #expect(!AutoScrollPacer.shouldHandBack(for: .pointerDown(inBar: true)))
+        #expect(!AutoScrollPacer.shouldHandBack(for: .pointerDragged(inBar: true)))
+        #expect(AutoScrollPacer.shouldHandBack(for: .pointerDown(inBar: false)))
+        #expect(AutoScrollPacer.shouldHandBack(for: .pointerDragged(inBar: false)))
+    }
+
     @Test("Stitching again after re-covering kept rows resets the allowance")
     func recoversAfterUnstitched() {
         var p = pacer()

@@ -144,6 +144,7 @@ final class ScrollingCapturePresenter {
 
         stitchedHeight = output.rows.count
         isWaiting = false
+        waitingSince = 0
         showsWaiting = false
         hasReachedLimit = false
         keepsChanging = false
@@ -171,7 +172,7 @@ final class ScrollingCapturePresenter {
         // start or Cancel included, removes them.
         autoScroller = ScrollingCaptureAutoScroller(region: rect, scale: scale, state: { [unowned self] in
             .init(height: stitchedHeight, lastFrameTime: lastFrameTime, lastSampleTime: lastSampleTime,
-                  isWaiting: isWaiting, canContinue: outcome == nil && !hasReachedLimit)
+                  isWaiting: isWaiting, waitingSince: waitingSince, canContinue: outcome == nil && !hasReachedLimit)
         }, bar: { [weak self] in self?.panel?.frame }, onStop: { [weak self] in self?.isAutoScrolling = false },
            onEndOfPage: { [weak self] in
             self?.reachedEndOfPage = true
