@@ -177,7 +177,10 @@ final class ScrollingCapturePresenter {
             .init(height: stitchedHeight, lastFrameTime: lastFrameTime, lastSampleTime: lastSampleTime,
                   isWaiting: isWaiting, waitingSince: waitingSince, skippedUnmoved: skippedUnmoved,
                   canContinue: outcome == nil && !hasReachedLimit)
-        }, bar: { [weak self] in self?.panel?.frame }, onStop: { [weak self] in self?.isAutoScrolling = false },
+        }, bar: { [weak self] in self?.panel?.frame }, onStop: { [weak self] in
+            self?.isAutoScrolling = false
+            self?.updateShowsWaiting(at: ScrollingCaptureSampleTiming.now())
+        },
            onEndOfPage: { [weak self] in
             self?.reachedEndOfPage = true
             self?.finishReason = "endOfPage"
@@ -312,7 +315,7 @@ final class ScrollingCapturePresenter {
     /// Set only on a change: idle ticks arrive at the frame rate.
     private func updateShowsWaiting(at time: TimeInterval) {
         let delay = keepsChanging ? Self.quietWait : Self.jumpWait
-        let shows = isWaiting && time - waitingSince >= delay
+        let shows = isWaiting && !(isAutoScrolling && skippedUnmoved) && time - waitingSince >= delay
         if shows != showsWaiting { showsWaiting = shows }
     }
 

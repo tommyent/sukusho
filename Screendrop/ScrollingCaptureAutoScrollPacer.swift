@@ -199,11 +199,16 @@ nonisolated struct AutoScrollDriver: Equatable {
     let startedAt: TimeInterval
     private(set) var pointIndex: Int
     private var pacer: AutoScrollPacer?
+    /// The latest tick that was on track (placed or `skippedUnmoved`), so a single
+    /// frame losing Vision consensus during bottom-of-page probing doesn't trip
+    /// `waitingTimeout` measured from the start of the whole run.
+    private var lastOnTrackAt: TimeInterval
 
     init(stepPixels: Int, pointCount: Int, startedAt: TimeInterval, pointIndex: Int = 0) {
         self.stepPixels = stepPixels
         self.pointCount = max(1, pointCount)
         self.startedAt = startedAt
+        self.lastOnTrackAt = startedAt
         self.pointIndex = pointIndex % max(1, pointCount)
     }
 
@@ -215,13 +220,14 @@ nonisolated struct AutoScrollDriver: Equatable {
         // so reaching the bottom of an animating page finishes instead of handing back.
         if state.isWaiting && !state.skippedUnmoved {
             pacer?.pause(at: now)
-            if AutoScrollPacer.hasLostTrack(lastFrameTime: max(state.lastFrameTime, startedAt),
-                                            waitingSince: max(state.waitingSince, startedAt),
+            if AutoScrollPacer.hasLostTrack(lastFrameTime: max(state.lastFrameTime, lastOnTrackAt),
+                                            waitingSince: max(state.waitingSince, lastOnTrackAt),
                                             now: now) {
                 return .stop
             }
             return .wait
         }
+        lastOnTrackAt = now
         guard var pacer else {
             self.pacer = AutoScrollPacer(stepPixels: stepPixels, height: state.height, now: now)
             return .postStep(pointIndex: pointIndex)

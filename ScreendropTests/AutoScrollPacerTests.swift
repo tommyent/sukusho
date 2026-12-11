@@ -185,6 +185,29 @@ import Testing
         #expect(driver.tick(state: state(at: t3), now: t3) == .endOfPage)
     }
 
+    @Test("A brief loss of Vision consensus after 1.5 s at an animating bottom does not abort end-of-page")
+    func driverSurvivesBriefConsensusWobbleAtAnimatingBottom() {
+        var driver = AutoScrollDriver(stepPixels: 100, pointCount: 3, startedAt: 10.0)
+        func state(at t: Double, unmoved: Bool) -> AutoScrollDriver.State {
+            .init(height: 4000, lastFrameTime: t - 0.02, lastSampleTime: t, isWaiting: true,
+                  waitingSince: 10.0, skippedUnmoved: unmoved, canContinue: true)
+        }
+        // Step 1 posted at t = 10.0.
+        #expect(driver.tick(state: state(at: 10.0, unmoved: true), now: 10.0) == .postStep(pointIndex: 0))
+        // Step 1 times out at 11.25 -> probes point 1.
+        let t1 = 10.0 + AutoScrollPacer.stepTimeout
+        #expect(driver.tick(state: state(at: t1, unmoved: true), now: t1) == .postStep(pointIndex: 1))
+        // Past waitingTimeout (11.625 s), one frame loses consensus (unmoved == false): must wait, not stop.
+        #expect(driver.tick(state: state(at: 11.5, unmoved: true), now: 11.5) == .wait)
+        #expect(driver.tick(state: state(at: 11.625, unmoved: false), now: 11.625) == .wait)
+        // Consensus returns at 11.75 (0.125 s pause): probes point 2, then finishes the page.
+        let t2 = t1 + AutoScrollPacer.retryStepTimeout + 0.125
+        #expect(driver.tick(state: state(at: 11.75, unmoved: true), now: 11.75) == .wait)
+        #expect(driver.tick(state: state(at: t2, unmoved: true), now: t2) == .postStep(pointIndex: 2))
+        let t3 = t2 + AutoScrollPacer.retryStepTimeout
+        #expect(driver.tick(state: state(at: t3, unmoved: true), now: t3) == .endOfPage)
+    }
+
     @Test("Driver hands back instead of finishing when continuous skips show movement or no consensus (mid-page)")
     func driverHandsBackMidPageWhenSkippedFramesMove() {
         var driver = AutoScrollDriver(stepPixels: 100, pointCount: 3, startedAt: 10.0)
