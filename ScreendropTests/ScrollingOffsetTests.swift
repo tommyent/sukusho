@@ -1349,6 +1349,60 @@ private final class OffsetFixtureBundle: NSObject {}
         for top in [160, 200, 240, 720, 760] {
             if case .appended(40) = await stitcher.add(frame(top: top)).placement { grew = true }
         }
-        #expect(grew || heightBefore > 520, "docs page must keep growing or recover after a jump")
+        #expect(grew && heightBefore >= 520, "docs page must keep growing or recover after a jump")
+    }
+
+    @Test("A tall playing video spanning the middle third stays intact across rest-frame pauses")
+    func tallVideoStaysIntactAcrossRestFrames() async throws {
+        // Opus review 5 finding 1 (E): 200x400 selection under a 40-row sticky header, 180 px tall
+        // video at x = 40..<160 scrolled in 40 px steps with a rest frame after each step. A rest
+        // frame classified as sidesOnly must preserve the active motion mask so the next scroll
+        // confirms movement and stamps the video intact.
+        let width = 200, height = 500
+        let videoX = 40..<160, videoY = 260..<440 // 180 px tall in page coords (selection starts at 40)
+        func frame(top: Int, shade: UInt8) -> [UInt8] {
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let i = (y * width + x) * 4
+                    if y < 80 {
+                        let v = UInt8(truncatingIfNeeded: y &* 13 &+ x &* 5)
+                        pixels[i] = v; pixels[i + 1] = v; pixels[i + 2] = v
+                    } else {
+                        let pageRow = top + (y - 40)
+                        if videoY.contains(pageRow) && videoX.contains(x) {
+                            pixels[i] = shade; pixels[i + 1] = shade ^ 0x20; pixels[i + 2] = shade
+                        } else {
+                            let stride = (pageRow % 11) + 3, hi = pageRow / 256
+                            pixels[i] = UInt8(truncatingIfNeeded: pageRow &* 31 &+ x &* stride &+ hi &* 71)
+                            pixels[i + 1] = UInt8(truncatingIfNeeded: (pageRow &* 17 ^ (x &* 13)) &+ hi &* 113)
+                            pixels[i + 2] = UInt8(truncatingIfNeeded: pageRow &* 43 &+ x &* (stride + 2) &+ hi &* 29)
+                        }
+                    }
+                }
+            }
+            return pixels
+        }
+        let stitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: frame(top: 0, shade: 20),
+                                                                  width: width, height: height, outputRows: 40..<440,
+                                                                  ignoredTrailingColumns: 0))
+        var shade: UInt8 = 40
+        for step in 1...10 {
+            let top = step * 40
+            #expect(await stitcher.add(frame(top: top, shade: shade)).placement == .appended(40))
+            shade &+= 19
+            // Rest frame while the video keeps playing across the middle third.
+            _ = await stitcher.add(frame(top: top, shade: shade))
+            shade &+= 19
+        }
+        let image = await stitcher.makeImage()
+        let firstShade = image[(videoY.lowerBound * width + 100) * 4]
+        var transitions = 0
+        var prev = firstShade
+        for y in (videoY.lowerBound + 1)..<videoY.upperBound {
+            let current = image[(y * width + 100) * 4]
+            if current != prev { transitions += 1; prev = current }
+        }
+        #expect(transitions == 0, "tall playing video should come from one intact frame, saw \(transitions + 1) slices")
     }
 }

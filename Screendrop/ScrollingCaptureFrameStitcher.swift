@@ -369,10 +369,9 @@ actor ScrollingCaptureFrameStitcher {
             appended.append(contentsOf: frame[((cut - k) * rowBytes)..<(cut * rowBytes)])
             lastStep = k
         }
-        if found.sidesOnly {
-            // Never arm a motion mask from a sides-only 0 (pinned sidebar matched while content moved).
-            activeMotionRects = []
-        } else {
+        if !found.sidesOnly {
+            // Never arm or overwrite motion masks from a sides-only 0 (pinned sidebar or margins
+            // beside a tall video at rest), while preserving any existing mask for the next scroll.
             updateMotionAndStamps(oldLastSel: oldLastSel ?? selectionPixels(of: oldLast),
                                   frameSel: frameSel ?? selectionPixels(of: frame),
                                   offset: k, hadDisagreement: found.hadDisagreement, predetected: detectedMotion)
