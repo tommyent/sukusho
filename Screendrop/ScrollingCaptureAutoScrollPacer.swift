@@ -24,9 +24,11 @@ import Foundation
 ///   budget. Each such step is followed by one at another of the region's
 ///   points, and at most `maximumStepsWithoutProgress` steps are ever posted
 ///   since the last stitched progress, then the page has ended. Frames that
-///   don't fit never count: the caller pauses on one and starts a new pacer
-///   once a frame is placed, so the end of the page only follows steps whose
-///   frames were placed.
+///   don't fit pause the pacer (`pause(at:)` / `resume(at:)`) without erasing
+///   `stepsWithoutProgress`, so intermittent skips at the bottom still end the
+///   page while prolonged refusals hand back — except when Vision's bands agree
+///   the view did not move (`skippedUnmoved`), which advances the probes so an
+///   animating page still finishes at the bottom.
 nonisolated struct AutoScrollPacer: Equatable {
     enum Action: Equatable {
         /// The step is still under way.
@@ -43,7 +45,6 @@ nonisolated struct AutoScrollPacer: Equatable {
     enum UserInput: Equatable {
         case ownScroll
         case manualScroll
-        case pointerMoved
         case pointerDown(inBar: Bool)
         case pointerDragged(inBar: Bool)
     }
@@ -83,13 +84,11 @@ nonisolated struct AutoScrollPacer: Equatable {
         return false
     }
 
-    /// Plain pointer movement never cancels auto-scroll (so nudging the pointer after
-    /// starting with Space, moving it off a hover, or reaching toward the bar won't
-    /// abort end-of-page detection). Manual scrolling and clicks/drags outside the bar
-    /// hand control back immediately.
+    /// Plain pointer movement is not monitored and never cancels auto-scroll.
+    /// Manual scrolling and clicks/drags outside the bar hand control back immediately.
     static func shouldHandBack(for input: UserInput) -> Bool {
         switch input {
-        case .ownScroll, .pointerMoved: false
+        case .ownScroll: false
         case .manualScroll: true
         case .pointerDown(let inBar), .pointerDragged(let inBar): !inBar
         }
@@ -163,5 +162,84 @@ nonisolated struct AutoScrollPacer: Equatable {
         startHeight = height
         pausedAt = nil
         pausedDuration = 0
+    }
+}
+
+/// Pure state machine behind `ScrollingCaptureAutoScroller.tick()`: manages the
+/// active `AutoScrollPacer`, pause/resume across transient skips, lost-track
+/// hand-back, and end-of-page probing (including when frames are refused while
+/// Vision's bands agree the view did not move).
+nonisolated struct AutoScrollDriver: Equatable {
+    struct State: Equatable {
+        /// The stitched height, in captured pixels.
+        let height: Int
+        /// The display time of the newest frame taken, on the stream's clock.
+        let lastFrameTime: TimeInterval
+        /// The newest stream sample time (idle and identical frames included).
+        let lastSampleTime: TimeInterval
+        /// The latest frame doesn't fit: no steps until one is placed, unless `skippedUnmoved`.
+        let isWaiting: Bool
+        /// The display time of the first skipped frame in the current waiting run.
+        let waitingSince: TimeInterval
+        /// The latest frame was skipped, yet Vision's bands agree it did not move (`offset == 0`).
+        let skippedUnmoved: Bool
+        /// False once the height limit is reached and when the session has ended.
+        let canContinue: Bool
+    }
+
+    enum Effect: Equatable {
+        case wait
+        case postStep(pointIndex: Int)
+        case stop
+        case endOfPage
+    }
+
+    let stepPixels: Int
+    let pointCount: Int
+    let startedAt: TimeInterval
+    private(set) var pointIndex: Int
+    private var pacer: AutoScrollPacer?
+
+    init(stepPixels: Int, pointCount: Int, startedAt: TimeInterval, pointIndex: Int = 0) {
+        self.stepPixels = stepPixels
+        self.pointCount = max(1, pointCount)
+        self.startedAt = startedAt
+        self.pointIndex = pointIndex % max(1, pointCount)
+    }
+
+    mutating func tick(state: State, now: TimeInterval) -> Effect {
+        guard state.canContinue else { return .stop }
+        // A refused frame pauses steps without wiping the pacer's end-of-page progress.
+        // Exception: when Vision's bands agree the view didn't move (an animation/video
+        // on a stationary screen), let the pacer advance through its no-progress probes
+        // so reaching the bottom of an animating page finishes instead of handing back.
+        if state.isWaiting && !state.skippedUnmoved {
+            pacer?.pause(at: now)
+            if AutoScrollPacer.hasLostTrack(lastFrameTime: max(state.lastFrameTime, startedAt),
+                                            waitingSince: max(state.waitingSince, startedAt),
+                                            now: now) {
+                return .stop
+            }
+            return .wait
+        }
+        guard var pacer else {
+            self.pacer = AutoScrollPacer(stepPixels: stepPixels, height: state.height, now: now)
+            return .postStep(pointIndex: pointIndex)
+        }
+        pacer.resume(at: now)
+        let action = pacer.update(height: state.height, lastFrameTime: state.lastFrameTime,
+                                  lastSampleTime: state.lastSampleTime, now: now)
+        self.pacer = pacer
+        switch action {
+        case .step:
+            return .postStep(pointIndex: pointIndex)
+        case .stepElsewhere:
+            pointIndex = (pointIndex + 1) % pointCount
+            return .postStep(pointIndex: pointIndex)
+        case .endOfPage:
+            return .endOfPage
+        case .wait:
+            return .wait
+        }
     }
 }

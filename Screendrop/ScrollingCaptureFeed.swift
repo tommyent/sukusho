@@ -19,6 +19,10 @@ actor ScrollingCaptureFeed {
         /// (no-overlap jumps say not); Vision's candidate alone said
         /// changing for all but 6, jumps included (scroll-corpus-run).
         let keepsChanging: Bool
+        /// The frame was skipped, yet Vision's bands agree the view did not move
+        /// (`offset == 0`): something inside the region is animating while the page
+        /// itself is stationary.
+        let skippedUnmoved: Bool
     }
 
     private var stitcher: ScrollingCaptureFrameStitcher
@@ -94,6 +98,9 @@ actor ScrollingCaptureFeed {
         let keepsChanging = placement == .skipped && candidate.map {
             $0.bandsAgree && ScrollingCaptureOffsetVerifier.canConfirm($0.offset, height: Int(selection.height))
         } ?? false
+        let skippedUnmoved = placement == .skipped && candidate.map {
+            $0.bandsAgree && $0.offset == 0
+        } ?? false
         dump?.write(index: index, time: time, frame: cropped, reference: reference, candidateOffset: candidate?.offset,
                     verifiedOffset: placement.offset, action: String(String(describing: placement).prefix { $0 != "(" }))
         if placement.isReference {
@@ -101,7 +108,8 @@ actor ScrollingCaptureFeed {
             referenceFrame = frame
         }
         if case .upward = placement { previousWasUpward = true } else { previousWasUpward = false }
-        return Update(placement: placement, height: await stitcher.stitchedHeight, keepsChanging: keepsChanging)
+        return Update(placement: placement, height: await stitcher.stitchedHeight, keepsChanging: keepsChanging,
+                      skippedUnmoved: skippedUnmoved)
     }
 
     /// Records when and why the session finished in the frame dump, if tracing is enabled.

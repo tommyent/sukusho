@@ -154,15 +154,82 @@ import Testing
         #expect(p.update(height: 1100, lastFrameTime: 10.35, lastSampleTime: 10.35, now: 10.48) == .step)
     }
 
-    @Test("Pointer movement does not cancel auto-scroll; manual scroll and clicks/drags outside the bar do")
+    @Test("Manual scroll and clicks/drags outside the bar hand back; own scroll and bar controls do not")
     func handBackPolicy() {
-        #expect(!AutoScrollPacer.shouldHandBack(for: .pointerMoved))
         #expect(!AutoScrollPacer.shouldHandBack(for: .ownScroll))
         #expect(AutoScrollPacer.shouldHandBack(for: .manualScroll))
         #expect(!AutoScrollPacer.shouldHandBack(for: .pointerDown(inBar: true)))
         #expect(!AutoScrollPacer.shouldHandBack(for: .pointerDragged(inBar: true)))
         #expect(AutoScrollPacer.shouldHandBack(for: .pointerDown(inBar: false)))
         #expect(AutoScrollPacer.shouldHandBack(for: .pointerDragged(inBar: false)))
+    }
+
+    @Test("Driver ends the page when frames keep failing verification at the bottom with zero Vision shift")
+    func driverEndsAnimatingBottomOfPage() {
+        var driver = AutoScrollDriver(stepPixels: 100, pointCount: 3, startedAt: 10.0)
+        func state(at t: Double, height: Int = 4000, waiting: Bool = true, waitingSince: Double = 10.0,
+                   unmoved: Bool = true) -> AutoScrollDriver.State {
+            .init(height: height, lastFrameTime: t - 0.02, lastSampleTime: t, isWaiting: waiting,
+                  waitingSince: waitingSince, skippedUnmoved: unmoved, canContinue: true)
+        }
+        // First tick posts step 1 at point 0 even if an animation is already causing unmoved skips.
+        #expect(driver.tick(state: state(at: 10.0), now: 10.0) == .postStep(pointIndex: 0))
+        // Step 1 times out after stepTimeout -> probes point 1.
+        let t1 = 10.0 + AutoScrollPacer.stepTimeout
+        #expect(driver.tick(state: state(at: t1), now: t1) == .postStep(pointIndex: 1))
+        // Step 2 times out after retryStepTimeout -> probes point 2.
+        let t2 = t1 + AutoScrollPacer.retryStepTimeout
+        #expect(driver.tick(state: state(at: t2), now: t2) == .postStep(pointIndex: 2))
+        // Step 3 times out after retryStepTimeout -> finishes the capture.
+        let t3 = t2 + AutoScrollPacer.retryStepTimeout
+        #expect(driver.tick(state: state(at: t3), now: t3) == .endOfPage)
+    }
+
+    @Test("Driver hands back instead of finishing when continuous skips show movement or no consensus (mid-page)")
+    func driverHandsBackMidPageWhenSkippedFramesMove() {
+        var driver = AutoScrollDriver(stepPixels: 100, pointCount: 3, startedAt: 10.0)
+        #expect(driver.tick(state: .init(height: 1000, lastFrameTime: 9.9, lastSampleTime: 10.0,
+                                         isWaiting: false, waitingSince: 0, skippedUnmoved: false, canContinue: true),
+                            now: 10.0) == .postStep(pointIndex: 0))
+        // Page scrolled past exact verification (skippedUnmoved == false); frames keep arriving.
+        let mid = 10.0 + AutoScrollPacer.waitingTimeout - 0.1
+        #expect(driver.tick(state: .init(height: 1000, lastFrameTime: mid - 0.02, lastSampleTime: mid,
+                                         isWaiting: true, waitingSince: 10.1, skippedUnmoved: false, canContinue: true),
+                            now: mid) == .wait)
+        let timedOut = 10.1 + AutoScrollPacer.waitingTimeout
+        #expect(driver.tick(state: .init(height: 1000, lastFrameTime: timedOut - 0.02, lastSampleTime: timedOut,
+                                         isWaiting: true, waitingSince: 10.1, skippedUnmoved: false, canContinue: true),
+                            now: timedOut) == .stop)
+    }
+
+    @Test("Driver preserves end-of-page progress across intermittent skipped frames without wiping the pacer")
+    func driverPreservesProgressAcrossIntermittentSkips() {
+        var driver = AutoScrollDriver(stepPixels: 100, pointCount: 3, startedAt: 10.0)
+        // Step 1 posted at point 0.
+        #expect(driver.tick(state: .init(height: 4000, lastFrameTime: 9.9, lastSampleTime: 10.0,
+                                         isWaiting: false, waitingSince: 0, skippedUnmoved: false, canContinue: true),
+                            now: 10.0) == .postStep(pointIndex: 0))
+        // Brief skip then redrawn -> point 1.
+        #expect(driver.tick(state: .init(height: 4000, lastFrameTime: 10.1, lastSampleTime: 10.1,
+                                         isWaiting: true, waitingSince: 10.1, skippedUnmoved: false, canContinue: true),
+                            now: 10.1) == .wait)
+        #expect(driver.tick(state: .init(height: 4000, lastFrameTime: 10.2, lastSampleTime: 10.45,
+                                         isWaiting: false, waitingSince: 10.1, skippedUnmoved: false, canContinue: true),
+                            now: 10.45) == .postStep(pointIndex: 1))
+        // Brief skip then redrawn -> point 2.
+        #expect(driver.tick(state: .init(height: 4000, lastFrameTime: 10.55, lastSampleTime: 10.55,
+                                         isWaiting: true, waitingSince: 10.55, skippedUnmoved: false, canContinue: true),
+                            now: 10.55) == .wait)
+        #expect(driver.tick(state: .init(height: 4000, lastFrameTime: 10.65, lastSampleTime: 10.90,
+                                         isWaiting: false, waitingSince: 10.55, skippedUnmoved: false, canContinue: true),
+                            now: 10.90) == .postStep(pointIndex: 2))
+        // Brief skip then redrawn -> endOfPage.
+        #expect(driver.tick(state: .init(height: 4000, lastFrameTime: 11.0, lastSampleTime: 11.0,
+                                         isWaiting: true, waitingSince: 11.0, skippedUnmoved: false, canContinue: true),
+                            now: 11.0) == .wait)
+        #expect(driver.tick(state: .init(height: 4000, lastFrameTime: 11.1, lastSampleTime: 11.35,
+                                         isWaiting: false, waitingSince: 11.0, skippedUnmoved: false, canContinue: true),
+                            now: 11.35) == .endOfPage)
     }
 
     @Test("Stitching again after re-covering kept rows resets the allowance")
