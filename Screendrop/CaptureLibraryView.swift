@@ -35,6 +35,7 @@ struct CaptureLibraryWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
             guard let closing = notification.object as? NSWindow, closing === hostWindow.window else { return }
             isOpen = false
+            CloudThumbnails.removeAll()
             Task { await CaptureLibraryThumbnails.shared.removeAll() }
         }
     }

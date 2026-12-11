@@ -186,6 +186,9 @@ final class ClipboardPopupPresenter {
         closingPanel?.close()
         ClipboardLauncherModel.shared.popupClosed()
         state.reset()
+        if AppActivationPolicy.isIdle {
+            AppActivationPolicy.scheduleIdleTrim()
+        }
     }
 
     func toggleMode() {

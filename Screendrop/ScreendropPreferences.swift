@@ -328,13 +328,13 @@ enum ScreendropPreferences {
     /// Whether the Library reads the words in captures so search finds them.
     /// Defaults to on; off stops reading but keeps what was read.
     static var libraryReadsText: Bool {
-        UserDefaults.standard.object(forKey: libraryReadsTextKey) as? Bool ?? true
+        UserDefaults.standard.object(forKey: libraryReadsTextKey) == nil ? true : UserDefaults.standard.bool(forKey: libraryReadsTextKey)
     }
 
     /// Whether Apple Intelligence titles captures and suggests tags, where
     /// the model is available. Defaults to on.
     static var libraryUsesIntelligence: Bool {
-        UserDefaults.standard.object(forKey: libraryUsesIntelligenceKey) as? Bool ?? true
+        UserDefaults.standard.object(forKey: libraryUsesIntelligenceKey) == nil ? true : UserDefaults.standard.bool(forKey: libraryUsesIntelligenceKey)
     }
 
     /// Whether captures from before `libraryInsightsSince` get titles and

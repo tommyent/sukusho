@@ -41,6 +41,8 @@ final class ImageTextWarmUp {
     }
 
     nonisolated private static func recognizeSample() async {
+        // When Vision runs in the idle-exiting worker subprocess, never load Vision in the main app.
+        guard !VisionWorker.shouldUseSubprocess else { return }
         await withCheckedContinuation { continuation in
             // Vision's synchronous cold work belongs off the cooperative pool.
             DispatchQueue.global(qos: .utility).async {

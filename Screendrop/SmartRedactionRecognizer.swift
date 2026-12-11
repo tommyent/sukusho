@@ -19,6 +19,14 @@ nonisolated enum SmartRedactionRecognizer {
     private static let unitRect = CGRect(x: 0, y: 0, width: 1, height: 1)
 
     nonisolated static func sensitiveRegions(at url: URL) async -> [SmartRedactionRegion] {
+        if VisionWorker.shouldUseSubprocess {
+            if case .redactions(let regions) = await VisionWorkerClient.shared.send(
+                .smartRedaction(filePath: url.path)
+            ) {
+                return regions.map(\.region)
+            }
+            return []
+        }
         let cancellation = RecognitionCancellation()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -32,6 +40,10 @@ nonisolated enum SmartRedactionRecognizer {
         } onCancel: {
             cancellation.cancel()
         }
+    }
+
+    nonisolated static func recognizeSensitiveRegionsInProcess(at url: URL) -> [SmartRedactionRegion] {
+        recognizeSensitiveRegions(at: url, cancellation: RecognitionCancellation())
     }
 
     nonisolated private static func recognizeSensitiveRegions(

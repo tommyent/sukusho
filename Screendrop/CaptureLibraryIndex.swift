@@ -20,8 +20,6 @@ final class CaptureLibraryIndex {
     private(set) var entries: [String: CaptureTextEntry] = [:]
     /// Captures waiting to be read, or being read now.
     private(set) var pendingIDs: Set<String> = []
-    /// Each entry's text, folded once for search.
-    @ObservationIgnored private(set) var foldedText: [String: String] = [:]
     /// The model can run here; Settings shows its switch only then. New
     /// captures wait for it, while stored output still shows.
     private(set) var modelAvailable = false
@@ -36,8 +34,12 @@ final class CaptureLibraryIndex {
     @ObservationIgnored var modelAvailability: () -> Bool = { CaptureIntelligence.isModelAvailable }
     @ObservationIgnored var describer: (CaptureLibraryItem, CaptureTextEntry, CGImage?) async -> CaptureIntelligence.Outcome = { item, entry, image in
         let (paragraphs, transcript, source, isVideo) = (entry.paragraphs, entry.transcript, item.source, item.isVideo)
+        let imageURL = (!isVideo && image == nil && VisionWorker.shouldUseSubprocess) ? item.fileURL : nil
         let work = Task.detached(priority: .background) {
-            await CaptureIntelligence.describe(paragraphs: paragraphs, transcript: transcript, source: source, isVideo: isVideo, image: image)
+            if let imageURL {
+                return await CaptureIntelligence.describe(paragraphs: paragraphs, transcript: transcript, source: source, isVideo: isVideo, imageURL: imageURL, maxImageSize: 1280)
+            }
+            return await CaptureIntelligence.describe(paragraphs: paragraphs, transcript: transcript, source: source, isVideo: isVideo, image: image)
         }
         return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
     }
@@ -129,7 +131,6 @@ final class CaptureLibraryIndex {
                 writeFence.purgeNow(ids: stale, in: store)
             }
             entries = loaded
-            foldedText = loaded.mapValues(Self.fold)
             isLoaded = true
             applyEditorHolds()
             if let latestItems { sync(latestItems, isComplete: latestIsComplete) } else { CaptureLibraryModel.shared.refresh() }
@@ -261,7 +262,6 @@ final class CaptureLibraryIndex {
             guard entries[id] == nil, let package = Self.recordingPackage(id) else { continue }
             if Self.matchesRedactionsOnDisk(entry, in: package) {
                 entries[id] = entry
-                foldedText[id] = Self.fold(entry)
             } else {
                 writeFence.purgeNow(ids: [id], in: store)
             }
@@ -269,7 +269,6 @@ final class CaptureLibraryIndex {
         }
         for id in Array(entries.keys) where Self.isHeld(id, in: holding) {
             heldEntries[id] = entries.removeValue(forKey: id)
-            foldedText[id] = nil
             changed = true
         }
         if changed {
@@ -296,12 +295,11 @@ final class CaptureLibraryIndex {
     }
 
     func invalidateText(for id: String) {
-        let hadEntry = entries[id] != nil || foldedText[id] != nil
+        let hadEntry = entries[id] != nil
         latestItems?.removeAll { $0.id == id }
         queue.removeAll { $0.id == id }
         lastModelFailure[id] = nil
         entries[id] = nil
-        foldedText[id] = nil
         writeFence.purgeNow(ids: [id], in: store)
         if hadEntry {
             CaptureLibraryModel.shared.textIndexDidChange()
@@ -328,7 +326,6 @@ final class CaptureLibraryIndex {
             for id in removedIDs {
                 lastModelFailure[id] = nil
                 entries[id] = nil
-                foldedText[id] = nil
             }
             // Atomically bump each removed ID's write generation and unlink from disk under
             // the write fence so no earlier queued save can resurrect purged bytes.
@@ -453,7 +450,6 @@ final class CaptureLibraryIndex {
                         entry.insight = canReuseInsight ? previous?.insight : nil
                         entry.dismissedSuggestions = previous?.dismissedSuggestions
                         entries[item.id] = entry
-                        foldedText[item.id] = Self.fold(entry)
                         CaptureLibraryModel.shared.textIndexDidChange(item: item)
                         await save(entry).value
                     }
@@ -495,7 +491,8 @@ final class CaptureLibraryIndex {
                 outstandingInsights -= 1
                 settingsDidChange()
             }
-            let image = await Self.image(for: item)
+            // For screenshots in the app, let the Vision worker decode the file directly out-of-process.
+            let image: CGImage? = (!item.isVideo && VisionWorker.shouldUseSubprocess) ? nil : await Self.image(for: item)
             guard !Task.isCancelled else { return }
             let isStillCurrent = latestItems?.contains(where: {
                 $0.id == item.id && $0.thumbnailKey == item.thumbnailKey
@@ -586,7 +583,7 @@ final class CaptureLibraryIndex {
         }
     }
 
-    nonisolated private static func fold(_ entry: CaptureTextEntry) -> String {
+    nonisolated static func fold(_ entry: CaptureTextEntry) -> String {
         CaptureLibraryQuery.fold(entry.displayParagraphs.joined(separator: "\n"))
     }
 
@@ -638,8 +635,18 @@ final class CaptureLibraryIndex {
             }
         } else {
             guard !(await shouldPause()) else { return .paused }
-            guard let lines = await lines(in: await decode(item.fileURL)) else { return .paused }
-            frames.append(lines)
+            if VisionWorker.shouldUseSubprocess {
+                if case .lines(let workerLines) = await VisionWorkerClient.shared.send(
+                    .recognizeLines(filePath: item.fileURL.path, maxPixelSize: nil, tiled: true)
+                ) {
+                    frames.append(workerLines?.map(\.captureTextLine))
+                } else {
+                    frames.append(nil)
+                }
+            } else {
+                guard let lines = await lines(in: await decode(item.fileURL)) else { return .paused }
+                frames.append(lines)
+            }
         }
         let document: RecordingEditDocument?
         do { document = try item.session?.editDocumentForRendering() } catch { return .unreadable }
@@ -715,6 +722,16 @@ final class CaptureLibraryIndex {
     /// and 25 s or more while it's cold.
     nonisolated private static func recognize(_ image: CGImage?) async -> [CaptureTextLine]? {
         guard let image else { return nil }
+        if VisionWorker.shouldUseSubprocess {
+            guard let tempURL = VisionWorker.writeTemporaryPNG(image) else { return nil }
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            if case .lines(let workerLines) = await VisionWorkerClient.shared.send(
+                .recognizeLines(filePath: tempURL.path, maxPixelSize: nil, tiled: false)
+            ) {
+                return workerLines?.map(\.captureTextLine)
+            }
+            return nil
+        }
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .background).async {
                 do {

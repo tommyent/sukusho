@@ -61,6 +61,35 @@ enum ScreenshotImageLoader {
         return properties[kCGImagePropertyOrientation] as? Int ?? 1
     }
 
+    /// Renders an app icon into a single 2× bitmap (`pointSize * 2` px) so raw `.icns` containers don't stay in RAM.
+    nonisolated static func rasterizedIcon(_ source: NSImage, pointSize: CGFloat = 32) -> NSImage {
+        let pixels = max(1, Int((pointSize * 2).rounded()))
+        guard let ctx = CGContext(
+            data: nil,
+            width: pixels,
+            height: pixels,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return source
+        }
+        ctx.interpolationQuality = .high
+        let nsContext = NSGraphicsContext(cgContext: ctx, flipped: false)
+        let previous = NSGraphicsContext.current
+        NSGraphicsContext.current = nsContext
+        source.draw(
+            in: NSRect(x: 0, y: 0, width: pixels, height: pixels),
+            from: .zero,
+            operation: .copy,
+            fraction: 1
+        )
+        NSGraphicsContext.current = previous
+        guard let cgImage = ctx.makeImage() else { return source }
+        return NSImage(cgImage: cgImage, size: NSSize(width: pointSize, height: pointSize))
+    }
+
     private static var sourceOptions: CFDictionary {
         [kCGImageSourceShouldCache: false] as CFDictionary
     }

@@ -190,7 +190,7 @@ final class CaptureCoordinator {
     @discardableResult
     private func performCaptureText() async -> CaptureTextOutcome {
         guard ScreenRecordingManager.ensureScreenCapturePermission(to: "capture text") else { return .cancelled }
-        ImageTextWarmUp.shared.start()
+        if !VisionWorker.shouldUseSubprocess { ImageTextWarmUp.shared.start() }
         let delay = ScreendropPreferences.captureDelaySeconds
         var captured: URL?
         var area: CGRect?
@@ -212,13 +212,10 @@ final class CaptureCoordinator {
         let displayID = ActiveDisplayResolver.activeDisplayID(preferPointer: true)
         CaptureTextFeedbackPresenter.shared.showReading(displayID: displayID)
         // A table or a list keeps its shape; anything else is read line by line, as always.
-        var blocks: [CapturedTextBlock]?
-        // Text captured at 1× is read at 2×, off the main actor; the area, and so the scale, is unknown behind the
-        // system picker. Both readers below get this one image.
-        let readable = await Task.detached(priority: .userInitiated) { [area] in
-            CapturedDocumentText.readableImage(at: url, area: area)
-        }.value
-        if let readable { blocks = await CapturedDocumentText.structuredBlocks(in: readable) }
+        // Text captured at 1× is read at 2× inside the worker; the area, and so the scale, is unknown behind the
+        // system picker.
+        let capturedResult = await CapturedDocumentText.captureText(at: url, area: area)
+        var blocks = capturedResult.blocks
         // Paragraphs rather than the screen's lines, unless the user keeps them (Settings › Screenshots).
         let keepsLines = ScreendropPreferences.captureTextKeepsLineBreaks
         if !keepsLines { blocks = blocks.map(CaptureTextParagraphs.reflowed) }
@@ -226,8 +223,7 @@ final class CaptureCoordinator {
         if let blocks {
             text = CapturedDocumentText.plainText(blocks)
         } else {
-            let read = if let readable { await ImageTextRecognizer.recognizeText(in: readable) } else { await ImageTextRecognizer.recognizeText(at: url) }
-            guard let read else {
+            guard let read = capturedResult.plainText else {
                 CaptureTextFeedbackPresenter.shared.showRecognitionFailed(displayID: displayID)
                 return .recognitionFailed
             }

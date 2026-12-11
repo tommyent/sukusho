@@ -381,6 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         QuitHold.log.notice("applicationWillTerminate begins")
+        VisionWorkerClient.shared.terminateImmediately()
         AgentAccess.shared.stop()
         AppRelaunch.reopenIfRequested()
         QuitHold.log.notice("applicationWillTerminate ends")

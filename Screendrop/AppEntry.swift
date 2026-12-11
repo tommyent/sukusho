@@ -6,6 +6,10 @@ import SwiftUI
 @main
 enum AppEntry {
     static func main() {
+        if CommandLine.arguments.contains(VisionWorker.launchFlag) {
+            VisionWorkerServer.run()
+            return
+        }
         importFromScreendrop()
         ScreendropApp.main()
     }

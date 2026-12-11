@@ -162,6 +162,7 @@ final class CommandPalettePresenter {
 
     func show(over window: NSWindow, start: PaletteStep = .commands) {
         close(refocus: false)
+        if !ClipboardHistoryModel.shared.hasLoaded { ClipboardHistoryModel.shared.refresh() }
         let host = AppCommandPaletteHost(context: context(for: window), windowTitle: window.title.isEmpty ? nil : window.title,
                                          window: window)
         let model = CommandPaletteModel(host: host, start: start)

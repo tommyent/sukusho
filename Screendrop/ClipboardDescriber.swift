@@ -53,9 +53,8 @@ final class ClipboardDescriber {
             // A copy of a capture keeps the capture's name: its text is read, for search, but the model isn't asked.
             guard describes, entry.capture == nil, !entry.isDescribed else { return }
             let paragraphs = (text ?? "").split(separator: "\n").map(String.init)
-            let image = await Self.decode(url, maxSize: 1280)
             let outcome = await Task.detached(priority: .background) {
-                await CaptureIntelligence.describe(paragraphs: paragraphs, transcript: nil, source: source, isVideo: false, image: image)
+                await CaptureIntelligence.describe(paragraphs: paragraphs, transcript: nil, source: source, isVideo: false, imageURL: url, maxImageSize: 1280)
             }.value
             switch outcome {
             case .later:
@@ -69,6 +68,15 @@ final class ClipboardDescriber {
 
     /// The image's text as paragraphs, one per line, capped; "" when it has none, nil when Vision failed.
     nonisolated private static func readText(at url: URL) async -> String? {
+        if VisionWorker.shouldUseSubprocess {
+            guard case .lines(let workerLines) = await VisionWorkerClient.shared.send(
+                .recognizeLines(filePath: url.path, maxPixelSize: 2560, tiled: false)
+            ), let workerLines else {
+                return nil
+            }
+            let text = CaptureReadableText.paragraphs(from: workerLines.map(\.captureTextLine)).joined(separator: "\n")
+            return String(text.prefix(4000))
+        }
         guard let image = await decode(url, maxSize: 2560) else { return nil }
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .background).async {

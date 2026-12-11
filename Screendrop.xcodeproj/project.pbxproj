@@ -63,6 +63,10 @@
 		AF2200000000000000000001 /* Screendrop/RecordingRedaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF2200000000000000000011 /* Screendrop/RecordingRedaction.swift */; };
 		AF0200000000000000000001 /* Screendrop/UnsplashAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF0200000000000000000002 /* Screendrop/UnsplashAPI.swift */; };
 		AF0100000000000000000001 /* Screendrop/ImageTextWarmUp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF0100000000000000000002 /* Screendrop/ImageTextWarmUp.swift */; };
+		AF0100000000000000000011 /* Screendrop/VisionWorker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF0100000000000000000012 /* Screendrop/VisionWorker.swift */; };
+		AF0100000000000000000013 /* Screendrop/ImageTextRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF0100000000000000000014 /* Screendrop/ImageTextRecognizer.swift */; };
+		AF0100000000000000000015 /* Screendrop/SmartRedactionRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF0100000000000000000016 /* Screendrop/SmartRedactionRecognizer.swift */; };
+		AF0100000000000000000017 /* Screendrop/CaptureIntelligence.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF0100000000000000000018 /* Screendrop/CaptureIntelligence.swift */; };
 		AF0F00000000000000000001 /* Screendrop/RecordingMicrophoneLevel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF0F00000000000000000002 /* Screendrop/RecordingMicrophoneLevel.swift */; };
 		AC7700000000000000000001 /* ScrollingCaptureTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC7700000000000000000002 /* ScrollingCaptureTrace.swift */; };
 		AC9900000000000000000001 /* ScrollingCaptureOffsetEstimator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC9900000000000000000002 /* ScrollingCaptureOffsetEstimator.swift */; };
@@ -324,6 +328,10 @@
 		AF2200000000000000000011 /* Screendrop/RecordingRedaction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/RecordingRedaction.swift; sourceTree = SOURCE_ROOT; };
 		AF0200000000000000000002 /* Screendrop/UnsplashAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/UnsplashAPI.swift; sourceTree = SOURCE_ROOT; };
 		AF0100000000000000000002 /* Screendrop/ImageTextWarmUp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ImageTextWarmUp.swift; sourceTree = SOURCE_ROOT; };
+		AF0100000000000000000012 /* Screendrop/VisionWorker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/VisionWorker.swift; sourceTree = SOURCE_ROOT; };
+		AF0100000000000000000014 /* Screendrop/ImageTextRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ImageTextRecognizer.swift; sourceTree = SOURCE_ROOT; };
+		AF0100000000000000000016 /* Screendrop/SmartRedactionRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/SmartRedactionRecognizer.swift; sourceTree = SOURCE_ROOT; };
+		AF0100000000000000000018 /* Screendrop/CaptureIntelligence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/CaptureIntelligence.swift; sourceTree = SOURCE_ROOT; };
 		AF0F00000000000000000002 /* Screendrop/RecordingMicrophoneLevel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/RecordingMicrophoneLevel.swift; sourceTree = SOURCE_ROOT; };
 		AC7700000000000000000002 /* ScrollingCaptureTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ScrollingCaptureTrace.swift; sourceTree = SOURCE_ROOT; };
 		AC9900000000000000000002 /* ScrollingCaptureOffsetEstimator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ScrollingCaptureOffsetEstimator.swift; sourceTree = SOURCE_ROOT; };
@@ -635,6 +643,10 @@
 				AF140000000000000000000A /* Screendrop/RecordingChapter.swift */,
 				AF0200000000000000000002 /* Screendrop/UnsplashAPI.swift */,
 				AF0100000000000000000002 /* Screendrop/ImageTextWarmUp.swift */,
+				AF0100000000000000000012 /* Screendrop/VisionWorker.swift */,
+				AF0100000000000000000014 /* Screendrop/ImageTextRecognizer.swift */,
+				AF0100000000000000000016 /* Screendrop/SmartRedactionRecognizer.swift */,
+				AF0100000000000000000018 /* Screendrop/CaptureIntelligence.swift */,
 				AF0F00000000000000000002 /* Screendrop/RecordingMicrophoneLevel.swift */,
 				AA6200000000000000000011 /* Screendrop/ScreenshotHistoryMetadata.swift */,
 				C77100000000000000004011 /* Screendrop/ClipboardFiles.swift */,
@@ -968,6 +980,10 @@
 				AF1400000000000000000004 /* Screendrop/RecordingProject.swift in Sources */,
 				AF0200000000000000000001 /* Screendrop/UnsplashAPI.swift in Sources */,
 				AF0100000000000000000001 /* Screendrop/ImageTextWarmUp.swift in Sources */,
+				AF0100000000000000000011 /* Screendrop/VisionWorker.swift in Sources */,
+				AF0100000000000000000013 /* Screendrop/ImageTextRecognizer.swift in Sources */,
+				AF0100000000000000000015 /* Screendrop/SmartRedactionRecognizer.swift in Sources */,
+				AF0100000000000000000017 /* Screendrop/CaptureIntelligence.swift in Sources */,
 				AF0F00000000000000000001 /* Screendrop/RecordingMicrophoneLevel.swift in Sources */,
 				AA6200000000000000000001 /* Screendrop/ScreenshotHistoryMetadata.swift in Sources */,
 				C77100000000000000004001 /* Screendrop/ClipboardFiles.swift in Sources */,

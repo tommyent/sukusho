@@ -118,7 +118,33 @@ nonisolated enum CapturedDocumentText {
         return readable(image, pixelsPerPoint: CGFloat(image.width) / area.width)
     }
 
+    /// Runs Capture Text end-to-end (decoding, 1× upscaling, document-block detection, and plain-text fallback).
+    /// Routes through `VisionWorkerClient` in the app so `CIContext`, `RecognizeDocumentsRequest`, and
+    /// `VNRecognizeTextRequest` never remain resident in `Sukusho.app`.
+    static func captureText(at url: URL, area: CGRect?) async -> (blocks: [CapturedTextBlock]?, plainText: String?) {
+        if VisionWorker.shouldUseSubprocess {
+            if case .captureText(let blocks, let plainText) = await VisionWorkerClient.shared.send(
+                .captureText(filePath: url.path, area: area.map(VisionWorkerRect.init))
+            ) {
+                return (blocks?.map(\.capturedTextBlock), plainText)
+            }
+            return (nil, nil)
+        }
+        let readable = await Task.detached(priority: .userInitiated) {
+            Self.readableImage(at: url, area: area)
+        }.value
+        if let readable, let blocks = await structuredBlocksInProcess(in: readable) {
+            return (blocks, nil)
+        }
+        let read = if let readable { await ImageTextRecognizer.recognizeText(in: readable) } else { await ImageTextRecognizer.recognizeText(at: url) }
+        return (nil, read)
+    }
+
     static func structuredBlocks(in image: CGImage) async -> [CapturedTextBlock]? {
+        await structuredBlocksInProcess(in: image)
+    }
+
+    static func structuredBlocksInProcess(in image: CGImage) async -> [CapturedTextBlock]? {
         guard let document = try? await RecognizeDocumentsRequest().perform(on: image).first?.document,
               !document.tables.isEmpty || !document.lists.isEmpty else { return nil }
         var placed: [Placed] = []

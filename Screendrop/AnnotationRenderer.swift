@@ -78,6 +78,12 @@ enum AnnotationRenderer {
         return destinationURL
     }
 
+    nonisolated static func clearCaches() {
+        ciContext.clearCaches()
+        AnnotationMockupEffectsRenderer.clearCaches()
+        AnnoShapeDrawing.clearCaches()
+    }
+
     nonisolated static func render(
         sourceURL: URL,
         shapes: [AnnoShape],
@@ -90,9 +96,7 @@ enum AnnotationRenderer {
         let stagingURL = try ScreenshotFileActions.stagingURL(from: sourceURL, to: destinationURL)
         defer { try? FileManager.default.removeItem(at: stagingURL) }
         defer {
-            ciContext.clearCaches()
-            AnnotationMockupEffectsRenderer.clearCaches()
-            AnnoShapeDrawing.clearCaches()
+            clearCaches()
         }
 
         try autoreleasepool {

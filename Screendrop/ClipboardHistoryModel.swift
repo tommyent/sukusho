@@ -36,7 +36,6 @@ final class ClipboardHistoryModel {
     private(set) var popupOpenings = 0
     let feedback = ActionFeedback(duration: ActionFeedback.textDuration)
 
-    @ObservationIgnored private var loaded: [ClipboardEntry] = []
     @ObservationIgnored private var captures: [LinkedCapture] = []
     @ObservationIgnored private var watchesCaptures = false
     @ObservationIgnored private var appNames: [String: String] = [:]
@@ -50,13 +49,18 @@ final class ClipboardHistoryModel {
 
     private var store: ClipboardHistoryStore? { ClipboardMonitor.shared.store }
 
+    /// True while any window or popup can show clipboard entries or sidebar counts.
+    private var hasActiveUI: Bool {
+        !AppActivationPolicy.isIdle || ClipboardPopupPresenter.shared.isVisible || isShown
+    }
+
     func refresh() {
-        if !watchesCaptures {
+        let activeUI = hasActiveUI
+        if activeUI && !watchesCaptures {
             watchesCaptures = true
             watchCaptures()
         }
         guard let store else {
-            loaded = []
             entries = []
             hasLoaded = true
             return
@@ -64,17 +68,45 @@ final class ClipboardHistoryModel {
         loading?.cancel()
         loading = Task {
             do {
-                let loaded = try await store.entries(limit: 3000, includeArchive: true)
+                let fetched = try await store.entries(limit: 3000, includeArchive: true)
                 guard !Task.isCancelled else { return }
-                self.loaded = presented(loaded)
-                relink()
-                // Linked, so it leaves copies of Library captures alone.
-                ClipboardDescriber.shared.update(ClipboardList.linked(loaded, to: captures), store: store)
+                if hasActiveUI {
+                    if !watchesCaptures {
+                        watchesCaptures = true
+                        watchCaptures()
+                    }
+                    let linked = ClipboardList.linked(presented(fetched), to: captures)
+                    if linked != entries {
+                        entries = linked
+                        contentRevision &+= 1
+                    }
+                    hasLoaded = true
+                    // Linked, so it leaves copies of Library captures alone.
+                    ClipboardDescriber.shared.update(linked, store: store)
+                } else {
+                    // Keep idle memory flat while still letting background OCR/Intelligence describe new copies.
+                    let linked = ClipboardList.linked(fetched, to: libraryCaptures())
+                    ClipboardDescriber.shared.update(linked, store: store)
+                }
             } catch {
                 logger.error("Clipboard history can't be read: \(String(describing: error), privacy: .public)")
+                if hasActiveUI { hasLoaded = true }
             }
-            hasLoaded = true
         }
+    }
+
+    /// Drops resident clipboard arrays and rasterized icons once no window or popup is open.
+    /// Next open reloads from local SQLite in a few milliseconds.
+    func trimWhenIdle() {
+        guard !hasActiveUI else { return }
+        loading?.cancel()
+        loading = nil
+        watchesCaptures = false
+        entries = []
+        savedCaptures = []
+        captures = []
+        appIcons = [:]
+        hasLoaded = false
     }
 
     /// Apply the intelligence preference without changing stored descriptions.
@@ -133,6 +165,7 @@ final class ClipboardHistoryModel {
 
     /// Reads the captures, and again each time they change; one watch at a time.
     private func watchCaptures() {
+        guard watchesCaptures else { return }
         let (links, saved) = withObservationTracking { (libraryCaptures(), savedCaptureRows()) } onChange: {
             Task { @MainActor in ClipboardHistoryModel.shared.watchCaptures() }
         }
@@ -142,7 +175,8 @@ final class ClipboardHistoryModel {
     }
 
     private func relink() {
-        let updated = ClipboardList.linked(loaded, to: captures)
+        guard !entries.isEmpty else { return }
+        let updated = ClipboardList.linked(entries, to: captures)
         if updated != entries {
             entries = updated
             contentRevision &+= 1
@@ -200,11 +234,16 @@ final class ClipboardHistoryModel {
         // Cached first: every Library card asks, as it scrolls in.
         if let icon = appIcons[bundleID] { return icon }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
-        let bundle = Bundle(url: url)
-        let file = bundle?.object(forInfoDictionaryKey: "CFBundleIconFile") as? String
-        let resource = file.flatMap { bundle?.url(forResource: ($0 as NSString).deletingPathExtension, withExtension: "icns") }
-        let icon = resource.flatMap(NSImage.init(contentsOf:))
-            ?? NSWorkspace.shared.icon(forFile: url.path)
+        // Rasterize once at 64x64 px (32pt @2x) inside an autoreleasepool so the multi-resolution
+        // .icns NSImage, CGImageSource, and PNGReadPlugin are freed immediately instead of staying resident.
+        let icon: NSImage = autoreleasepool {
+            let bundle = Bundle(url: url)
+            let file = bundle?.object(forInfoDictionaryKey: "CFBundleIconFile") as? String
+            let resource = file.flatMap { bundle?.url(forResource: ($0 as NSString).deletingPathExtension, withExtension: "icns") }
+            let raw = resource.flatMap(NSImage.init(contentsOf:))
+                ?? NSWorkspace.shared.icon(forFile: url.path)
+            return ScreenshotImageLoader.rasterizedIcon(raw, pointSize: 32)
+        }
         appIcons[bundleID] = icon
         return icon
     }

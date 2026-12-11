@@ -15,12 +15,30 @@ enum ImageTextRecognizer {
     /// joined by newlines in reading order. Returns an empty string when
     /// nothing is found, or nil if the image could not be read.
     static func recognizeText(at url: URL) async -> String? {
-        await read { ScreenshotImageLoader.uprightImage(at: url) }
+        if VisionWorker.shouldUseSubprocess {
+            if case .lines(let lines) = await VisionWorkerClient.shared.send(
+                .recognizeLines(filePath: url.path, maxPixelSize: nil, tiled: false)
+            ), let lines {
+                return lines.map(\.text).joined(separator: "\n")
+            }
+            return nil
+        }
+        return await read { ScreenshotImageLoader.uprightImage(at: url) }
     }
 
     /// The same for an image already prepared, such as Capture Text's 2× read (`CapturedDocumentText.readable`).
     static func recognizeText(in image: CGImage) async -> String? {
-        await read { image }
+        if VisionWorker.shouldUseSubprocess {
+            guard let tempURL = VisionWorker.writeTemporaryPNG(image) else { return nil }
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            if case .lines(let lines) = await VisionWorkerClient.shared.send(
+                .recognizeLines(filePath: tempURL.path, maxPixelSize: nil, tiled: false)
+            ), let lines {
+                return lines.map(\.text).joined(separator: "\n")
+            }
+            return nil
+        }
+        return await read { image }
     }
 
     private static func read(_ load: @escaping @Sendable () -> CGImage?) async -> String? {
@@ -49,14 +67,20 @@ enum ImageTextRecognizer {
         }
     }
 
-    /// The lines in an image, in reading order. Run off the main thread and cooperative pool.
-    nonisolated static func recognizeLines(in image: CGImage) throws -> [CaptureTextLine] {
+    /// The lines in an image, in reading order. Runs in-process; call from the worker subprocess
+    /// or off the main thread and cooperative pool in unit tests.
+    nonisolated static func recognizeLinesInProcess(in image: CGImage) throws -> [CaptureTextLine] {
         try observations(in: image).compactMap { observation in
             guard let text = observation.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines),
                   !text.isEmpty else { return nil }
             let box = observation.boundingBox
             return CaptureTextLine(text: text, box: CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height))
         }
+    }
+
+    /// The lines in an image, in reading order. Run off the main thread and cooperative pool.
+    nonisolated static func recognizeLines(in image: CGImage) throws -> [CaptureTextLine] {
+        try recognizeLinesInProcess(in: image)
     }
 
     /// Vision returns observations in no documented order, which scrambles

@@ -1246,9 +1246,14 @@ enum CloudThumbnails {
     // long lists of large screenshots get slow.
     private static let cache: NSCache<NSURL, CGImage> = {
         let cache = NSCache<NSURL, CGImage>()
-        cache.countLimit = 160
+        cache.countLimit = 96
+        cache.totalCostLimit = 32 * 1024 * 1024
         return cache
     }()
+
+    static func removeAll() {
+        cache.removeAllObjects()
+    }
 
     static func image(at url: URL, owner: (workerBase: String, token: String)?) async -> CGImage? {
         let request = CloudUploadList.mediaRequest(url, workerBase: owner?.workerBase, token: owner?.token)
@@ -1266,8 +1271,10 @@ enum CloudThumbnails {
         if let image = cache.object(forKey: url as NSURL) { return image }
         let load = Task.detached(priority: .utility) { () -> CGImage? in
             try? await CloudTransport.download(for: request, limit: limit, destinations: destinations, budget: CloudTransport.thumbnails) { file, response in
-                guard response.statusCode == 200, let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+                guard response.statusCode == 200,
+                      let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
                 return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceShouldCache: false,
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceCreateThumbnailWithTransform: true,
                     kCGImageSourceThumbnailMaxPixelSize: pixels,
@@ -1277,7 +1284,7 @@ enum CloudThumbnails {
         let image = await withTaskCancellationHandler {
             await load.value
         } onCancel: { load.cancel() }
-        if let image { cache.setObject(image, forKey: url as NSURL) }
+        if let image { cache.setObject(image, forKey: url as NSURL, cost: image.bytesPerRow * image.height) }
         return image
     }
 
@@ -1288,7 +1295,7 @@ enum CloudThumbnails {
         let request = QLThumbnailGenerator.Request(fileAt: file, size: CGSize(width: 320, height: 320),
                                                    scale: 2, representationTypes: .thumbnail)
         guard let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).cgImage else { return nil }
-        cache.setObject(image, forKey: file as NSURL)
+        cache.setObject(image, forKey: file as NSURL, cost: image.bytesPerRow * image.height)
         return image
     }
 }

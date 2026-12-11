@@ -4,6 +4,7 @@
 //
 
 import AppKit
+import Darwin
 
 /// Manages the app's activation policy so that regular windows (annotation
 /// editor, settings) show the Dock icon and appear in Cmd-Tab.  Uses
@@ -11,11 +12,17 @@ import AppKit
 @MainActor
 enum AppActivationPolicy {
     private static var activeWindowCount = 0
+    private static var idleTrimTask: Task<Void, Never>?
+
+    /// True when no regular app windows (Library, editors, Settings) are open.
+    static var isIdle: Bool { activeWindowCount == 0 }
 
     /// Call when a regular window (annotation editor, video editor, settings, etc.) appears.
     /// Pass `hidePreview: true` for editing flows launched from the preview panel,
     /// and `activate: false` to show the Dock icon without taking focus.
     static func enter(hidePreview: Bool = false, activate: Bool = true) {
+        idleTrimTask?.cancel()
+        idleTrimTask = nil
         activeWindowCount += 1
         if hidePreview {
             // The overlay stays on screen but tucks into the peek tab so it
@@ -42,6 +49,35 @@ enum AppActivationPolicy {
         Task { @MainActor in
             guard activeWindowCount == 0 else { return }
             NSApp.setActivationPolicy(.accessory)
+        }
+        scheduleIdleTrim()
+    }
+
+    /// Releases transient caches and asks libmalloc to return empty pages to macOS
+    /// once no regular windows or popups are visible. Cancelled immediately if a window opens.
+    static func scheduleIdleTrim() {
+        guard activeWindowCount == 0 else { return }
+        idleTrimTask?.cancel()
+        idleTrimTask = Task { @MainActor in
+            await CaptureLibraryThumbnails.shared.removeAll()
+            CloudThumbnails.removeAll()
+            RedactionImageProcessor.removeAllCachedPreviewImages()
+            AnnotationRenderer.clearCaches()
+            URLCache.shared.removeAllCachedResponses()
+
+            do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+            guard activeWindowCount == 0 else { return }
+            ClipboardHistoryModel.shared.trimWhenIdle()
+            await Task.detached(priority: .utility) {
+                Darwin.malloc_zone_pressure_relief(nil, 0)
+            }.value
+
+            // Second pass after AppKit/SwiftUI deferred window teardown finishes.
+            do { try await Task.sleep(for: .milliseconds(2500)) } catch { return }
+            guard activeWindowCount == 0 else { return }
+            await Task.detached(priority: .utility) {
+                Darwin.malloc_zone_pressure_relief(nil, 0)
+            }.value
         }
     }
 }

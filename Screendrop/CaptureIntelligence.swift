@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import FoundationModels
+import ImageIO
 
 /// Asks Apple's on-device model for a short title, a category and a few
 /// keywords for one capture whose text has been read. It runs on this Mac;
@@ -42,7 +43,48 @@ nonisolated enum CaptureIntelligence {
     }
 
     static func describe(paragraphs: [String], transcript: String?, source: CaptureSource?, isVideo: Bool,
+                         imageURL: URL?, maxImageSize: Int = 1280) async -> Outcome {
+        if VisionWorker.shouldUseSubprocess {
+            if case .described(let insight, let retryLater) = await VisionWorkerClient.shared.send(
+                .describe(
+                    paragraphs: paragraphs,
+                    transcript: transcript,
+                    source: source,
+                    isVideo: isVideo,
+                    imagePath: imageURL?.path,
+                    maxImageSize: maxImageSize
+                )
+            ) {
+                if retryLater { return .later }
+                if let insight { return .insight(insight) }
+            }
+            return .later
+        }
+        let image: CGImage? = imageURL.flatMap { url in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceShouldCache: false,
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxImageSize,
+            ] as CFDictionary)
+        }
+        return await describeInProcess(paragraphs: paragraphs, transcript: transcript, source: source, isVideo: isVideo, image: image)
+    }
+
+    static func describe(paragraphs: [String], transcript: String?, source: CaptureSource?, isVideo: Bool,
                          image: CGImage?) async -> Outcome {
+        if VisionWorker.shouldUseSubprocess {
+            let tempURL = image.flatMap(VisionWorker.writeTemporaryPNG)
+            defer { if let tempURL { try? FileManager.default.removeItem(at: tempURL) } }
+            return await describe(paragraphs: paragraphs, transcript: transcript, source: source, isVideo: isVideo,
+                                  imageURL: tempURL, maxImageSize: 1280)
+        }
+        return await describeInProcess(paragraphs: paragraphs, transcript: transcript, source: source, isVideo: isVideo, image: image)
+    }
+
+    static func describeInProcess(paragraphs: [String], transcript: String?, source: CaptureSource?, isVideo: Bool,
+                                  image: CGImage?) async -> Outcome {
         let prompt = prompt(paragraphs: paragraphs, transcript: transcript, source: source, isVideo: isVideo)
         let seen = canSee ? image : nil
         let lines = paragraphs + [source?.windowTitle, transcript].compactMap { $0 }
