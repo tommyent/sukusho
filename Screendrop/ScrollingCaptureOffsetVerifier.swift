@@ -643,6 +643,25 @@ nonisolated enum ScrollingCaptureMotionDetector {
         } }
         guard !tightened.isEmpty else { return [] }
 
+        // At offset 0, a rect narrower than the usable width that spans the entire scrolling band
+        // vertically (`edges.top..<(height - edges.bottom)`) is a moved content column beside a
+        // pinned sidebar or static rail, never a localized playing video at rest.
+        if offset == 0 {
+            let edges = last.withUnsafeBytes { old in new.withUnsafeBytes { now in
+                ScrollingCaptureOffsetVerifier.unmovedEdges(height: height) { y in
+                    memcmp(now.baseAddress! + y * width * 4, old.baseAddress! + y * width * 4, usable * 4) == 0
+                }
+            } }
+            let bandLower = edges.top, bandUpper = height - edges.bottom
+            tightened.removeAll { rect in
+                let touchesFrameEdge = rect.x.lowerBound == 0 || rect.x.upperBound == usable
+                    || rect.y.lowerBound == 0 || rect.y.upperBound == height
+                return touchesFrameEdge && rect.x.count < usable
+                    && rect.y.lowerBound <= bandLower && rect.y.upperBound >= bandUpper
+            }
+            guard !tightened.isEmpty else { return [] }
+        }
+
         let totalArea = tightened.reduce(0) { $0 + $1.area }
         let overlapArea = usable * (validUpper - validLower)
         guard totalArea > 0, Double(totalArea) / Double(overlapArea) < maximumMaskedFraction else { return [] }

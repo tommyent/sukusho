@@ -132,6 +132,31 @@ actor ScrollingCaptureFrameStitcher {
             lastWasUpward = wasUpward
             return (apply(found, to: frame, oldLastSel: lastSel, frameSel: frameSel, allowUpward: allowUpward), candidate)
         }
+        // Never let a stale mask lock out recovery: if masked matching refused the frame, retry
+        // unmasked before running any rescues so normal scrolling or scroll-back always recovers.
+        if !activeMotionRects.isEmpty {
+            let plainCandidate = ScrollingCaptureOffsetEstimator.candidate(from: lastSel, to: frameSel,
+                width: width, height: selHeight, ignoredTrailingColumns: ignoredTrailingColumns)
+            lastWasUpward = wasUpward
+            let plainPlacement = placeSelection(frame, lastSel: lastSel, frameSel: frameSel, selHeight: selHeight,
+                                                candidate: plainCandidate?.offset,
+                                                alternatives: plainCandidate?.alternatives ?? [],
+                                                bands: plainCandidate?.bands ?? [], allowUpward: allowUpward,
+                                                maskedRects: [])
+            if plainPlacement != .skipped {
+                return (plainPlacement, plainCandidate)
+            }
+            if let plainFallback = ScrollingCaptureOffsetVerifier.uniqueLineUpCandidate(from: lastSel, to: frameSel,
+                   width: width, height: selHeight, ignoredTrailingColumns: ignoredTrailingColumns),
+               let found = ScrollingCaptureOffsetVerifier.verifiedOffset(candidates: [plainFallback],
+                   votes: plainCandidate?.bands ?? [], from: lastSel, to: frameSel, width: width, height: selHeight,
+                   ignoredTrailingColumns: ignoredTrailingColumns),
+               found.offset != 0, abs(found.offset - plainFallback) <= ScrollingCaptureOffsetVerifier.search {
+                lastWasUpward = wasUpward
+                return (apply(found, to: frame, oldLastSel: lastSel, frameSel: frameSel, allowUpward: allowUpward),
+                        plainCandidate)
+            }
+        }
         // If a prior stationary frame left a tentative full-band mask, try verifying a non-zero
         // scroll against `lastSel` with it (never offset 0, so a sticky-chrome jump still refuses).
         if !tentativeMotionRects.isEmpty {
@@ -238,7 +263,7 @@ actor ScrollingCaptureFrameStitcher {
                     - ScrollingCaptureOffsetVerifier.minimumMatchedRows
                 if found.offset > 0 && found.offset > maxSafeStep {
                     previousSkipped = frameSel
-                    return (.skipped, ScrollingCaptureOffsetEstimator.Candidate(offset: found.offset, bandsAgree: true))
+                    return (.skipped, ScrollingCaptureOffsetEstimator.Candidate(offset: found.offset, bandsAgree: false))
                 }
                 lastWasUpward = wasUpward
                 let expPlacement = apply(found, to: frame, oldLastSel: lastSel, frameSel: frameSel, allowUpward: allowUpward)
@@ -344,9 +369,14 @@ actor ScrollingCaptureFrameStitcher {
             appended.append(contentsOf: frame[((cut - k) * rowBytes)..<(cut * rowBytes)])
             lastStep = k
         }
-        updateMotionAndStamps(oldLastSel: oldLastSel ?? selectionPixels(of: oldLast),
-                              frameSel: frameSel ?? selectionPixels(of: frame),
-                              offset: k, hadDisagreement: found.hadDisagreement, predetected: detectedMotion)
+        if found.sidesOnly {
+            // Never arm a motion mask from a sides-only 0 (pinned sidebar matched while content moved).
+            activeMotionRects = []
+        } else {
+            updateMotionAndStamps(oldLastSel: oldLastSel ?? selectionPixels(of: oldLast),
+                                  frameSel: frameSel ?? selectionPixels(of: frame),
+                                  offset: k, hadDisagreement: found.hadDisagreement, predetected: detectedMotion)
+        }
         return k > 0 ? .appended(k) : .redrawn
     }
 

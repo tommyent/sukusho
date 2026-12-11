@@ -1248,4 +1248,107 @@ private final class OffsetFixtureBundle: NSObject {}
         #expect(await okStitcher.add(frame(top: 200)).placement == .appended(200))
         #expect(await okStitcher.stitchedHeight == 600)
     }
+
+    @Test("A jump beside a static rail with an animated block stays skipped and recovers when scrolling back")
+    func jumpBesideAnimatedRailDoesNotLockRedrawn() async throws {
+        // Opus review 4 finding 1 (R & B): sticky header 0..<40 (selection 40..<440 in 500-row window),
+        // scrolling content x = 0..<110, rail x = 140..<190 with animated block at rows 100..<240 and
+        // static list at 260..<420. A jump from 120 to 470 must stay skipped (not lock into redrawn)
+        // and scrolling back must recover.
+        let width = 200, height = 500
+        func frame(top: Int, tick: Int) -> [UInt8] {
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let i = (y * width + x) * 4
+                    if y < 40 {
+                        let v = UInt8(truncatingIfNeeded: y &* 13 &+ x &* 5)
+                        pixels[i] = v; pixels[i + 1] = v; pixels[i + 2] = v
+                    } else if x < 110 {
+                        let row = top + (y - 40)
+                        let stride = (row % 11) + 3, hi = row / 256
+                        pixels[i] = UInt8(truncatingIfNeeded: row &* 31 &+ x &* stride &+ hi &* 71)
+                        pixels[i + 1] = UInt8(truncatingIfNeeded: (row &* 17 ^ (x &* 13)) &+ hi &* 113)
+                        pixels[i + 2] = UInt8(truncatingIfNeeded: row &* 43 &+ x &* (stride + 2) &+ hi &* 29)
+                    } else if (140..<190).contains(x), (100..<240).contains(y) {
+                        pixels[i] = UInt8(truncatingIfNeeded: tick &* 41 &+ x)
+                        pixels[i + 1] = UInt8(truncatingIfNeeded: tick &* 29 &+ y)
+                        pixels[i + 2] = 200
+                    } else if (140..<190).contains(x), (260..<420).contains(y) {
+                        let stride = (y % 7) + 3
+                        pixels[i] = UInt8(truncatingIfNeeded: y &* 23 &+ x &* stride)
+                        pixels[i + 1] = UInt8(truncatingIfNeeded: y &* 19 ^ x)
+                        pixels[i + 2] = 120
+                    }
+                }
+            }
+            return pixels
+        }
+        let stitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: frame(top: 0, tick: 0),
+                                                                  width: width, height: height, outputRows: 40..<440,
+                                                                  ignoredTrailingColumns: 0))
+        var tick = 1
+        for top in [40, 80, 120] {
+            #expect(await stitcher.add(frame(top: top, tick: tick)).placement == .appended(40))
+            tick += 1
+        }
+        // Jump past overlap: must stay skipped, never redrawn!
+        for top in [470, 510, 550, 590, 630] {
+            #expect(await stitcher.add(frame(top: top, tick: tick)).placement == .skipped)
+            tick += 1
+        }
+        // Scroll back into overlap and continue: must recover and grow!
+        #expect(await stitcher.add(frame(top: 160, tick: tick)).placement == .appended(40))
+        tick += 1
+        #expect(await stitcher.add(frame(top: 200, tick: tick)).placement == .appended(40))
+        #expect(await stitcher.stitchedHeight == 400 + 200)
+    }
+
+    @Test("Docs page with pinned nav and sticky header recovers after a large jump instead of locking out")
+    func docsNavAndStickyHeaderRecoversAfterJump() async throws {
+        // Opus review 4 finding 2 (D & B): pinned nav x = 0..<60, sticky header rows 40..<80
+        // (selection 40..<440 in 500-row window), scrolling content x = 80..<200.
+        // After a jump past overlap, continuing to scroll must keep growing rather than locking skipped.
+        let width = 200, height = 500
+        func frame(top: Int) -> [UInt8] {
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let row: Int
+                    if y < 80 {
+                        row = 9000 + y
+                    } else if x < 60 {
+                        row = 7000 + y
+                    } else if x >= 80 {
+                        row = top + y
+                    } else {
+                        continue
+                    }
+                    let stride = (row % 11) + 3, hi = row / 256
+                    let i = (y * width + x) * 4
+                    pixels[i] = UInt8(truncatingIfNeeded: row &* 31 &+ x &* stride &+ hi &* 71)
+                    pixels[i + 1] = UInt8(truncatingIfNeeded: (row &* 17 ^ (x &* 13)) &+ hi &* 113)
+                    pixels[i + 2] = UInt8(truncatingIfNeeded: row &* 43 &+ x &* (stride + 2) &+ hi &* 29)
+                }
+            }
+            return pixels
+        }
+        let stitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: frame(top: 0),
+                                                                  width: width, height: height, outputRows: 40..<440,
+                                                                  ignoredTrailingColumns: 0))
+        for top in [40, 80, 120] {
+            #expect(await stitcher.add(frame(top: top)).placement == .appended(40))
+        }
+        // Jump past overlap, then continue scrolling in 40 px steps (or scroll back): must not lock out.
+        for top in [520, 560, 600, 640, 680] {
+            _ = await stitcher.add(frame(top: top))
+        }
+        // Scroll back into overlap with the current reference (either 120 or 560/600) and verify progress resumes.
+        let heightBefore = await stitcher.stitchedHeight
+        var grew = false
+        for top in [160, 200, 240, 720, 760] {
+            if case .appended(40) = await stitcher.add(frame(top: top)).placement { grew = true }
+        }
+        #expect(grew || heightBefore > 520, "docs page must keep growing or recover after a jump")
+    }
 }
