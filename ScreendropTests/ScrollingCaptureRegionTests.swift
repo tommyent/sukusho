@@ -136,4 +136,116 @@ import Testing
         #expect(matching(inFront: [CGRect(x: 0, y: 30, width: 1710, height: 1082)])
             == .init(rect: selection, reason: .frontNotTarget, obstacles: [0]))
     }
+
+    @Test("Window-clamped scrolling selection rejects desktop, ignores full-display overlays, and clamps half-height windows")
+    func windowClampedSelectionTargetsAndClamps() throws {
+        // 1440x900 display with 70 pt Dock at bottom and 25 pt menu bar at top (`visibleBounds` = y 70..<875).
+        // Half-height Chrome window at display top-left x 100..<1100, y 100..<550 -> view bottom-left y 350..<800.
+        let displaySize = CGSize(width: 1440, height: 900)
+        let visibleBounds = CGRect(x: 0, y: 70, width: 1440, height: 805)
+        let fullOverlay = (frame: CGRect(x: 0, y: 0, width: 1440, height: 900), isTarget: false)
+        let chromeTopLeft = (frame: CGRect(x: 100, y: 100, width: 1000, height: 450), isTarget: true)
+        let picker = ScrollingCaptureWindowSelection.fromDisplayTopLeft(
+            windows: [fullOverlay, chromeTopLeft],
+            displaySize: displaySize,
+            visibleBounds: visibleBounds
+        )
+
+        // Bare desktop outside Chrome returns nil (cannot scroll-capture outside a window).
+        #expect(picker.target(at: CGPoint(x: 50, y: 500)) == nil)
+        #expect(picker.target(at: CGPoint(x: 500, y: 200)) == nil)
+
+        // Pressing inside Chrome locks to Chrome's bounds, clear of the 8 pt bottom chrome (350 + 8 = 358).
+        let target = try #require(picker.target(at: CGPoint(x: 200, y: 720)))
+        #expect(target.bounds == CGRect(x: 100, y: 358, width: 1000, height: 442))
+
+        // Dragging past Chrome's right edge and far below Chrome's bottom clamps strictly inside Chrome.
+        let clamped = ScrollingCaptureWindowSelection.dragRect(
+            from: CGPoint(x: 200, y: 720),
+            to: CGPoint(x: 1400, y: 100),
+            in: target
+        )
+        #expect(!clamped.snappedToBottom)
+        #expect(clamped.rect == CGRect(x: 200, y: 358, width: 900, height: 362))
+    }
+
+    @Test("A horizontal drag snaps to the target window's bottom, while diagonal drags stay normal X-Y boxes")
+    func horizontalDragSnapsToWindowBottomAndRespectsObstacles() throws {
+        let displaySize = CGSize(width: 1440, height: 900)
+        let visibleBounds = CGRect(x: 0, y: 70, width: 1440, height: 805)
+        // Chrome runs behind the Dock (top-left y 30..<900 -> view y 0..<870; clamped to Dock at y 70).
+        // A small floating panel sits in front of Chrome at the bottom-right (top-left x 800..<1050, y 700..<820 -> view y 80..<200).
+        let obstacleTopLeft = (frame: CGRect(x: 800, y: 700, width: 250, height: 120), isTarget: false)
+        let chromeTopLeft = (frame: CGRect(x: 100, y: 30, width: 1100, height: 870), isTarget: true)
+        let picker = ScrollingCaptureWindowSelection.fromDisplayTopLeft(
+            windows: [obstacleTopLeft, chromeTopLeft],
+            displaySize: displaySize,
+            visibleBounds: visibleBounds
+        )
+        let target = try #require(picker.target(at: CGPoint(x: 200, y: 760)))
+        #expect(target.bounds == CGRect(x: 100, y: 70, width: 1100, height: 800))
+
+        // Horizontal swipe (dx = 500, slight upward wobble dy = 12) on the left side clears the obstacle and snaps to Dock (y = 70).
+        let horiz = ScrollingCaptureWindowSelection.dragRect(
+            from: CGPoint(x: 200, y: 760),
+            to: CGPoint(x: 700, y: 772),
+            in: target
+        )
+        #expect(horiz.snappedToBottom)
+        #expect(horiz.rect == CGRect(x: 200, y: 70, width: 500, height: 690))
+
+        // Horizontal swipe overlapping the floating panel's columns stops above the panel (y = 200).
+        let blocked = ScrollingCaptureWindowSelection.dragRect(
+            from: CGPoint(x: 600, y: 760),
+            to: CGPoint(x: 950, y: 750),
+            in: target
+        )
+        #expect(blocked.snappedToBottom)
+        #expect(blocked.rect == CGRect(x: 600, y: 200, width: 350, height: 560))
+
+        // Pulling down past the vertical threshold (dy = 40) switches to a normal X-Y box (for split panes / composers).
+        let vertical = ScrollingCaptureWindowSelection.dragRect(
+            from: CGPoint(x: 200, y: 760),
+            to: CGPoint(x: 700, y: 720),
+            in: target
+        )
+        #expect(!vertical.snappedToBottom)
+        #expect(vertical.rect == CGRect(x: 200, y: 720, width: 500, height: 40))
+
+        // A 45-degree short diagonal drag (dx = 25, dy = 22) does NOT prematurely snap to the bottom.
+        let diag = ScrollingCaptureWindowSelection.dragRect(
+            from: CGPoint(x: 200, y: 760),
+            to: CGPoint(x: 225, y: 738),
+            in: target
+        )
+        #expect(!diag.snappedToBottom)
+        #expect(diag.rect == CGRect(x: 200, y: 738, width: 25, height: 22))
+    }
+
+    @Test("Fractional window edges round inward so integral selection rects stay inside the target window")
+    func fractionalWindowBoundsRoundInward() throws {
+        let displaySize = CGSize(width: 1440, height: 900)
+        let visibleBounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let fractionalChrome = (frame: CGRect(x: 100.4, y: 100.4, width: 800, height: 500), isTarget: true)
+        let picker = ScrollingCaptureWindowSelection.fromDisplayTopLeft(
+            windows: [fractionalChrome],
+            displaySize: displaySize,
+            visibleBounds: visibleBounds
+        )
+        let target = try #require(picker.target(at: CGPoint(x: 200, y: 600)))
+        let dragged = ScrollingCaptureWindowSelection.dragRect(
+            from: CGPoint(x: 100.4, y: 700),
+            to: CGPoint(x: 1200, y: 702),
+            in: target
+        )
+        #expect(dragged.snappedToBottom)
+        // Integral rect in display top-left coordinates stays strictly inside fractionalChrome.frame.
+        let topLeft = CGRect(
+            x: dragged.rect.minX,
+            y: displaySize.height - dragged.rect.maxY,
+            width: dragged.rect.width,
+            height: dragged.rect.height
+        ).integral
+        #expect(fractionalChrome.frame.contains(topLeft))
+    }
 }

@@ -52,7 +52,11 @@ final class RecordingAreaSelectionPresenter {
     /// The drawn area in AppKit's global coordinates, or nil when cancelled. With `confirmTitle`, a drawn area waits
     /// with handles to move and resize it and a bar with that button and Cancel, rather than being taken as the drag
     /// ends (Fable #3: area recording started the moment the drag was released). Return takes it too, Escape cancels.
-    func selectArea(on display: SCDisplay, confirmTitle: String? = nil, completion: @escaping (CGRect?) -> Void) {
+    /// With `windowSelection` (Scrolling Capture), drags stay inside the target window under `mouseDown` and a
+    /// horizontal drag snaps to that window's visible bottom.
+    func selectArea(on display: SCDisplay, confirmTitle: String? = nil,
+                    windowSelection: ScrollingCaptureWindowSelection? = nil,
+                    completion: @escaping (CGRect?) -> Void) {
         cancel()
 
         guard let screen = ActiveDisplayResolver.screen(for: display.displayID) ?? NSScreen.main else {
@@ -65,7 +69,8 @@ final class RecordingAreaSelectionPresenter {
             width: CGFloat(display.width) / max(screen.frame.width, 1),
             height: CGFloat(display.height) / max(screen.frame.height, 1)
         )
-        show(on: screen, pixelScale: pixelScale, isScreenshot: false, confirmTitle: confirmTitle) { panel, localRect in
+        show(on: screen, pixelScale: pixelScale, isScreenshot: false, confirmTitle: confirmTitle,
+             windowSelection: windowSelection) { panel, localRect in
             CGRect(
                 x: panel.frame.minX + localRect.minX,
                 y: panel.frame.minY + localRect.minY,
@@ -114,7 +119,8 @@ final class RecordingAreaSelectionPresenter {
     }
 
     private func show(on screen: NSScreen, pixelScale: CGSize, isScreenshot: Bool, hintInset: CGFloat? = nil,
-                      confirmTitle: String? = nil, globalRect: @escaping (NSPanel, CGRect) -> CGRect) {
+                      confirmTitle: String? = nil, windowSelection: ScrollingCaptureWindowSelection? = nil,
+                      globalRect: @escaping (NSPanel, CGRect) -> CGRect) {
         let panel = RecordingAreaSelectionPanel(
             contentRect: screen.frame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -142,7 +148,8 @@ final class RecordingAreaSelectionPresenter {
             backingScale: screen.backingScaleFactor,
             isScreenshot: isScreenshot,
             hintInset: hintInset,
-            confirmTitle: confirmTitle
+            confirmTitle: confirmTitle,
+            windowSelection: windowSelection
         )
         selectionView.onCancel = { [weak self] in
             self?.finish(rect: nil)
@@ -334,6 +341,12 @@ private final class RecordingAreaSelectionView: NSView {
 
     /// The button that takes a drawn area, such as Record; nil takes it as the drag ends.
     private let confirmTitle: String?
+    /// Window-clamping and horizontal-snap rules for Scrolling Capture; nil for free-form pickers.
+    private let windowSelection: ScrollingCaptureWindowSelection?
+    /// The target window locked at `mouseDown` when `windowSelection` is active.
+    private var activeWindowTarget: ScrollingCaptureWindowSelection.Target?
+    /// True after a press outside any target window so the picker prompts the user instead of drawing on desktop.
+    private var showsOutsideWindowHint = false
     /// The drawn area while it waits to be taken: it can be moved and resized, or drawn again.
     private var adjusting: CGRect?
     /// What the pointer holds while adjusting: the whole area, or one of its eight handles.
@@ -344,12 +357,14 @@ private final class RecordingAreaSelectionView: NSView {
         true
     }
 
-    init(frame frameRect: NSRect, pixelScale: CGSize, backingScale: CGFloat, isScreenshot: Bool, hintInset: CGFloat?, confirmTitle: String? = nil) {
+    init(frame frameRect: NSRect, pixelScale: CGSize, backingScale: CGFloat, isScreenshot: Bool, hintInset: CGFloat?,
+         confirmTitle: String? = nil, windowSelection: ScrollingCaptureWindowSelection? = nil) {
         self.pixelScale = pixelScale
         self.fallbackBackingScale = backingScale
         self.isScreenshot = isScreenshot
         self.hintInset = hintInset
         self.confirmTitle = confirmTitle
+        self.windowSelection = windowSelection
         heldSinceOpen = NSEvent.modifierFlags
         super.init(frame: frameRect)
         wantsLayer = true
@@ -415,12 +430,14 @@ private final class RecordingAreaSelectionView: NSView {
                 NSBezierPath(ovalIn: dot).stroke()
             }
             drawBadge(sizeLabel(for: adjusting)) { self.badgeOrigin(for: adjusting, size: $0, clearOf: self.confirmBar?.frame) }
-        } else if let selectionRect {
+        } else if let drag = currentDrag {
+            let selectionRect = drag.rect
             drawHole(selectionRect, color: .white)
+            let label = drag.snappedToBottom ? "\(sizeLabel(for: selectionRect))  ·  to window bottom" : sizeLabel(for: selectionRect)
             if isScreenshot, let currentPoint {
-                drawBadge(sizeLabel(for: selectionRect)) { self.badgeOrigin(besidePointer: currentPoint, size: $0) }
+                drawBadge(label) { self.badgeOrigin(besidePointer: currentPoint, size: $0) }
             } else {
-                drawBadge(sizeLabel(for: selectionRect)) { self.badgeOrigin(for: selectionRect, size: $0) }
+                drawBadge(label) { self.badgeOrigin(for: selectionRect, size: $0) }
             }
         } else if let activeSnap {
             drawHole(activeSnap, color: .controlAccentColor)
@@ -433,6 +450,12 @@ private final class RecordingAreaSelectionView: NSView {
 
         if showsLoupe, let pointer, let frozenImage {
             drawLoupe(of: frozenImage, at: pointer)
+        }
+
+        if showsOutsideWindowHint, selectionRect == nil {
+            drawBadge("Drag inside a window to scroll capture  ·  Esc to cancel") { size in
+                CGPoint(x: self.bounds.midX - size.width / 2, y: self.bounds.midY - size.height / 2)
+            }
         }
 
         // Only while nothing else is drawn, and not under the pointer: it
@@ -643,6 +666,18 @@ private final class RecordingAreaSelectionView: NSView {
         movePointer(to: point)
         if let snapRect {
             pressedSnap = snapRect
+        } else if let windowSelection {
+            if let target = windowSelection.target(at: point) {
+                activeWindowTarget = target
+                showsOutsideWindowHint = false
+                startPoint = point
+                currentPoint = point
+            } else {
+                activeWindowTarget = nil
+                showsOutsideWindowHint = true
+                startPoint = nil
+                currentPoint = nil
+            }
         } else {
             startPoint = point
             currentPoint = point
@@ -682,6 +717,10 @@ private final class RecordingAreaSelectionView: NSView {
         }
         if let pressedSnap {
             onSelect?(pressedSnap)
+            return
+        }
+        if windowSelection != nil, activeWindowTarget == nil {
+            // Stay open after a click/drag on bare desktop so the user can drag inside a window (or press Esc).
             return
         }
         currentPoint = point
@@ -914,15 +953,24 @@ private final class RecordingAreaSelectionView: NSView {
         needsDisplay = true
     }
 
-    private var selectionRect: CGRect? {
+    private var currentDrag: ScrollingCaptureWindowSelection.DragResult? {
         guard let startPoint, let currentPoint else { return nil }
-
-        return CGRect(
-            x: min(startPoint.x, currentPoint.x),
-            y: min(startPoint.y, currentPoint.y),
-            width: abs(startPoint.x - currentPoint.x),
-            height: abs(startPoint.y - currentPoint.y)
+        if let activeWindowTarget {
+            return ScrollingCaptureWindowSelection.dragRect(from: startPoint, to: currentPoint, in: activeWindowTarget)
+        }
+        return ScrollingCaptureWindowSelection.DragResult(
+            rect: CGRect(
+                x: min(startPoint.x, currentPoint.x),
+                y: min(startPoint.y, currentPoint.y),
+                width: abs(startPoint.x - currentPoint.x),
+                height: abs(startPoint.y - currentPoint.y)
+            ),
+            snappedToBottom: false
         )
+    }
+
+    private var selectionRect: CGRect? {
+        currentDrag?.rect
     }
 }
 

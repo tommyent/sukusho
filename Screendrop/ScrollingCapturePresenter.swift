@@ -114,7 +114,23 @@ final class ScrollingCapturePresenter {
         }
         let pointerDisplayID = ActiveDisplayResolver.activeDisplayID(preferPointer: true)
         guard let display = content.displays.first(where: { $0.displayID == pointerDisplayID }) ?? content.displays.first,
-              outcome == nil, let rect = await selectArea(on: display), outcome != .cancelled else {
+              outcome == nil else {
+            return nil
+        }
+        let screen = ActiveDisplayResolver.screen(for: display.displayID)
+        let targets = Set(content.windows.filter {
+            $0.windowLayer == 0 && $0.owningApplication?.processID != ProcessInfo.processInfo.processIdentifier
+        }.map(\.windowID))
+        let pickerWindows = ScrollingCaptureRegion.frontToBackWindows(on: display.displayID, targets: targets)
+        let windowSelection: ScrollingCaptureWindowSelection? = screen.map { screen in
+            let visibleBounds = screen.visibleFrame.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+            return ScrollingCaptureWindowSelection.fromDisplayTopLeft(
+                windows: pickerWindows,
+                displaySize: screen.frame.size,
+                visibleBounds: visibleBounds
+            )
+        }
+        guard let rect = await selectArea(on: display, windowSelection: windowSelection), outcome != .cancelled else {
             return nil
         }
 
@@ -122,14 +138,10 @@ final class ScrollingCapturePresenter {
         // app-windows preference says: the capture bar and highlight sit on
         // screen the whole time and must never end up in a frame.
         let filter = ScreenRecordingCapture.displayFilter(display: display, content: content, includesAppWindows: false)
-        let screen = ActiveDisplayResolver.screen(for: display.displayID)
         // Whole points, so every frame maps 1:1 onto screen pixels with no
         // resampling. Stitching relies on rows matching exactly.
         let selectionRect = ScreenRecordingManager.sourceRect(forAppKitSelectionRect: rect, screenFrame: screen?.frame,
             contentRect: filter.contentRect).integral.intersection(filter.contentRect)
-        let targets = Set(content.windows.filter {
-            $0.windowLayer == 0 && $0.owningApplication?.processID != ProcessInfo.processInfo.processIdentifier
-        }.map(\.windowID))
         let windows = ScrollingCaptureRegion.frontToBackWindows(on: display.displayID, targets: targets)
         let matching = ScrollingCaptureRegion.matching(selection: selectionRect, display: filter.contentRect,
                                                        frontToBackWindows: windows)
@@ -372,11 +384,11 @@ final class ScrollingCapturePresenter {
         canAutoScroll = false
     }
 
-    private func selectArea(on display: SCDisplay) async -> CGRect? {
+    private func selectArea(on display: SCDisplay, windowSelection: ScrollingCaptureWindowSelection?) async -> CGRect? {
         isSelectingArea = true
         defer { isSelectingArea = false }
         return await withCheckedContinuation { continuation in
-            RecordingAreaSelectionPresenter.shared.selectArea(on: display) { rect in
+            RecordingAreaSelectionPresenter.shared.selectArea(on: display, windowSelection: windowSelection) { rect in
                 continuation.resume(returning: rect)
             }
         }
