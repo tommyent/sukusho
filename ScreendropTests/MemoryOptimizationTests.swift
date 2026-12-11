@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import Testing
 
+@Suite(.serialized)
 struct MemoryOptimizationTests {
     @Test func visionWorkerSubprocessIsDisabledInUnitTests() {
         #expect(!VisionWorker.shouldUseSubprocess)
@@ -203,14 +204,18 @@ struct MemoryOptimizationTests {
         defer { try? FileManager.default.removeItem(at: url) }
 
         let topHalf = VisionWorkerRect(CGRect(x: 0, y: 0, width: image.width, height: image.height / 2))
-        let bottomHalf = VisionWorkerRect(CGRect(x: 0, y: image.height / 2, width: image.width, height: image.height / 2))
+        let bottomHalf = VisionWorkerRect(CGRect(x: 0, y: image.height / 2, width: image.width, height: image.height - image.height / 2))
 
         _ = await VisionWorkerServer.handle(.recognizeLines(filePath: url.path, maxPixelSize: 320, cropRect: topHalf))
+        #expect(VisionWorkerServer.tileDecodeCount == 1)
+        #expect(VisionWorkerServer.hasCachedTileDecode)
+
+        // Final tile reuses the single decode and immediately releases the cached full image.
         _ = await VisionWorkerServer.handle(.recognizeLines(filePath: url.path, maxPixelSize: 320, cropRect: bottomHalf))
         #expect(VisionWorkerServer.tileDecodeCount == 1)
+        #expect(!VisionWorkerServer.hasCachedTileDecode)
 
-        // A non-tiled read clears the tile decode cache, so a subsequent tiled read decodes fresh.
-        _ = await VisionWorkerServer.handle(.recognizeLines(filePath: url.path, maxPixelSize: 320, cropRect: nil))
+        // A new tiled read after release decodes fresh.
         _ = await VisionWorkerServer.handle(.recognizeLines(filePath: url.path, maxPixelSize: 320, cropRect: topHalf))
         #expect(VisionWorkerServer.tileDecodeCount == 2)
     }
@@ -281,5 +286,38 @@ struct MemoryOptimizationTests {
         store.prune(keepingUploadIDs: ["up-keep"])
         #expect(store.image(for: expiredURL, pixels: 640) == nil)
         #expect(store.image(for: keepURL, pixels: 640) != nil)
+    }
+
+    @Test func cloudThumbnailDiskStorePreservesAlphaTransparency() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cloud-alpha-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Build a 32x32 RGBA image with fully transparent corners and an opaque center square.
+        let ctx = try #require(CGContext(
+            data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 32 * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.clear(CGRect(x: 0, y: 0, width: 32, height: 32))
+        ctx.setFillColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1.0)
+        ctx.fill(CGRect(x: 8, y: 8, width: 16, height: 16))
+        let transparentImage = try #require(ctx.makeImage())
+
+        let store = CloudThumbnailDiskStore(directory: dir)
+        let url = try #require(URL(string: "https://example.ts.net/api/image/up-alpha"))
+        store.store(transparentImage, for: url, pixels: 640)
+
+        let reloaded = try #require(store.image(for: url, pixels: 640))
+        // Read top-left corner pixel into a 1x1 RGBA buffer; must stay fully transparent (alpha == 0).
+        var pixel = [UInt8](repeating: 255, count: 4)
+        let probe = try #require(CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        probe.clear(CGRect(x: 0, y: 0, width: 1, height: 1))
+        probe.draw(reloaded, in: CGRect(x: 0, y: 0, width: 32, height: 32))
+        #expect(pixel[3] == 0)
     }
 }

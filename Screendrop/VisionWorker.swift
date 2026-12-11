@@ -313,6 +313,10 @@ nonisolated enum VisionWorkerServer {
         tileDecodeLock.withLock { tileDecodeCountForTests }
     }
 
+    static var hasCachedTileDecode: Bool {
+        tileDecodeLock.withLock { lastTileDecode != nil }
+    }
+
     /// Executes one worker request in-process (used inside the worker subprocess and unit tests).
     static func handle(_ request: VisionWorkerRequest) async -> VisionWorkerResponse {
         switch request {
@@ -331,7 +335,12 @@ nonisolated enum VisionWorkerServer {
                 }
                 let target: CGImage
                 if let cropRect {
-                    guard let cropped = decoded.cropping(to: cropRect.cgRect) else { return nil }
+                    let rect = cropRect.cgRect
+                    guard let cropped = decoded.cropping(to: rect) else { return nil }
+                    // Release the full decoded image once the final tile (reaching both far edges) is cropped.
+                    if rect.maxX >= CGFloat(decoded.width) && rect.maxY >= CGFloat(decoded.height) {
+                        tileDecodeLock.withLock { lastTileDecode = nil }
+                    }
                     target = cropped
                 } else {
                     target = decoded
@@ -365,6 +374,7 @@ nonisolated enum VisionWorkerServer {
             return .redactions(regions.map(VisionWorkerRedactionRegion.init))
 
         case .describe(let paragraphs, let transcript, let source, let isVideo, let imagePath, let maxImageSize):
+            tileDecodeLock.withLock { lastTileDecode = nil }
             let image: CGImage? = imagePath.flatMap { path in
                 autoreleasepool {
                     decodeImage(at: URL(fileURLWithPath: path), maxPixelSize: maxImageSize)
@@ -404,6 +414,8 @@ nonisolated enum VisionWorkerServer {
         }) {
             return cached
         }
+        // Drop any previous decoded image before decoding a different file so two tall images are never held at once.
+        tileDecodeLock.withLock { lastTileDecode = nil }
         guard let decoded = decodeImage(at: url, maxPixelSize: maxPixelSize) else {
             return nil
         }
