@@ -72,10 +72,18 @@ actor ScrollingCaptureFrameStitcher {
     /// Single-frame stationary change rects that covered the entire unmoved-edges band (not yet
     /// distinguished from a jump between sticky chrome). Used only to verify non-zero scrolls.
     private var tentativeMotionRects: [ScrollingCaptureMotionRect] = []
-    /// Most recent skipped frame, used to detect stationary motion on a scrolled screen.
+    /// Most recent skipped selection-sliced frame, used to detect stationary motion on a scrolled screen.
     private var previousSkipped: [UInt8]?
     /// Intact single-frame pixel snapshots for page-attached playing videos.
     private var stamps: [VideoStamp] = []
+
+    private var isExpanded: Bool { outputRows.lowerBound > 0 || outputRows.upperBound < height }
+
+    private func selectionPixels(of frame: [UInt8]) -> [UInt8] {
+        guard isExpanded else { return frame }
+        let rowBytes = width * 4
+        return Array(frame[(outputRows.lowerBound * rowBytes)..<(outputRows.upperBound * rowBytes)])
+    }
 
     init?(firstFrame: [UInt8], width: Int, height: Int, outputRows: Range<Int>? = nil, ignoredTrailingColumns: Int) {
         let rows = outputRows ?? 0..<height
@@ -94,41 +102,50 @@ actor ScrollingCaptureFrameStitcher {
 
     /// Where the frame went, and Vision's candidate against the reference
     /// (nil when it had none), for the frame dump and the bar's message.
+    ///
+    /// Matches on `outputRows` (the user's drawn selection) first so static panes or animations
+    /// outside the selection never interfere with inner scrollers or corpus-tuned thresholds.
+    /// When selection-only matching refuses a frame and expanded rows exist above/below the
+    /// selection, falls back to the full expanded frame for non-zero scroll offsets only.
     func add(_ frame: [UInt8], allowUpward: Bool = true) -> (placement: Placement, candidate: ScrollingCaptureOffsetEstimator.Candidate?) {
         guard frame.count == last.count else { lastWasUpward = false; return (.skipped, nil) }
-        let candidate = ScrollingCaptureOffsetEstimator.candidate(from: last, to: frame,
-            width: width, height: height, ignoredTrailingColumns: ignoredTrailingColumns,
+        let lastSel = selectionPixels(of: last)
+        let frameSel = selectionPixels(of: frame)
+        let selHeight = outputRows.count
+        let candidate = ScrollingCaptureOffsetEstimator.candidate(from: lastSel, to: frameSel,
+            width: width, height: selHeight, ignoredTrailingColumns: ignoredTrailingColumns,
             maskedRects: activeMotionRects)
         let wasUpward = lastWasUpward
-        let placement = place(frame, candidate: candidate?.offset, alternatives: candidate?.alternatives ?? [],
-                              bands: candidate?.bands ?? [], allowUpward: allowUpward,
-                              maskedRects: activeMotionRects)
+        let placement = placeSelection(frame, lastSel: lastSel, frameSel: frameSel, selHeight: selHeight,
+                                       candidate: candidate?.offset, alternatives: candidate?.alternatives ?? [],
+                                       bands: candidate?.bands ?? [], allowUpward: allowUpward,
+                                       maskedRects: activeMotionRects)
         if placement != .skipped {
             return (placement, candidate)
         }
-        if let fallback = ScrollingCaptureOffsetVerifier.uniqueLineUpCandidate(from: last, to: frame, width: width,
-               height: height, ignoredTrailingColumns: ignoredTrailingColumns, maskedRects: activeMotionRects),
+        if let fallback = ScrollingCaptureOffsetVerifier.uniqueLineUpCandidate(from: lastSel, to: frameSel, width: width,
+               height: selHeight, ignoredTrailingColumns: ignoredTrailingColumns, maskedRects: activeMotionRects),
            let found = ScrollingCaptureOffsetVerifier.verifiedOffset(candidates: [fallback],
-               votes: candidate?.bands ?? [], from: last, to: frame, width: width, height: height,
+               votes: candidate?.bands ?? [], from: lastSel, to: frameSel, width: width, height: selHeight,
                ignoredTrailingColumns: ignoredTrailingColumns, maskedRects: activeMotionRects),
            found.offset != 0, abs(found.offset - fallback) <= ScrollingCaptureOffsetVerifier.search {
             lastWasUpward = wasUpward
             return (apply(found, to: frame, allowUpward: allowUpward), candidate)
         }
         // If a prior stationary frame left a tentative full-band mask, try verifying a non-zero
-        // scroll against `last` with it (never offset 0, so a sticky-chrome jump still refuses).
+        // scroll against `lastSel` with it (never offset 0, so a sticky-chrome jump still refuses).
         if !tentativeMotionRects.isEmpty {
-            let maskedCandidate = ScrollingCaptureOffsetEstimator.candidate(from: last, to: frame,
-                width: width, height: height, ignoredTrailingColumns: ignoredTrailingColumns,
+            let maskedCandidate = ScrollingCaptureOffsetEstimator.candidate(from: lastSel, to: frameSel,
+                width: width, height: selHeight, ignoredTrailingColumns: ignoredTrailingColumns,
                 maskedRects: tentativeMotionRects)
-            let lineUp = ScrollingCaptureOffsetVerifier.uniqueLineUpCandidate(from: last, to: frame,
-                width: width, height: height, ignoredTrailingColumns: ignoredTrailingColumns,
+            let lineUp = ScrollingCaptureOffsetVerifier.uniqueLineUpCandidate(from: lastSel, to: frameSel,
+                width: width, height: selHeight, ignoredTrailingColumns: ignoredTrailingColumns,
                 maskedRects: tentativeMotionRects)
             let candidates = Array(Set([maskedCandidate?.offset, lineUp, lastStep].compactMap { $0 }
                 + (maskedCandidate?.alternatives ?? [])).filter { $0 != 0 })
             if !candidates.isEmpty,
                let found = ScrollingCaptureOffsetVerifier.verifiedOffset(candidates: candidates,
-                   votes: maskedCandidate?.bands ?? [], from: last, to: frame, width: width, height: height,
+                   votes: maskedCandidate?.bands ?? [], from: lastSel, to: frameSel, width: width, height: selHeight,
                    ignoredTrailingColumns: ignoredTrailingColumns, maskedRects: tentativeMotionRects),
                found.offset != 0 {
                 lastWasUpward = wasUpward
@@ -138,11 +155,11 @@ actor ScrollingCaptureFrameStitcher {
         }
         // Stationary motion rescue: a wide playing video on an unmoved screen can push exact
         // agreement below 0.30 before any mask exists. Detecting it at offset 0 primes the mask.
-        let stationary = ScrollingCaptureMotionDetector.detect(from: last, to: frame, offset: 0,
-            width: width, height: height, ignoredTrailingColumns: ignoredTrailingColumns)
+        let stationary = ScrollingCaptureMotionDetector.detect(from: lastSel, to: frameSel, offset: 0,
+            width: width, height: selHeight, ignoredTrailingColumns: ignoredTrailingColumns)
         if !stationary.isEmpty {
             if let found = ScrollingCaptureOffsetVerifier.verifiedOffset(candidates: [0],
-                votes: candidate?.bands ?? [], from: last, to: frame, width: width, height: height,
+                votes: candidate?.bands ?? [], from: lastSel, to: frameSel, width: width, height: selHeight,
                 ignoredTrailingColumns: ignoredTrailingColumns, maskedRects: stationary) {
                 if found.offset == 0 && !found.sidesOnly {
                     lastWasUpward = wasUpward
@@ -152,44 +169,74 @@ actor ScrollingCaptureFrameStitcher {
                 // A sides-only 0 means only a pinned sidebar matched while everything between moved:
                 // never accept it as redrawn or arm an active mask. Only hold as tentative if the
                 // changed region is vertically bounded (not a full-height scrolled content column).
-                if stationary.allSatisfy({ $0.y.lowerBound > 0 || $0.y.upperBound < height }) {
+                if stationary.allSatisfy({ $0.y.lowerBound > 0 || $0.y.upperBound < selHeight }) {
                     tentativeMotionRects = stationary
                 }
-                previousSkipped = frame
+                previousSkipped = frameSel
                 return (.skipped, candidate)
             }
             // `stationary` covered the entire unmoved-edges band (indistinguishable from a jump
             // between a sticky header and sticky footer at offset 0). Keep `last` unchanged and
             // hold it as tentative so the next non-zero scroll can still verify against `last`.
             tentativeMotionRects = stationary
-            previousSkipped = frame
+            previousSkipped = frameSel
             return (.skipped, candidate)
         }
         // Scrolled-onto-video rescue: two consecutive skipped frames on the new view reveal the
-        // video's rect in `frame`, letting us match the static pixels around it against `last`.
+        // video's rect in `frameSel`, letting us match the static pixels around it against `lastSel`.
+        // Non-zero offsets only so a real scroll between two skipped frames can never land as `.redrawn`.
         if let skippedPrev = previousSkipped {
-            let newMask = ScrollingCaptureMotionDetector.detect(from: skippedPrev, to: frame, offset: 0,
-                width: width, height: height, ignoredTrailingColumns: ignoredTrailingColumns)
+            let newMask = ScrollingCaptureMotionDetector.detect(from: skippedPrev, to: frameSel, offset: 0,
+                width: width, height: selHeight, ignoredTrailingColumns: ignoredTrailingColumns)
             if !newMask.isEmpty {
-                let maskedCandidate = ScrollingCaptureOffsetEstimator.candidate(from: last, to: frame,
-                    width: width, height: height, ignoredTrailingColumns: ignoredTrailingColumns,
+                let maskedCandidate = ScrollingCaptureOffsetEstimator.candidate(from: lastSel, to: frameSel,
+                    width: width, height: selHeight, ignoredTrailingColumns: ignoredTrailingColumns,
                     maskedRects: activeMotionRects, maskedNewRects: newMask)
-                let lineUp = ScrollingCaptureOffsetVerifier.uniqueLineUpCandidate(from: last, to: frame,
-                    width: width, height: height, ignoredTrailingColumns: ignoredTrailingColumns,
+                let lineUp = ScrollingCaptureOffsetVerifier.uniqueLineUpCandidate(from: lastSel, to: frameSel,
+                    width: width, height: selHeight, ignoredTrailingColumns: ignoredTrailingColumns,
                     maskedRects: activeMotionRects, maskedNewRects: newMask)
                 let candidates = Array(Set([maskedCandidate?.offset, lineUp, lastStep].compactMap { $0 }
-                    + (maskedCandidate?.alternatives ?? [])))
-                if let found = ScrollingCaptureOffsetVerifier.verifiedOffset(candidates: candidates,
-                    votes: maskedCandidate?.bands ?? [], from: last, to: frame, width: width, height: height,
+                    + (maskedCandidate?.alternatives ?? [])).filter { $0 != 0 })
+                if !candidates.isEmpty,
+                   let found = ScrollingCaptureOffsetVerifier.verifiedOffset(candidates: candidates,
+                    votes: maskedCandidate?.bands ?? [], from: lastSel, to: frameSel, width: width, height: selHeight,
                     ignoredTrailingColumns: ignoredTrailingColumns,
                     maskedRects: activeMotionRects, maskedNewRects: newMask),
-                   !found.sidesOnly {
+                   found.offset != 0, !found.sidesOnly {
                     lastWasUpward = wasUpward
                     return (apply(found, to: frame, allowUpward: allowUpward, detectedMotion: newMask), maskedCandidate ?? candidate)
                 }
             }
         }
-        previousSkipped = frame
+        // Vertically expanded fallback: when the selection itself is filled by a changing video
+        // (so selection-only matching couldn't lock on), use the static window rows above/below
+        // the selection to align non-zero scroll offsets while still appending only from `outputRows`.
+        if isExpanded {
+            let expCandidate = ScrollingCaptureOffsetEstimator.candidate(from: last, to: frame,
+                width: width, height: height, ignoredTrailingColumns: ignoredTrailingColumns)
+            let expLineUp = ScrollingCaptureOffsetVerifier.uniqueLineUpCandidate(from: last, to: frame,
+                width: width, height: height, ignoredTrailingColumns: ignoredTrailingColumns)
+            let expCandidates = Array(Set([expCandidate?.offset, expLineUp, lastStep].compactMap { $0 }
+                + (expCandidate?.alternatives ?? [])).filter { $0 != 0 })
+            if !expCandidates.isEmpty,
+               let found = ScrollingCaptureOffsetVerifier.verifiedOffset(candidates: expCandidates,
+                   votes: expCandidate?.bands ?? [], from: last, to: frame, width: width, height: height,
+                   ignoredTrailingColumns: ignoredTrailingColumns),
+               found.offset != 0, !found.sidesOnly {
+                lastWasUpward = wasUpward
+                let expPlacement = apply(found, to: frame, allowUpward: allowUpward)
+                if expPlacement != .skipped {
+                    return (expPlacement, expCandidate ?? candidate)
+                }
+                // Expanded matching verified the true offset `found.offset`, which exceeded what
+                // `outputRows` can append (`cut - k < outputRows.lowerBound`). Report that verified
+                // offset so `ScrollingCaptureFeed` sees the true jump size instead of a noisy
+                // zero-overlap selection candidate.
+                previousSkipped = frameSel
+                return (.skipped, ScrollingCaptureOffsetEstimator.Candidate(offset: found.offset, bandsAgree: true))
+            }
+        }
+        previousSkipped = frameSel
         return (.skipped, candidate)
     }
 
@@ -205,9 +252,21 @@ actor ScrollingCaptureFrameStitcher {
     /// both verify, the one most of Vision's bands saw wins (`ScrollingCaptureOffsetVerifier`'s votes).
     func place(_ frame: [UInt8], candidate: Int?, alternatives: [Int] = [], bands: [Int] = [],
                allowUpward: Bool = true, maskedRects: [ScrollingCaptureMotionRect] = []) -> Placement {
+        guard frame.count == last.count else {
+            lastWasUpward = false
+            return .skipped
+        }
+        return placeSelection(frame, lastSel: selectionPixels(of: last), frameSel: selectionPixels(of: frame),
+                              selHeight: outputRows.count, candidate: candidate, alternatives: alternatives,
+                              bands: bands, allowUpward: allowUpward, maskedRects: maskedRects)
+    }
+
+    private func placeSelection(_ frame: [UInt8], lastSel: [UInt8], frameSel: [UInt8], selHeight: Int,
+                                candidate: Int?, alternatives: [Int], bands: [Int],
+                                allowUpward: Bool, maskedRects: [ScrollingCaptureMotionRect]) -> Placement {
         func verified(_ candidates: [Int]) -> ScrollingCaptureOffsetVerifier.Verified? {
-            ScrollingCaptureOffsetVerifier.verifiedOffset(candidates: candidates, votes: bands, from: last, to: frame,
-                width: width, height: height, ignoredTrailingColumns: ignoredTrailingColumns, maskedRects: maskedRects)
+            ScrollingCaptureOffsetVerifier.verifiedOffset(candidates: candidates, votes: bands, from: lastSel, to: frameSel,
+                width: width, height: selHeight, ignoredTrailingColumns: ignoredTrailingColumns, maskedRects: maskedRects)
         }
         let moved = alternatives.filter { $0 != 0 && $0 != candidate }
         var found = candidate.flatMap { verified([$0]) }
@@ -267,37 +326,56 @@ actor ScrollingCaptureFrameStitcher {
             appended.append(contentsOf: frame[((cut - k) * rowBytes)..<(cut * rowBytes)])
             lastStep = k
         }
-        updateMotionAndStamps(oldLast: oldLast, frame: frame, offset: k,
-                              hadDisagreement: found.hadDisagreement, predetected: detectedMotion)
+        updateMotionAndStamps(oldLastSel: selectionPixels(of: oldLast), frameSel: selectionPixels(of: frame),
+                              offset: k, hadDisagreement: found.hadDisagreement, predetected: detectedMotion)
         return k > 0 ? .appended(k) : .redrawn
     }
 
-    /// Updates active motion masks and captures intact single-frame video stamps when localized
-    /// animation is present (0 ms on static pages where `hadDisagreement` is false and no mask exists).
-    private func updateMotionAndStamps(oldLast: [UInt8], frame: [UInt8], offset k: Int,
+    /// Updates active motion masks (in selection coordinates) and captures intact single-frame
+    /// video stamps only when a scroll confirms the motion rect moved with the page by `k`.
+    /// Fixed/pinned animations stay at the same screen coordinates and are never stamped.
+    private func updateMotionAndStamps(oldLastSel: [UInt8], frameSel: [UInt8], offset k: Int,
                                        hadDisagreement: Bool, predetected: [ScrollingCaptureMotionRect]?) {
         guard hadDisagreement || !activeMotionRects.isEmpty || predetected != nil else { return }
+        let selHeight = outputRows.count
+        let selCut = cut - outputRows.lowerBound
+        let previousRects = activeMotionRects
         let detected = predetected ?? ScrollingCaptureMotionDetector.detect(
-            from: oldLast, to: frame, offset: k, width: width, height: height,
+            from: oldLastSel, to: frameSel, offset: k, width: width, height: selHeight,
             ignoredTrailingColumns: ignoredTrailingColumns)
         let appendedRows = appended.count / (width * 4)
-        for rect in detected {
-            // Only stamp page-attached motion rects wholly visible inside the committed output band
-            // (`outputRows.lowerBound..<cut`): never clipped at frame edges, and never reaching into
-            // the held-back bottom quarter where floating corner widgets or hover controls sit.
-            guard rect.y.lowerBound >= outputRows.lowerBound,
-                  rect.y.upperBound <= cut,
-                  rect.y.lowerBound > 0, rect.y.upperBound < height else { continue }
-            if k > 0 && isStaticOverlay(rect, oldLast: oldLast, new: frame) { continue }
-            let pageY = (appendedRows + rect.y.lowerBound - outputRows.lowerBound)
-                ..< (appendedRows + rect.y.upperBound - outputRows.lowerBound)
-            let margin = min(rect.y.lowerBound - outputRows.lowerBound, cut - rect.y.upperBound)
-            recordStamp(rect: rect, pageY: pageY, margin: margin, from: frame)
+        if k > 0 && !detected.isEmpty && !previousRects.isEmpty {
+            let tolerance = 4
+            for rect in detected {
+                // Only stamp page-attached motion rects wholly inside the committed selection band
+                // (`0..<selCut`): never clipped at the selection's top edge, and never reaching into
+                // the held-back bottom quarter where floating corner widgets or hover controls sit.
+                guard rect.y.lowerBound > 0, rect.y.upperBound <= selCut else { continue }
+                guard !isStaticOverlay(rect, oldLast: oldLastSel, new: frameSel) else { continue }
+                let movedWithPage = previousRects.contains { oldRect in
+                    // Reject if `oldRect` stayed pinned at its old screen position (fixed playing video).
+                    let stayedPinned = detected.contains { d in
+                        abs(d.x.lowerBound - oldRect.x.lowerBound) <= tolerance
+                            && abs(d.x.upperBound - oldRect.x.upperBound) <= tolerance
+                            && abs(d.y.upperBound - oldRect.y.upperBound) <= tolerance
+                    }
+                    guard !stayedPinned else { return false }
+                    guard let expected = oldRect.shifted(dy: -k).clamped(toHeight: selHeight) else { return false }
+                    return abs(rect.x.lowerBound - expected.x.lowerBound) <= tolerance
+                        && abs(rect.x.upperBound - expected.x.upperBound) <= tolerance
+                        && abs(rect.y.lowerBound - expected.y.lowerBound) <= tolerance
+                        && abs(rect.y.upperBound - expected.y.upperBound) <= tolerance
+                }
+                guard movedWithPage else { continue }
+                let pageY = (appendedRows + rect.y.lowerBound)..<(appendedRows + rect.y.upperBound)
+                let margin = min(rect.y.lowerBound, selCut - rect.y.upperBound)
+                recordStamp(rect: rect, pageY: pageY, margin: margin, from: frameSel)
+            }
         }
         if !detected.isEmpty {
             activeMotionRects = detected
         } else if k > 0 {
-            activeMotionRects = activeMotionRects.compactMap { $0.shifted(dy: -k).clamped(toHeight: height) }
+            activeMotionRects = activeMotionRects.compactMap { $0.shifted(dy: -k).clamped(toHeight: selHeight) }
         } else {
             activeMotionRects = []
         }
@@ -385,6 +463,23 @@ actor ScrollingCaptureFrameStitcher {
                                 out.storeBytes(of: source.loadUnaligned(fromByteOffset: base + outX * step * 4, as: UInt32.self),
                                                toByteOffset: (outY * outWidth + outX) * 4, as: UInt32.self)
                             }
+                        }
+                    }
+                }
+            }
+            for stamp in stamps {
+                let firstOutY = max(0, (stamp.pageY.lowerBound + step - 1) / step)
+                let lastOutY = min(outHeight, (stamp.pageY.upperBound + step - 1) / step)
+                let firstOutX = max(0, (stamp.x.lowerBound + step - 1) / step)
+                let lastOutX = min(outWidth, (stamp.x.upperBound + step - 1) / step)
+                guard firstOutY < lastOutY, firstOutX < lastOutX else { continue }
+                stamp.pixels.withUnsafeBytes { src in
+                    for outY in firstOutY..<lastOutY {
+                        let srcRow = outY * step - stamp.pageY.lowerBound
+                        for outX in firstOutX..<lastOutX {
+                            let srcCol = outX * step - stamp.x.lowerBound
+                            let px = src.loadUnaligned(fromByteOffset: (srcRow * stamp.x.count + srcCol) * 4, as: UInt32.self)
+                            out.storeBytes(of: px, toByteOffset: (outY * outWidth + outX) * 4, as: UInt32.self)
                         }
                     }
                 }

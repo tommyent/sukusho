@@ -84,7 +84,8 @@ actor ScrollingCaptureFeed {
         let cropped = CGSize(width: frame.width, height: frame.height) == frameSize ? Self.crop(frame, to: captureRect) : nil
         let pixels = cropped.flatMap { ScrollingCapturePixels.bytes(of: $0, in: colorSpace) }
         if !previousWasUpward, let pixels, let previous, ScrollingCaptureOffsetVerifier.sameView(pixels, previous,
-               width: Int(captureRect.width), height: Int(captureRect.height), ignoredTrailingColumns: ignoredTrailingColumns) {
+               width: Int(captureRect.width), height: Int(captureRect.height),
+               ignoredTrailingColumns: ignoredTrailingColumns, rows: outputRows) {
             return nil
         }
         let oldPrevious = previous
@@ -106,7 +107,7 @@ actor ScrollingCaptureFeed {
             return nil
         }
         let keepsChanging = placement == .skipped && candidate.map {
-            $0.bandsAgree && ScrollingCaptureOffsetVerifier.canConfirm($0.offset, height: Int(captureRect.height))
+            $0.bandsAgree && ScrollingCaptureOffsetVerifier.canConfirm($0.offset, height: outputRows.count)
         } ?? false
         let skippedUnmoved = placement == .skipped && candidate.map {
             $0.bandsAgree && $0.offset == 0

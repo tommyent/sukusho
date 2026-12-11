@@ -428,13 +428,17 @@ nonisolated enum ScrollingCaptureOffsetVerifier {
         abs(offset) + minimumMatchedRows <= cut(in: 0..<height)
     }
 
-    /// Whether two frames are byte for byte the same over the compared columns. SCK sends a frame
-    /// whenever anything on the display changes, so most frames at rest repeat the one before.
-    static func sameView(_ a: [UInt8], _ b: [UInt8], width: Int, height: Int, ignoredTrailingColumns: Int) -> Bool {
+    /// Whether two frames are byte for byte the same over the compared columns (optionally restricted
+    /// to `rows`). SCK sends a frame whenever anything on the display changes, so most frames at rest
+    /// repeat the one before.
+    static func sameView(_ a: [UInt8], _ b: [UInt8], width: Int, height: Int, ignoredTrailingColumns: Int,
+                         rows: Range<Int>? = nil) -> Bool {
         guard a.count == width * height * 4, b.count == a.count else { return false }
+        let range = rows ?? 0..<height
+        guard range.lowerBound >= 0, range.upperBound <= height else { return false }
         let rowBytes = width * 4, compared = hashedWidth(width: width, ignoredTrailingColumns: ignoredTrailingColumns) * 4
         return a.withUnsafeBytes { a in b.withUnsafeBytes { b in
-            (0..<height).allSatisfy { memcmp(a.baseAddress! + $0 * rowBytes, b.baseAddress! + $0 * rowBytes, compared) == 0 }
+            range.allSatisfy { memcmp(a.baseAddress! + $0 * rowBytes, b.baseAddress! + $0 * rowBytes, compared) == 0 }
         } }
     }
 

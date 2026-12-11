@@ -1127,4 +1127,83 @@ private final class OffsetFixtureBundle: NSObject {}
         #expect(await stitcher.add(f2).placement == .redrawn)
         #expect(await stitcher.stitchedHeight == 80)
     }
+
+    @Test("An inner scroller below a tall static upper pane grows normally instead of locking at redrawn")
+    func innerScrollerBelowStaticUpperPaneGrows() async throws {
+        // Opus review 2 finding 1: 600-row expanded window with a 250-row static upper pane (exceeding
+        // unmovedEdges's 200-row cap) and a 180-row inner scroller below it (`outputRows = 250..<430`).
+        // Selection-only matching must place every 30 px scroll step without the static upper pane
+        // pulling Vision/verifier to offset 0.
+        let width = 200, height = 600
+        func frame(scroll: Int, promoTick: Int = 0) -> [UInt8] {
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                let row: Int
+                if (250..<430).contains(y) {
+                    row = 1000 + scroll + (y - 250)
+                } else if (20..<22).contains(y) {
+                    row = 5000 + promoTick * 17 + y
+                } else {
+                    row = y
+                }
+                let stride = (row % 11) + 3
+                let hi = row / 256
+                for x in 0..<width {
+                    let i = (y * width + x) * 4
+                    pixels[i] = UInt8(truncatingIfNeeded: row &* 31 &+ x &* stride &+ hi &* 71)
+                    pixels[i + 1] = UInt8(truncatingIfNeeded: (row &* 17 ^ (x &* 13)) &+ hi &* 113)
+                    pixels[i + 2] = UInt8(truncatingIfNeeded: row &* 43 &+ x &* (stride + 2) &+ hi &* 29)
+                }
+            }
+            return pixels
+        }
+        let stitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: frame(scroll: 0, promoTick: 0),
+                                                                  width: width, height: height, outputRows: 250..<430,
+                                                                  ignoredTrailingColumns: 0))
+        for step in 1...5 {
+            #expect(await stitcher.add(frame(scroll: step * 30, promoTick: step)).placement == .appended(30))
+        }
+        #expect(await stitcher.stitchedHeight == 180 + 150)
+    }
+
+    @Test("A pinned playing video or animated sticky ad is never tiled down the page")
+    func pinnedPlayingVideoIsNotTiledDownPage() async throws {
+        // Opus review 2 finding 2: a fixed playing video sitting at screen rows 150..<230 while the
+        // page scrolls in 40 px steps (with rest frames interspersed). Must never be stamped over
+        // lower page rows.
+        let width = 200, height = 400
+        let pinX = 120..<184, pinY = 150..<230
+        func frame(top: Int, tick: Int) -> [UInt8] {
+            var pixels = pageWithVideo(top: top, width: width, height: height, videoX: 0..<0, videoY: 0..<0, videoColor: (0, 0, 0))
+            let b: UInt8 = 250
+            let g: UInt8 = UInt8(truncatingIfNeeded: 10 + (tick * 29) % 100)
+            let r: UInt8 = 240
+            for y in pinY {
+                for x in pinX {
+                    let i = (y * width + x) * 4
+                    pixels[i] = b; pixels[i + 1] = g; pixels[i + 2] = r
+                }
+            }
+            return pixels
+        }
+        let stitcher = try #require(ScrollingCaptureFrameStitcher(firstFrame: frame(top: 0, tick: 0),
+                                                                  width: width, height: height,
+                                                                  ignoredTrailingColumns: 0))
+        var tick = 1
+        for step in 1...8 {
+            #expect(await stitcher.add(frame(top: step * 40, tick: tick)).placement == .appended(40))
+            tick += 1
+            // Rest frame while the pinned video keeps animating in place.
+            #expect(await stitcher.add(frame(top: step * 40, tick: tick)).placement == .redrawn)
+            tick += 1
+        }
+        let image = await stitcher.makeImage()
+        // Check page rows 250..<500 inside `pinX`: none should have the pinned video's signature (B=250, R=240).
+        var markerRows = 0
+        for y in 250..<500 {
+            let i = (y * width + 150) * 4
+            if image[i] == 250 && image[i + 2] == 240 { markerRows += 1 }
+        }
+        #expect(markerRows == 0, "pinned playing video must not be stamped onto lower page rows (found \(markerRows))")
+    }
 }

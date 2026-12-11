@@ -255,4 +255,35 @@ private final class FeedFixtureBundle: NSObject {}
         #expect(stitched.width == 600)
         #expect(stitched.height == 140 + 60)
     }
+
+    @Test("Oversized jump on a short expanded selection does not report keepsChanging video advice")
+    func oversizedJumpOnShortExpandedSelectionDoesNotReportKeepsChanging() async throws {
+        // Opus review 2 finding 3: 200-row selection in a 600-row expanded column with a 250 px jump.
+        // `canConfirm` must measure against `outputRows.count` (200), not `captureRect.height` (600),
+        // so the bar shows "This view doesn't line up yet" instead of bogus video advice.
+        func tallFrame(top: Int) throws -> CGImage {
+            let width = 200, height = 600
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                let row = top + y
+                let stride = (row % 11) + 3
+                let hi = row / 256
+                for x in 0..<width {
+                    let i = (y * width + x) * 4
+                    pixels[i] = UInt8(truncatingIfNeeded: row &* 31 &+ x &* stride &+ hi &* 71)
+                    pixels[i + 1] = UInt8(truncatingIfNeeded: (row &* 17 ^ (x &* 13)) &+ hi &* 113)
+                    pixels[i + 2] = UInt8(truncatingIfNeeded: row &* 43 &+ x &* (stride + 2) &+ hi &* 29)
+                }
+            }
+            return try #require(ScrollingCapturePixels.image(pixels, width: width, height: height,
+                                                             colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!))
+        }
+        let shortSelection = ScrollingCaptureOutputRect(columns: 0..<200, rows: 100..<300)
+        let feed = try #require(ScrollingCaptureFeed(firstFrame: try tallFrame(top: 0), at: 0,
+                                                     selection: shortSelection, matchingRows: 0..<600,
+                                                     ignoredTrailingColumns: 0))
+        let update = try #require(await feed.add(try tallFrame(top: 250), at: 1))
+        #expect(update.placement == .skipped)
+        #expect(!update.keepsChanging)
+    }
 }
