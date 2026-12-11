@@ -777,7 +777,8 @@ struct StudioTimelineEditor: View {
         let usesPopover = addToolsLayout == .popover
         GlassIconButton(
             systemImage: isAddOpen ? "xmark" : "plus",
-            help: isAddOpen ? "Close" : "Add Video Clip, Text, Pixelate, Audio or Media"
+            help: isAddOpen ? "Close" : "Add Video Clip, Text, Pixelate, Audio or Media",
+            matchesFloatingChrome: true
         ) {
             withAnimation(.morphIfAllowed) { isAddOpen.toggle() }
         }

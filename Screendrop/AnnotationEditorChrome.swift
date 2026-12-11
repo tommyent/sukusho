@@ -711,10 +711,11 @@ private struct WorkspaceWallpaper: View {
 }
 
 extension View {
-    /// A frosted backing under text drawn straight on the workspace, shown only
-    /// while a wallpaper, transparency or custom color may be behind it. With
-    /// default Solid nothing changes. `capsule` fits a small padded label, such
-    /// as section headings and the editor's zoom readout.
+    /// A glass or frosted backing under text drawn straight on the workspace, shown
+    /// only while a wallpaper, transparency or custom color may be behind it. With
+    /// default Solid nothing changes. `capsule` fits a small padded label, such as
+    /// section headings and the editor's zoom readout. Also shapes empty-state
+    /// action buttons as capsules.
     func workspaceTextPlate(capsule: Bool = false) -> some View { modifier(WorkspaceTextPlate(capsule: capsule)) }
 }
 
@@ -739,13 +740,16 @@ private struct WorkspaceTextPlate: ViewModifier {
             // layout stays as it is. A padded, fixedSize plate crashed AppKit
             // (an update-constraints loop) when a search emptied the Library
             // on 27.0.1; the size change is the inferred cause.
+            let usesDarkGlass = overGlassPicture && colorScheme == .dark
             shaped
                 .frame(maxWidth: 520)
                 .background {
-                    let plate = RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
+                    let plate = RoundedRectangle(cornerRadius: usesDarkGlass ? DS.Radius.card : DS.Radius.panel, style: .continuous)
                     Group {
-                        if overGlassPicture {
-                            Color.clear.glassEffect(.floating(dark: colorScheme == .dark), in: plate)
+                        if usesDarkGlass {
+                            Color.clear.glassEffect(.floating(dark: true), in: plate)
+                        } else if overGlassPicture {
+                            Color.clear.glassFrostBacking(in: plate)
                         } else {
                             plate.fill(WorkspaceChrome.background)
                         }

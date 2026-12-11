@@ -1041,9 +1041,8 @@ private struct FeedCount: View {
 /// Liquid Glass capsule shared by floating controls.
 final class CapsuleGlassView: NSGlassEffectView {
     /// Smoked dark tint in Dark mode so floating capsules (title, search, footer count/slider,
-    /// floating toggles) match the sidebar and inspector panes' darkness over bright wallpapers.
-    static let darkTintOpacity: Double = 0.30
-    static let darkTint = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: darkTintOpacity)
+    /// floating toggles, section headers) match the sidebar and inspector panes' darkness over bright wallpapers.
+    static let darkTint = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: GlassMetrics.darkTintOpacity)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
