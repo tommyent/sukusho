@@ -453,7 +453,7 @@ private final class RecordingAreaSelectionView: NSView {
         }
 
         if showsOutsideWindowHint, selectionRect == nil {
-            drawBadge("Drag inside a window to scroll capture  ·  Esc to cancel") { size in
+            drawBadge("Drag inside an app window to scroll capture  ·  Esc to cancel") { size in
                 CGPoint(x: self.bounds.midX - size.width / 2, y: self.bounds.midY - size.height / 2)
             }
         }

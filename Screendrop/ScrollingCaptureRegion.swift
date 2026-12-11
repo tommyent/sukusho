@@ -240,16 +240,19 @@ nonisolated struct ScrollingCaptureWindowSelection: Sendable {
         )
     }
 
-    /// The front-most target window under `point`, or nil on bare desktop or a non-target window.
+    /// The front-most target app window under `point`, or nil on bare desktop.
+    /// Full-display non-target overlays (Dock, Notification Center) are ignored, while display-sized
+    /// target windows (native full-screen apps) remain selectable. Non-target floating overlays above
+    /// `point` (such as idle dictation/recorder panels) don't block selecting the app window beneath.
     func target(at point: CGPoint) -> Target? {
-        let considered = windows.filter { !$0.frame.contains(displayBounds) }
-        guard let index = considered.firstIndex(where: { $0.frame.contains(point) }),
-              considered[index].isTarget else { return nil }
+        let considered = windows.filter { !($0.frame.contains(displayBounds) && !$0.isTarget) }
+        guard let index = considered.firstIndex(where: { window in
+            guard window.isTarget, window.frame.contains(point) else { return false }
+            let visible = window.frame.intersection(visibleBounds)
+            return !visible.isNull && visible.width >= 80 && visible.height >= 80
+        }) else { return nil }
         let raw = considered[index].frame
         let visible = raw.intersection(visibleBounds)
-        guard !visible.isNull, visible.width >= Self.minimumSnapHeight, visible.height >= Self.minimumSnapHeight else {
-            return nil
-        }
         let chromeBottom = raw.minY + ScrollingCaptureRegion.windowBottomChrome
         let safeBottom = visible.maxY - chromeBottom >= Self.minimumSnapHeight
             ? max(visible.minY, chromeBottom)

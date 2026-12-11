@@ -248,4 +248,48 @@ import Testing
         ).integral
         #expect(fractionalChrome.frame.contains(topLeft))
     }
+
+    @Test("Full-screen target windows, non-target floating overlays, and secondary displays resolve cleanly")
+    func fullScreenOverlaysAndSecondaryDisplay() throws {
+        // 1. Native full-screen target window filling the whole display (with Dock's full-display overlay in front).
+        let displaySize = CGSize(width: 1920, height: 1080)
+        let fullDisplay = CGRect(origin: .zero, size: displaySize)
+        let fullScreenPicker = ScrollingCaptureWindowSelection.fromDisplayTopLeft(
+            windows: [(frame: fullDisplay, isTarget: false), (frame: fullDisplay, isTarget: true)],
+            displaySize: displaySize,
+            visibleBounds: fullDisplay
+        )
+        let fullTarget = try #require(fullScreenPicker.target(at: CGPoint(x: 400, y: 900)))
+        #expect(fullTarget.bounds == CGRect(x: 0, y: 8, width: 1920, height: 1072))
+
+        // 2. Non-target floating overlay (e.g. idle dictation HUD) over Chrome does not block pressing on Chrome,
+        //    and tiny layer-0 bubbles (< 80 pt) fall through to the browser window behind them.
+        let hudTopLeft = (frame: CGRect(x: 735, y: 34, width: 240, height: 160), isTarget: false)
+        let tooltipTopLeft = (frame: CGRect(x: 400, y: 200, width: 60, height: 24), isTarget: true)
+        let chromeTopLeft = (frame: CGRect(x: 100, y: 30, width: 1200, height: 900), isTarget: true)
+        let overlayPicker = ScrollingCaptureWindowSelection.fromDisplayTopLeft(
+            windows: [hudTopLeft, tooltipTopLeft, chromeTopLeft],
+            displaySize: displaySize,
+            visibleBounds: CGRect(x: 0, y: 0, width: 1920, height: 1055)
+        )
+        // Point inside the HUD (display top-left y ~100 -> view y ~980) still selects Chrome.
+        let underHUD = try #require(overlayPicker.target(at: CGPoint(x: 800, y: 980)))
+        #expect(underHUD.bounds == CGRect(x: 100, y: 158, width: 1200, height: 892))
+        // Point inside the 60x24 tooltip still selects Chrome.
+        let underTooltip = try #require(overlayPicker.target(at: CGPoint(x: 420, y: 870)))
+        #expect(underTooltip.bounds == CGRect(x: 100, y: 158, width: 1200, height: 892))
+
+        // 3. Secondary display offset from global origin: screen.frame = (1440, 0, 1920, 1080),
+        //    visibleFrame = (1440, 0, 1920, 1055) -> view-local visibleBounds = (0, 0, 1920, 1055).
+        let secondaryScreen = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let secondaryVisible = CGRect(x: 1440, y: 0, width: 1920, height: 1055)
+            .offsetBy(dx: -secondaryScreen.minX, dy: -secondaryScreen.minY)
+        let secondaryPicker = ScrollingCaptureWindowSelection.fromDisplayTopLeft(
+            windows: [(frame: CGRect(x: 50, y: 25, width: 1000, height: 1055), isTarget: true)],
+            displaySize: secondaryScreen.size,
+            visibleBounds: secondaryVisible
+        )
+        let secondaryTarget = try #require(secondaryPicker.target(at: CGPoint(x: 200, y: 900)))
+        #expect(secondaryTarget.bounds == CGRect(x: 50, y: 8, width: 1000, height: 1047))
+    }
 }
