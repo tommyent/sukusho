@@ -23,7 +23,12 @@ refuse() {  # file, pattern, what: the file must not contain the pattern
     echo "ok    source: $3"
 }
 guard CaptureLibraryView.swift 'let headerHeight = glassMetrics.diameter' "the Library's header is the measured height"
-guard CaptureLibraryView.swift '.frame(height: headerHeight)' "the title pill takes the header's height"
+# The header's row has the same modifier, so the pill's is the one right before its capsule.
+if grep -F -A1 '.frame(height: headerHeight)' Screendrop/CaptureLibraryView.swift | grep -qF '.background { CapsuleGlass()'; then
+    echo "ok    source: the title pill takes the header's height"
+else
+    echo "FAIL  source: the title pill takes the header's height"; failed=1
+fi
 guard CaptureLibraryView.swift '.frame(height: onGlass ? glassMetrics.diameter : nil)' "the search pill takes the measured height"
 for host in CaptureLibraryView.swift SettingsView.swift; do
     guard $host 'glassSidebarCollapseOverlay(' "$host: Hide Sidebar is the shared in-pane toggle"
