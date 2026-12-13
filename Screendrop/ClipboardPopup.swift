@@ -476,8 +476,6 @@ struct ClipboardPopupView: View {
     @AppStorage(ScreendropPreferences.clipboardLauncherEnabledKey) private var launcherEnabled = false
     @AppStorage(ScreendropPreferences.windowManagementEnabledKey) private var windowManagementEnabled = false
     @FocusState private var searchFocused: Bool
-    @CurrentTheme private var theme
-    @DrawnGlass private var glass
     @FloatingGlassChrome private var floatingChrome
 
     private var activeMode: ClipboardPopupMode {
@@ -516,16 +514,13 @@ struct ClipboardPopupView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 22))
                 .gesture(WindowDragGesture())
         }
-        // Glass: the cards' tint over the material, which alone left text at 4:1 over a white picture in Dark.
-        .background { if !transparent, glass != nil, let frost = theme.card.recipe.frost { RoundedRectangle(cornerRadius: 22).fill(frost.tint.color) } }
-        // Glass: the frost's own material, as tuned too; under Reduce Transparency or Increase Contrast, its opaque
-        // chrome, not a material over the desktop.
+        // The material alone left text at 4:1 over a white picture in Dark, so it wears the floating glass's shade.
+        .floatingGlassShade(in: RoundedRectangle(cornerRadius: 22), shown: !transparent && floatingChrome)
+        // Under Reduce Transparency or Increase Contrast, the opaque chrome, not a material over the desktop.
         .background {
             if !transparent {
-                RoundedRectangle(cornerRadius: 22).fill(
-                    glass != nil ? AnyShapeStyle((theme.card.recipe.frost?.material ?? .regular).material)
-                    : floatingChrome ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(WorkspaceChrome.background)
-                )
+                RoundedRectangle(cornerRadius: 22)
+                    .fill(floatingChrome ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(WorkspaceChrome.background))
             }
         }
         // Glass frosts its own picture, as the Library window does, not whatever lies behind the popup.

@@ -277,7 +277,6 @@ private struct SettingsSidebarFooter: View {
 private struct SettingsDetailView: View {
     let tab: SettingsTab
     @Binding var isAppearanceScrolled: Bool
-    @DrawnGlass private var glass
     @FloatingGlassChrome private var floatingChrome
     @Environment(\.colorScheme) private var colorScheme
 
@@ -286,7 +285,7 @@ private struct SettingsDetailView: View {
     }
 
     private var overGlassPicture: Bool {
-        floatingChrome && (glass != nil || WindowAppearanceStore.shared.background(for: .editors).needsTextBacking)
+        floatingChrome && WindowAppearanceStore.shared.background(for: .editors).needsTextBacking
     }
 
     private var toolbarBackgroundVisibility: Visibility {

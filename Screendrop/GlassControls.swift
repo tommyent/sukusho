@@ -36,24 +36,30 @@ enum GlassMetrics {
     static let actionHeight: CGFloat = 34
     /// Glyph size inside a `buttonSize` control.
     static let symbolSize: CGFloat = 12
-    /// Smoked dark tint opacity in Dark mode so floating chrome (capsules, chips,
-    /// empty-state plates, editor/Studio docks) matches the floating sidebar panes.
-    static let darkTintOpacity: Double = 0.30
+    /// Calibrated against the floating inspector on a solid backdrop (sd-rn2v). Apply inside the glass
+    /// because a glass tint changes the backdrop colour as well as its brightness.
+    static let shade = NSColor(name: nil) { appearance in
+        appearance.isDarkAppearance ? .black.withAlphaComponent(0.35) : .clear
+    }
 }
 
-extension Glass {
-    /// Regular Liquid Glass tinted in Dark mode to match the floating sidebar and inspector panes,
-    /// and untinted in Light mode.
-    static func floating(dark: Bool) -> Glass {
-        dark ? .regular.tint(.black.opacity(GlassMetrics.darkTintOpacity)) : .regular
+extension View {
+    /// The interface's floating glass, in every theme: pills, docks, window buttons and plates under text. AppKit's
+    /// twin is `CapsuleGlassView`.
+    func floatingGlass(in shape: some Shape, interactive: Bool = false) -> some View {
+        floatingGlassShade(in: shape).glassEffect(.regular.interactive(interactive), in: shape)
+    }
+
+    /// `GlassMetrics.shade` alone, for a control that picks its own glass.
+    func floatingGlassShade(in shape: some Shape, shown: Bool = true) -> some View {
+        background { if shown { shape.fill(Color(nsColor: GlassMetrics.shade)) } }
     }
 }
 
 private extension Glass {
-    /// Clear glass (or floating chrome glass when requested), accent glass when selected or prominent,
-    /// or a functional tint.
-    static func screendrop(isInked: Bool, tint: Color?, isEnabled: Bool, darkFloating: Bool) -> Glass {
-        var glass = darkFloating ? Glass.floating(dark: true) : Glass.regular
+    /// Clear glass, accent glass when selected or prominent, or a functional tint.
+    static func screendrop(isInked: Bool, tint: Color?, isEnabled: Bool) -> Glass {
+        var glass = Glass.regular
         if let tint {
             glass = Glass.regular.tint(tint)
         } else if isInked {
@@ -83,12 +89,11 @@ struct GlassIconButton: View {
     /// A functional color such as `Palette.record`; wins over `isOn`.
     var tint: Color? = nil
     /// Set true for buttons floating directly over the workspace picture (Library, Studio dock)
-    /// so they wear the same Dark mode tint as the surrounding chrome.
+    /// so they wear the floating glass's shade.
     var matchesFloatingChrome = false
     let action: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button(action: action) {
@@ -100,8 +105,8 @@ struct GlassIconButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.screendrop(isInked: isOn, tint: tint, isEnabled: isEnabled,
-                                 darkFloating: matchesFloatingChrome && colorScheme == .dark), in: .circle)
+        .floatingGlassShade(in: Circle(), shown: matchesFloatingChrome && !isOn && tint == nil)
+        .glassEffect(.screendrop(isInked: isOn, tint: tint, isEnabled: isEnabled), in: .circle)
         .help(help)
         .accessibilityLabel(help)
         .accessibilityAddTraits(isOn ? .isSelected : [])
@@ -122,7 +127,6 @@ struct GlassCapsuleButton: View {
     let action: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button(action: action) {
@@ -144,8 +148,8 @@ struct GlassCapsuleButton: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .glassEffect(.screendrop(isInked: isProminent, tint: tint, isEnabled: isEnabled,
-                                 darkFloating: matchesFloatingChrome && colorScheme == .dark), in: .capsule)
+        .floatingGlassShade(in: Capsule(), shown: matchesFloatingChrome && !isProminent && tint == nil)
+        .glassEffect(.screendrop(isInked: isProminent, tint: tint, isEnabled: isEnabled), in: .capsule)
     }
 }
 
@@ -159,7 +163,6 @@ struct GlassCircleButton: View {
     let action: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button(action: action) {
@@ -170,8 +173,8 @@ struct GlassCircleButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.screendrop(isInked: false, tint: nil, isEnabled: isEnabled,
-                                 darkFloating: matchesFloatingChrome && colorScheme == .dark), in: .circle)
+        .floatingGlassShade(in: Circle(), shown: matchesFloatingChrome)
+        .glassEffect(.screendrop(isInked: false, tint: nil, isEnabled: isEnabled), in: .circle)
         .help(title)
         .accessibilityLabel(title)
     }

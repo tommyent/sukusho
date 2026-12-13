@@ -1040,33 +1040,17 @@ private struct FeedCount: View {
 }
 
 
-/// Liquid Glass capsule shared by floating controls.
+/// AppKit's twin of `floatingGlass`: a Liquid Glass capsule with `GlassMetrics.shade` inside.
 final class CapsuleGlassView: NSGlassEffectView {
-    /// Smoked dark tint in Dark mode so floating capsules (title, search, footer count/slider,
-    /// floating toggles, section headers) match the sidebar and inspector panes' darkness over bright wallpapers.
-    static let darkTint = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: GlassMetrics.darkTintOpacity)
-
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        updateTint()
+        style = .regular
+        contentView = GlassShadeView()
     }
 
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        updateTint()
-    }
+    required init?(coder: NSCoder) { nil }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        updateTint()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateTint()
-    }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
@@ -1077,10 +1061,19 @@ final class CapsuleGlassView: NSGlassEffectView {
         super.layout()
         if bounds.height > 0 { cornerRadius = bounds.height / 2 }
     }
+}
 
-    private func updateTint() {
-        tintColor = effectiveAppearance.isDarkAppearance ? Self.darkTint : nil
+private final class GlassShadeView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
     }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func updateLayer() { layer?.backgroundColor = GlassMetrics.shade.cgColor }
 }
 
 /// A box `GlassWindowButtonMetrics.height` tall around macOS's window buttons, pinned to them, whose frame is reported
@@ -1098,7 +1091,6 @@ final class WindowButtonFrameView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        glass.style = .regular
         glass.frame = bounds
         glass.autoresizingMask = [.width, .height]
         addSubview(glass)
@@ -1144,12 +1136,7 @@ final class WindowButtonFrameView: NSView {
 }
 
 struct CapsuleGlass: NSViewRepresentable {
-    func makeNSView(context: Context) -> CapsuleGlassView {
-        let view = CapsuleGlassView()
-        view.style = .regular
-        view.cornerRadius = 16
-        return view
-    }
+    func makeNSView(context: Context) -> CapsuleGlassView { CapsuleGlassView() }
 
     func updateNSView(_ view: CapsuleGlassView, context: Context) {}
 }
@@ -1629,14 +1616,13 @@ private struct LibraryToolbarSeparator: ViewModifier {
 /// Extends the App Windows background under the floating sidebars.
 /// Reduce Transparency and Increase Contrast use opaque chrome.
 private struct LibraryWindowSurface: ViewModifier {
-    @DrawnGlass private var glass
     @FloatingGlassChrome private var floatingChrome
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if floatingChrome {
             content
-                .environment(\.overGlassPicture, glass != nil || WindowAppearanceStore.shared.background(for: .app).needsTextBacking)
+                .environment(\.overGlassPicture, WindowAppearanceStore.shared.background(for: .app).needsTextBacking)
                 .background { AnnotationEditorWorkspaceBackground().ignoresSafeArea() }
         } else {
             content

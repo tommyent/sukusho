@@ -8,7 +8,6 @@ import SwiftUI
 
 struct AnnotationZoomControl: View {
     @Bindable var model: AnnotationEditorModel
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Menu {
@@ -40,14 +39,12 @@ struct AnnotationZoomControl: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .contentShape(Capsule())
-                .glassEffect(.floating(dark: colorScheme == .dark).interactive())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        // On 27.0.1 the label's glass doesn't show inside the menu, so the
-        // readout would sit bare on a photo.
-        .workspaceTextPlate(capsule: true)
+        // Outside the menu: glass inside its label doesn't show (27.0.1).
+        .floatingGlass(in: Capsule(), interactive: true)
         .help("Zoom")
     }
 }
@@ -57,7 +54,6 @@ struct AnnotationZoomControl: View {
 /// control capsule on the opposite side.
 struct CropResolutionBadge: View {
     let size: CGSize
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 1) {
@@ -71,7 +67,7 @@ struct CropResolutionBadge: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .fixedSize()
-        .glassEffect(.floating(dark: colorScheme == .dark))
+        .floatingGlass(in: Capsule())
         .help("Crop size")
     }
 }
@@ -82,7 +78,6 @@ struct CropResolutionBadge: View {
 /// to Settings to disable it.
 struct LowResolutionPreviewNotice: View {
     @State private var isExpanded = false
-    @Environment(\.colorScheme) private var colorScheme
 
     private let diameter: CGFloat = 28
 
@@ -110,7 +105,7 @@ struct LowResolutionPreviewNotice: View {
             }
             .frame(height: diameter)
             .fixedSize()
-            .glassEffect(.floating(dark: colorScheme == .dark))
+            .floatingGlass(in: Capsule())
         }
         .buttonStyle(.plain)
         .help("Why is this preview low resolution?")
@@ -204,38 +199,6 @@ private struct WindowPicture: View {
 extension EnvironmentValues {
     /// Library text over a picture or custom color needs a backing.
     @Entry var overGlassPicture = false
-}
-
-extension View {
-    /// The cards' frost behind Library text over the Glass picture, or regular material over other custom backgrounds.
-    func glassFrostBacking<S: Shape>(in shape: S, force: Bool = false) -> some View {
-        modifier(GlassFrostBacking(shape: shape, force: force))
-    }
-}
-
-private struct GlassFrostBacking<S: Shape>: ViewModifier {
-    let shape: S
-    var force = false
-    @DrawnGlass private var glass
-    @CurrentTheme private var theme
-    @Environment(\.overGlassPicture) private var needsBacking
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if glass != nil, let frost = theme.card.recipe.frost {
-            content.background {
-                ZStack {
-                    shape.fill(frost.material.material)
-                    shape.fill(frost.tint.color)
-                }
-                .allowsHitTesting(false)
-            }
-        } else if force || needsBacking {
-            content.background(.regularMaterial, in: shape)
-        } else {
-            content
-        }
-    }
 }
 
 extension View {
@@ -497,20 +460,21 @@ struct GlassPaneToggleButton: View {
     }
 }
 
-/// The title pill's glass with SwiftUI content inside it (its `contentView`), so the content draws above the glass
+/// The title pill's glass with SwiftUI content inside it, over its shade, so the content draws above the glass
 /// wherever it's hosted.
 struct CapsuleGlassContaining<Content: View>: NSViewRepresentable {
     let content: Content
 
     func makeNSView(context: Context) -> CapsuleGlassView {
         let glass = CapsuleGlassView()
-        glass.style = .regular
-        glass.contentView = NSHostingView(rootView: content)
+        let host = NSHostingView(rootView: content)
+        host.autoresizingMask = [.width, .height]
+        glass.contentView?.addSubview(host)
         return glass
     }
 
     func updateNSView(_ glass: CapsuleGlassView, context: Context) {
-        (glass.contentView as? NSHostingView<Content>)?.rootView = content
+        (glass.contentView?.subviews.first as? NSHostingView<Content>)?.rootView = content
     }
 }
 
@@ -720,51 +684,32 @@ private struct WorkspaceWallpaper: View {
 }
 
 extension View {
-    /// A glass or frosted backing under text drawn straight on the workspace, shown
-    /// only while a wallpaper, transparency or custom color may be behind it. With
-    /// default Solid nothing changes. `capsule` fits a small padded label, such as
-    /// section headings and the editor's zoom readout. Also shapes empty-state
-    /// action buttons as capsules.
-    func workspaceTextPlate(capsule: Bool = false) -> some View { modifier(WorkspaceTextPlate(capsule: capsule)) }
+    /// The floating glass under text drawn straight on the workspace, shown only while a wallpaper, transparency or
+    /// custom color may be behind it. Also shapes empty-state action buttons as capsules.
+    func workspaceTextPlate() -> some View { modifier(WorkspaceTextPlate()) }
 }
 
 private struct WorkspaceTextPlate: ViewModifier {
-    let capsule: Bool
-
     @Environment(\.backgroundDestination) private var destination
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.overGlassPicture) private var overGlassPicture
+    @FloatingGlassChrome private var floatingChrome
+
     @ViewBuilder
     func body(content: Content) -> some View {
-        let needsBacking = overGlassPicture || WindowAppearanceStore.shared.background(for: destination).needsTextBacking
         let shaped = content.buttonBorderShape(.capsule)
-        if reduceTransparency || contrast == .increased || !needsBacking {
-            shaped
-        } else if capsule {
-            shaped.glassFrostBacking(in: Capsule(), force: true)
-        } else {
+        if floatingChrome, WindowAppearanceStore.shared.background(for: destination).needsTextBacking {
             // Drawn past the text without padding or fixedSize, so the page's
             // layout stays as it is. A padded, fixedSize plate crashed AppKit
             // (an update-constraints loop) when a search emptied the Library
             // on 27.0.1; the size change is the inferred cause.
-            let usesDarkGlass = overGlassPicture && colorScheme == .dark
             shaped
                 .frame(maxWidth: 520)
                 .background {
-                    let plate = RoundedRectangle(cornerRadius: usesDarkGlass ? DS.Radius.card : DS.Radius.panel, style: .continuous)
-                    Group {
-                        if usesDarkGlass {
-                            Color.clear.glassEffect(.floating(dark: true), in: plate)
-                        } else if overGlassPicture {
-                            Color.clear.glassFrostBacking(in: plate)
-                        } else {
-                            plate.fill(WorkspaceChrome.background)
-                        }
-                    }
-                    .padding(-DS.Space.xl)
+                    Color.clear
+                        .floatingGlass(in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
+                        .padding(-DS.Space.xl)
                 }
+        } else {
+            shaped
         }
     }
 }

@@ -102,14 +102,17 @@ import SwiftUI
         expect(control.glass == 1, "control: the title pill's glass (CapsuleGlass) is found when hosted")
         expect(LibraryFloatingSidebar.cornerRadius == 11, "floating glass panes use an 11 pt corner radius (\(LibraryFloatingSidebar.cornerRadius))")
         let capsule = CapsuleGlassView(frame: NSRect(x: 0, y: 0, width: 80, height: 34))
-        let tintWindow = makeWindow(content: capsule)
-        tintWindow.appearance = NSAppearance(named: .aqua)
-        spin()
-        expect(capsule.tintColor == nil, "light: CapsuleGlassView has no dark tint")
-        tintWindow.appearance = NSAppearance(named: .darkAqua)
-        spin()
-        expect(capsule.tintColor == CapsuleGlassView.darkTint, "dark: CapsuleGlassView wears darkTint")
-        tintWindow.close()
+        let window = makeWindow(content: capsule)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua, .aqua] {
+            window.appearance = NSAppearance(named: appearance)
+            spin()
+            capsule.contentView?.displayIfNeeded()
+            let shade = capsule.contentView?.layer?.backgroundColor
+            let expected = appearance == .darkAqua ? NSColor.black.withAlphaComponent(0.35) : .clear
+            expect(capsule.tintColor == nil && shade == expected.cgColor,
+                   "\(appearance.rawValue): the capsule applies the sidebar shade inside untinted glass")
+        }
+        window.close()
         for scheme in [ColorScheme.light, .dark] {
             let name = scheme == .dark ? "dark" : "light"
             let floating = host(GlassPaneToggleButton(title: "Show Sidebar", symbol: "sidebar.left", diameter: 34) {}, scheme: scheme)
@@ -142,7 +145,8 @@ import SwiftUI
             try? rep.representation(using: .png, properties: [:])?.write(to: out.appending(path: file))
             var ink = 0
             for y in 0..<rep.pixelsHigh {
-                for x in 0..<rep.pixelsWide where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.1 { ink += 1 }
+                // The shared shade also occupies the control's content view. Only count ink above it.
+                for x in 0..<rep.pixelsWide where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.45 { ink += 1 }
             }
             return ink
         }
@@ -151,7 +155,7 @@ import SwiftUI
         let background = inkInsideGlass(GlassPaneToggleButton(title: "Show Inspector", symbol: "sidebar.right", diameter: 34) {},
                                         file: "control-background-glass-\(name).png")
         expect(toolbar > 50, "\(name): a toolbar toggle draws its icon inside its glass, above it (\(toolbar) px of ink)")
-        expect(background == 0, "\(name): control: with the glass as a background nothing is inside the glass (\(background) px)")
+        expect(background == 0, "\(name): control: background glass contains no icon (\(background) px)")
     }
 
     /// The in-pane toggle on a uniform grey at 2x: every pixel more than 14 pt from its center is the grey. A control

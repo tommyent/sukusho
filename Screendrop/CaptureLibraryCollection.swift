@@ -593,7 +593,6 @@ private final class LibrarySectionHeader: NSView, NSCollectionViewElement {
         title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
         title.translatesAutoresizingMaskIntoConstraints = false
 
-        glassPlate.style = .regular
         glassPlate.isHidden = true
         glassPlate.translatesAutoresizingMaskIntoConstraints = false
 
