@@ -257,16 +257,6 @@ nonisolated extension AppTheme {
     static func nativePalette(for appearance: NSAppearance) -> AppTheme {
         appearance.isDarkAppearance ? classicDark : classicLight
     }
-
-    /// Glass's blurred picture, while it's drawn: nil when Solid background is on, for non-Glass themes, and under
-    /// Reduce Transparency or Increase Contrast.
-    func drawnBackdrop(
-        reduceTransparency: Bool,
-        increaseContrast: Bool,
-        solidBackground: Bool = false
-    ) -> Backdrop? {
-        chrome.glass && !solidBackground && !reduceTransparency && !increaseContrast ? ground.backdrop : nil
-    }
 }
 
 nonisolated extension AppTheme.Marks {
@@ -398,22 +388,6 @@ extension EnvironmentValues {
         } else if previews.byDestination[slot.destination]?.slot == slot {
             previews.byDestination[slot.destination] = nil
         }
-    }
-}
-
-/// The current theme's Glass treatment over Wallpaper or Transparent when accessibility allows it.
-@propertyWrapper struct DrawnGlass: DynamicProperty {
-    @CurrentTheme private var theme
-    @Environment(\.backgroundDestination) private var destination
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var wrappedValue: AppTheme.Backdrop? {
-        theme.drawnBackdrop(
-            reduceTransparency: reduceTransparency,
-            increaseContrast: contrast == .increased,
-            solidBackground: WindowAppearanceStore.shared.background(for: destination).style == .solid
-        )
     }
 }
 
