@@ -38,22 +38,22 @@ Click a picture to see it full size.
     <td valign="top"><a href="docs/screenshots/comments.jpg"><img src="docs/screenshots/thumbs/comments.jpg" alt="Comments on shared captures" width="100%"></a><br><b>Comments and likes</b> come back to the Library</td>
   </tr>
   <tr>
-    <td valign="top"><a href="docs/screenshots/library-background.jpg"><img src="docs/screenshots/thumbs/library-background.jpg" alt="Sky wallpaper behind the Library capture grid" width="100%"></a><br><b>Custom Library backgrounds</b></td>
     <td valign="top"><a href="docs/screenshots/library.jpg"><img src="docs/screenshots/thumbs/library.jpg" alt="The Library capture grid and search" width="100%"></a><br><b>Library</b> with search inside captures</td>
+    <td valign="top"><a href="docs/screenshots/send-to-rex.jpg"><img src="docs/screenshots/thumbs/send-to-rex.jpg" alt="Send to Rex open over a marked-up page: a list of coding agents and a message" width="100%"></a><br><b>Send to Rex</b>: a screenshot and a message into a coding agent’s prompt, on this Mac or another; a busy agent’s send waits its turn</td>
     <td valign="top"><a href="docs/screenshots/agent-prompt.jpg"><img src="docs/screenshots/thumbs/agent-prompt.jpg" alt="Four bug report frames with a red pen loop and ringed pointer" width="100%"></a><br><b>Bug reports</b> for people and coding agents, and <b>how-to guides</b></td>
   </tr>
   <tr>
     <td valign="top"><b>Pipelines &amp; Drop Zone.</b> Chain resize, optimize, WebP/JPEG, OCR and share steps in Library → Pipelines, then drop files on the menu bar icon or shake Drop Grid.</td>
-    <td valign="top"><b>Themes &amp; Glass.</b> Pick Classic, Chip or Glass separately for App Windows and Editors in Settings → Appearance, over Solid, Wallpaper or Transparent blur.</td>
+    <td valign="top"><b>Themes &amp; Glass.</b> Pick Classic, Chip or Glass separately for App Windows and Editors in Settings → Appearance, over Solid, <a href="docs/screenshots/library-background.jpg">Wallpaper</a> or Transparent blur.</td>
     <td valign="top"><b>Command Palette (⇧⌘P).</b> Run any window’s commands, jump to pages or Settings, search captures and clips, and try on themes live.</td>
   </tr>
   <tr>
     <td valign="top"><b>Multi-track Studio.</b> Layer text, image and video overlays, edit audio lanes with Detach Audio, shuttle with J/K/L, and place numbered bug-report markers (⌃⇧M).</td>
     <td valign="top"><b>Clipboard, Apps &amp; windows.</b> Draggable ⌃⌘V clipboard popup with opt-in Apps &amp; <code>z</code> folder launcher and window management (⌃⌥⌘M toggles Maximize and Restore).</td>
-    <td valign="top"><b>Optimize, Measure &amp; drag.</b> Shrink PNGs and JPEGs, measure pixel distances with a loupe, drag captures out of the Library, and copy text or a QR code from anywhere on screen.</td>
+    <td valign="top"><b>Optimize, Measure &amp; drag.</b> Shrink PNGs and JPEGs, measure pixel distances with a loupe, and drag captures out of the Library.</td>
   </tr>
   <tr>
-    <td valign="top"><b>Send to Rex.</b> Put screenshots and a message into a coding agent’s prompt in Rex, on this Mac or another, and let a busy agent’s send wait its turn.</td>
+    <td valign="top"><b>Capture Text (⇧⌘O).</b> Drag around text, a table or a QR code anywhere on screen, and what it says is on your clipboard.</td>
     <td valign="top"><b>Apps &amp; Agents.</b> Let Claude Code, Codex and other MCP clients capture, find and share through Sukusho, with your OK in its own window.</td>
     <td valign="top"><b>Saved &amp; Undo.</b> Star a capture or clip to keep it at hand, and bring captures back from the Trash with ⌘Z, names, tags and links included.</td>
   </tr>

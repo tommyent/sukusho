@@ -158,6 +158,8 @@ Shortcuts, Siri and Spotlight can take a full-screen, window or area screenshot,
 
 All MCP clients use the same helper. You can approve a request **Just this once** or **For this session**. Session approvals end when the helper disconnects. You can revoke them in **Connected now**. Deletions ask every time.
 
+<a href="screenshots/send-to-rex.jpg"><img src="screenshots/thumbs/send-to-rex.jpg" alt="Send to Rex open over a marked-up page: coding agents on two Macs with what each is doing, and a message" width="620"></a>
+
 **Send to Rex:** with Rex installed, **Send to Rex…** puts screenshots and a message into a coding agent's prompt in one of Rex's panes, on this Mac or another Mac Rex reaches, and presses Return. It's in the image editor's toolbar, the Library's right-click menu and the inspector's top right for selected screenshots, a recording's Agent Prompt circle, and picture and text clips. A send to an agent that's busy, waiting for an answer or holding a draft waits until the agent is free, on a card in the corner where screenshot previews appear, with **Take Back** and **Send Now** (off while the agent waits for your answer); waiting sends are kept when you quit. Where Rex can't read the prompt, Return is left to you.
 
 ## About this project
