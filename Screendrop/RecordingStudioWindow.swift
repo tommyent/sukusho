@@ -148,7 +148,7 @@ private struct RecordingStudioContent: View {
                     .ignoresSafeArea()
             }
         }
-        .frame(minWidth: Self.minimumWidth - InspectorMetrics.columnMinWidth, minHeight: 720)
+        .frame(minWidth: Self.minimumWidth - InspectorMetrics.columnMinWidth, minHeight: 680)
         // One language at a time; the system asks first if it needs to download one.
         .translationTask(model.translationConfiguration) { session in
             await model.translate(using: session)
