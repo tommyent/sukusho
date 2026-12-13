@@ -11,20 +11,41 @@ import Foundation
 nonisolated struct PreviewAutoCloseClock<ID: Hashable> {
     private var due: [ID: Date] = [:]
     private var pausedAt: Date?
+    private var held: Set<ID> = []
+    private var heldForEditor: Set<ID> = []
 
     var isPaused: Bool { pausedAt != nil }
+
+    func isHeld(_ id: ID) -> Bool { held.contains(id) || heldForEditor.contains(id) }
+
+    /// The card stays until it's closed by hand, or with `forEditor` until the last editor closes.
+    mutating func hold(_ id: ID, forEditor: Bool = false) {
+        if forEditor { heldForEditor.insert(id) } else { held.insert(id) }
+        due[id] = nil
+    }
+
+    /// The last editor closed: the cards held for nothing else, which count down again.
+    mutating func releaseEditorHolds() -> Set<ID> {
+        defer { heldForEditor.removeAll() }
+        return heldForEditor.subtracting(held)
+    }
 
     mutating func start(_ id: ID, seconds: TimeInterval, now: Date) {
         due[id] = (pausedAt ?? now).addingTimeInterval(seconds)
     }
 
+    /// The card is gone.
     mutating func forget(_ id: ID) {
         due[id] = nil
+        held.remove(id)
+        heldForEditor.remove(id)
     }
 
     /// The stack emptied; a hover in progress still holds the next card.
     mutating func forgetAll() {
         due.removeAll()
+        held.removeAll()
+        heldForEditor.removeAll()
     }
 
     mutating func pause(now: Date) {

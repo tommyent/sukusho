@@ -28,11 +28,8 @@ final class ScreenshotPreviewStack {
     static let optimizedNoteDuration: Duration = .seconds(2.5)
     var isExiting = false
 
-    /// Items the user has explicitly engaged with via a high-intent action
-    /// (Quick Look or opening an editor). Auto-close is cancelled for these,
-    /// until the last editor closes (`editorsClosed`), so we never yank a
-    /// capture out from under the user while they are working with it.
-    private var engagedItemIDs: Set<ScreenshotPreviewItem.ID> = []
+    /// Each card's countdown, and the cards it's cancelled for (`markEngaged`), so we never yank a capture out from
+    /// under the user while they are working with it.
     private var autoCloseClock = PreviewAutoCloseClock<ScreenshotPreviewItem.ID>()
 
     /// When true the overlay is tucked into a small "peek" tab at the bottom
@@ -118,13 +115,11 @@ final class ScreenshotPreviewStack {
         isCollapsed = false
     }
 
-    /// The last editor closed: the stack leaves its tab, and the cards it was held for count down again, or they would
-    /// stay until closed by hand (sd-8cr3).
+    /// The last editor closed: the stack leaves its tab, and the cards opened in an editor count down again, or they
+    /// would stay until closed by hand (sd-8cr3).
     func editorsClosed() {
         expand()
-        let held = engagedItemIDs
-        engagedItemIDs.removeAll()
-        held.forEach(scheduleAutoClose)
+        autoCloseClock.releaseEditorHolds().forEach(scheduleAutoClose)
     }
 
     func add(url: URL) async {
@@ -257,7 +252,7 @@ final class ScreenshotPreviewStack {
         switch type {
         case .screenshot:
             if AfterCaptureActions.isEnabled(.annotate, for: type) {
-                markEngaged(id: itemID)
+                markEngaged(id: itemID, forEditor: true)
                 PreviewPanelPresenter.shared.onAnnotate?(url)
             }
             if AfterCaptureActions.isEnabled(.pin, for: type) {
@@ -265,7 +260,7 @@ final class ScreenshotPreviewStack {
             }
         case .recording:
             if AfterCaptureActions.isEnabled(.openVideoEditor, for: type) {
-                markEngaged(id: itemID)
+                markEngaged(id: itemID, forEditor: true)
                 PreviewPanelPresenter.shared.onEditVideo?(url)
             }
         }
@@ -398,20 +393,16 @@ final class ScreenshotPreviewStack {
         if isHovered { autoCloseClock.pause(now: .now) } else { autoCloseClock.resume(now: .now) }
     }
 
-    /// Marks an item as explicitly engaged (Quick Look / editor), cancelling its
-    /// pending auto-close. Called from the high-intent action sites.
-    func markEngaged(id: ScreenshotPreviewItem.ID) {
-        engagedItemIDs.insert(id)
-        autoCloseClock.forget(id)
+    /// Marks an item as explicitly engaged (Quick Look, Save, an editor), cancelling its pending auto-close: for good,
+    /// or `forEditor` until the last editor closes. Called from the high-intent action sites.
+    func markEngaged(id: ScreenshotPreviewItem.ID, forEditor: Bool = false) {
+        autoCloseClock.hold(id, forEditor: forEditor)
     }
 
     private func autoCloseIfIdle(id: ScreenshotPreviewItem.ID) {
         // A high-intent action voids the transient-overlay contract: leave the
         // card on screen until the user dismisses it themselves.
-        guard items.contains(where: { $0.id == id }), !engagedItemIDs.contains(id) else {
-            autoCloseClock.forget(id)
-            return
-        }
+        guard items.contains(where: { $0.id == id }), !autoCloseClock.isHeld(id) else { return }
         // Held while the stack is hovered, and then for the time it had left.
         if autoCloseClock.isPaused || (autoCloseClock.remaining(id, now: .now) ?? 0) > 0.05 {
             let wait = autoCloseClock.remaining(id, now: .now) ?? 0.5
@@ -846,7 +837,6 @@ final class ScreenshotPreviewStack {
         QuickLookPreviewPresenter.dismiss()
         items.removeAll { $0.id == id }
         dismissingItemIDs.remove(id)
-        engagedItemIDs.remove(id)
         autoCloseClock.forget(id)
         clearCompressionState(for: id)
 
@@ -898,7 +888,6 @@ final class ScreenshotPreviewStack {
         QuickLookPreviewPresenter.dismiss()
         items.removeAll()
         dismissingItemIDs.removeAll()
-        engagedItemIDs.removeAll()
         autoCloseClock.forgetAll()
         clearAllCompressionState()
         hoveredItemID = nil
@@ -915,7 +904,6 @@ final class ScreenshotPreviewStack {
         overlayExitTask = nil
         items.removeAll()
         dismissingItemIDs.removeAll()
-        engagedItemIDs.removeAll()
         autoCloseClock.forgetAll()
         clearAllCompressionState()
         hoveredItemID = nil

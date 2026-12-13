@@ -225,7 +225,7 @@ struct PreviewWindowView: View {
                     },
                     onAnnotate: {
                         guard item.kind == .image else { return }
-                        previewStack.markEngaged(id: item.id)
+                        previewStack.markEngaged(id: item.id, forEditor: true)
                         QuickLookPreviewPresenter.dismiss()
                         if let onAnnotate {
                             onAnnotate(item.url)
@@ -235,7 +235,7 @@ struct PreviewWindowView: View {
                     },
                     onEditVideo: {
                         guard item.kind == .video else { return }
-                        previewStack.markEngaged(id: item.id)
+                        previewStack.markEngaged(id: item.id, forEditor: true)
                         QuickLookPreviewPresenter.dismiss()
                         if let onEditVideo {
                             onEditVideo(item.url)

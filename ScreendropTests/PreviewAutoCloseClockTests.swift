@@ -42,4 +42,18 @@ struct PreviewAutoCloseClockTests {
         #expect(clock.remaining(2, now: t0.addingTimeInterval(5)) == nil)
         #expect(clock.remaining(3, now: t0.addingTimeInterval(5)) == 10)
     }
+
+    /// A card whose Save dialog was cancelled stays when an editor on another capture closes.
+    @Test func closingTheLastEditorLetsGoOnlyOfItsOwnCards() {
+        let t0 = Date(timeIntervalSinceReferenceDate: 0)
+        var clock = PreviewAutoCloseClock<Int>()
+        for id in 1...3 { clock.start(id, seconds: 10, now: t0) }
+        clock.hold(1)
+        clock.hold(2, forEditor: true)
+        clock.hold(3, forEditor: true)
+        clock.hold(3)
+        #expect((1...3).allSatisfy { clock.isHeld($0) && clock.remaining($0, now: t0) == nil })
+        #expect(clock.releaseEditorHolds() == [2])
+        #expect(clock.isHeld(1) && !clock.isHeld(2) && clock.isHeld(3))
+    }
 }
