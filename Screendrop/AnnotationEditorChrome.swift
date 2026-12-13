@@ -40,7 +40,8 @@ struct AnnotationZoomControl: View {
                 .padding(.vertical, 7)
                 .contentShape(Capsule())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)   // a borderless menu drops its label's padding
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
         // Outside the menu: glass inside its label doesn't show (27.0.1).

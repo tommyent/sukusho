@@ -218,6 +218,9 @@ import SwiftUI
                "Show Inspector, in the editor's and Studio's toolbar: the shared toggle, with glass")
         expect(host(InspectorToolbarToggle(isPresented: false, floatingChrome: false, diameter: 34) {}).glass == 0,
                "Show Inspector under Reduce Transparency or Increase Contrast: the native button, no glass")
+        // A borderless menu drops its label's padding, which squashed the pill to 15 pt.
+        let zoom = host(AnnotationZoomControl(model: AnnotationEditorModel())).size
+        expect(zoom.width >= 60 && zoom.height >= 28, "the editor's zoom readout: a pill with room around its text (\(zoom))")
     }
 
     private struct CardEntry: Identifiable { let id = "card-1" }
