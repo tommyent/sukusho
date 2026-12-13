@@ -21,11 +21,22 @@ actor AnnotationWallpaperPreviewCache {
     nonisolated static func beginUse() -> BoundedCGImageCache.Lease { imageCache.beginUse() }
 
     func image(for url: URL, maxPixelSize: CGFloat) async -> CGImage? {
+        await keyedImage(for: url, maxPixelSize: maxPixelSize)?.image
+    }
+
+    /// For a window's backdrop, which shows one size at a time: the image with a hold on it. Views at the same
+    /// size share the decode, and it leaves the cache when the last of them lets its hold go.
+    func heldImage(for url: URL, maxPixelSize: CGFloat) async -> (image: CGImage, hold: BoundedCGImageCache.Hold)? {
+        guard let found = await keyedImage(for: url, maxPixelSize: maxPixelSize) else { return nil }
+        return (found.image, Self.imageCache.hold(found.key))
+    }
+
+    private func keyedImage(for url: URL, maxPixelSize: CGFloat) async -> (key: String, image: CGImage)? {
         guard !Task.isCancelled else { return nil }
         let generation = Self.imageCache.generation
         let key = Self.cacheID(for: url, maxPixelSize: maxPixelSize)
         if let cachedImage = Self.imageCache.image(for: key) {
-            return cachedImage
+            return (key, cachedImage)
         }
 
         // Old completions must not remove a newer generation's work.
@@ -45,11 +56,9 @@ actor AnnotationWallpaperPreviewCache {
         if inFlightImages[workKey]?.id == pending.id { inFlightImages[workKey] = nil }
         guard !Task.isCancelled else { return nil }
 
-        if let image {
-            Self.imageCache.insert(image, for: key, generation: generation)
-        }
-
-        return image
+        guard let image else { return nil }
+        Self.imageCache.insert(image, for: key, generation: generation)
+        return (key, image)
     }
 
     /// Stable identity for a downsampled image. Includes the file signature so

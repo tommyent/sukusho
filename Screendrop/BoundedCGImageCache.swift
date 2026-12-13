@@ -3,11 +3,23 @@ import Foundation
 
 /// A byte-bounded LRU shared by active consumers. The last lease releases
 /// every image; a generation check rejects work started before that release.
+/// A consumer can also hold the one image it shows, which then leaves with its last hold.
 nonisolated final class BoundedCGImageCache: @unchecked Sendable {
     nonisolated final class Lease: Sendable {
         private let cache: BoundedCGImageCache
         fileprivate init(cache: BoundedCGImageCache) { self.cache = cache }
         deinit { cache.endUse() }
+    }
+
+    /// Keeps one image shareable for as long as a consumer shows it.
+    nonisolated final class Hold: Sendable {
+        private let cache: BoundedCGImageCache
+        private let key: String
+        fileprivate init(cache: BoundedCGImageCache, key: String) {
+            self.cache = cache
+            self.key = key
+        }
+        deinit { cache.endHold(key) }
     }
 
     private struct Entry {
@@ -20,6 +32,7 @@ nonisolated final class BoundedCGImageCache: @unchecked Sendable {
     private let byteLimit: Int
     private let countLimit: Int
     private var entries: [String: Entry] = [:]
+    private var holds: [String: Int] = [:]
     private var bytes = 0
     private var users = 0
     private var epoch: UInt64 = 0
@@ -46,6 +59,21 @@ nonisolated final class BoundedCGImageCache: @unchecked Sendable {
     }
 
     func removeAll() { lock.withLock { clearLocked() } }
+
+    /// For a consumer that shows `key`'s image. When the last hold on a key ends, its image leaves the cache:
+    /// nobody shows it any more, and other consumers' leases would otherwise keep it.
+    func hold(_ key: String) -> Hold {
+        lock.withLock { holds[key, default: 0] += 1 }
+        return Hold(cache: self, key: key)
+    }
+
+    private func endHold(_ key: String) {
+        lock.withLock {
+            let left = (holds[key] ?? 1) - 1
+            holds[key] = left > 0 ? left : nil
+            if left == 0, let removed = entries.removeValue(forKey: key) { bytes -= removed.cost }
+        }
+    }
 
     private func clearLocked() {
         entries.removeAll()

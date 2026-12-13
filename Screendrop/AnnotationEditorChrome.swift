@@ -660,6 +660,9 @@ private struct WorkspaceWallpaper: View {
 
     @Environment(\.displayScale) private var displayScale
     @State private var image: CGImage?
+    /// Another window's lease keeps the shared cache alive, so this view holds the one size it shows:
+    /// a size it has left is decoded only for as long as another view still shows it.
+    @State private var hold: BoundedCGImageCache.Hold?
     @State private var cacheLease: BoundedCGImageCache.Lease?
 
     var body: some View {
@@ -685,6 +688,7 @@ private struct WorkspaceWallpaper: View {
         }
         .onAppear { cacheLease = AnnotationWallpaperPreviewCache.beginUse() }
         .onDisappear {
+            hold = nil
             cacheLease = nil
             image = nil
         }
@@ -698,15 +702,20 @@ private struct WorkspaceWallpaper: View {
         let size = await Task.detached(priority: .utility) { WorkspaceBackground.pixelSize(of: url) }.value
         guard !Task.isCancelled else { return }
         guard let size else {
+            hold = nil
             image = nil
             return
         }
         let decodeSize = WorkspaceBackground.decodeSize(image: size, bounds: bounds, blurred: blurred)
-        let loaded = await AnnotationWallpaperPreviewCache.shared.image(for: url, maxPixelSize: CGFloat(decodeSize))
+        let loaded = await AnnotationWallpaperPreviewCache.shared.heldImage(for: url, maxPixelSize: CGFloat(decodeSize))
+        // A cancelled load lets its hold go here, so a decode that reached the cache just before the cancel
+        // leaves it again unless a view shows that size.
         guard !Task.isCancelled else { return }
         // The file reads (its size did), so a nil decode is passing, such as the shared cache emptied mid-decode;
         // keep the last good image rather than latching blank, since nothing retries until the url or size changes.
-        image = loaded ?? image
+        guard let loaded else { return }
+        image = loaded.image
+        hold = loaded.hold
     }
 }
 

@@ -54,6 +54,23 @@ struct EditorResourceTests {
         print("PASS: hard byte/count limits, LRU, multiple consumers, last-close release, stale decode rejection")
     }
 
+    @Test static func checkHeldImages() {
+        let sample = image()
+        let cost = sample.bytesPerRow * sample.height
+        let cache = BoundedCGImageCache(byteLimit: cost * 4, countLimit: 4)
+        let lease = cache.beginUse()
+        cache.insert(sample, for: "shared", generation: cache.generation)
+        cache.insert(sample, for: "unheld", generation: cache.generation)
+        var windows = [cache.hold("shared"), cache.hold("shared")]
+        windows.removeLast()
+        #expect(cache.image(for: "shared") === sample, "A window that leaves must not take the image from one that still shows it")
+        windows.removeAll()
+        #expect(cache.image(for: "shared") == nil, "The last hold's end must release the image")
+        #expect(cache.image(for: "unheld") === sample && cache.retainedBytes == cost,
+                "The end of a hold must leave the other images, and give its own bytes back to the budget")
+        withExtendedLifetime(lease) {}
+    }
+
     @Test static func checkRedactions() {
         let cache = AnnoRedactionPreviewCache()
         let source = image(64)

@@ -353,6 +353,23 @@ struct GlassThemeTests {
         #expect(centre(of: second).blue > 0.9)
     }
 
+    /// A window's backdrop holds the size it shows: a second window at that size shares the decode, and it
+    /// leaves the cache with the last of them, though another consumer's lease keeps the cache alive (sd-0ryh).
+    @Test func aBackdropsDecodeLeavesTheCacheWithItsLastHold() async throws {
+        let url = try flatTIFF(red: 1, blue: 0, in: try temporaryFolder())
+        let cache = AnnotationWallpaperPreviewCache.shared
+        let lease = AnnotationWallpaperPreviewCache.beginUse()
+        defer { _ = lease }
+        var windows = [try #require(await cache.heldImage(for: url, maxPixelSize: 16)),
+                       try #require(await cache.heldImage(for: url, maxPixelSize: 16))]
+        let decode = windows[0].image
+        #expect(windows[1].image === decode)
+        windows.removeLast()
+        #expect(await cache.image(for: url, maxPixelSize: 16) === decode, "one window left while the other shows it")
+        windows.removeAll()
+        #expect(await cache.image(for: url, maxPixelSize: 16) !== decode, "no window showed it, so it was decoded again")
+    }
+
     /// The bar's words take the primary ink under its own secondary style (Astra 3-7); only the mark is green.
     @Test @MainActor func successWordsOnGlassTakeThePrimaryInk() throws {
         let view = HStack { StatusSuccess(title: "Copied", systemImage: "checkmark.circle.fill", onGlass: true) }
