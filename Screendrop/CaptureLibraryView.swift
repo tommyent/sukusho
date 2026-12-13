@@ -1353,6 +1353,7 @@ enum LibraryFloatingSidebar {
         _ window: NSWindow?,
         floating: Bool,
         hasSidebar: Bool = true,
+        sidebarVisible: Bool = true,
         inspectorVisible: Bool = true
     ) -> Bool {
         guard let content = window?.contentView else { return true }
@@ -1361,16 +1362,19 @@ enum LibraryFloatingSidebar {
         // drop the sidebar branch if a future macOS restores floating sidebars or exposes a public opt-in.
         if #available(macOS 27.2, *), hasSidebar {
             if let sidebar = findPane(behavior: .sidebar, in: content) {
-                sidebarDone = sidebar.isCollapsed ? true : updatePane(sidebar, floating: floating, isTrailing: false)
+                // A pane told to show is still collapsed at first: not done, or it would open flush against the window.
+                sidebarDone = sidebar.isCollapsed
+                    ? !sidebarVisible
+                    : updatePane(sidebar, floating: floating, isTrailing: false)
             } else {
                 sidebarDone = false
             }
         }
         var inspectorDone = true
         if let inspector = findPane(behavior: .inspector, in: content) {
-            if !inspector.isCollapsed {
-                inspectorDone = updatePane(inspector, floating: floating, isTrailing: true)
-            }
+            inspectorDone = inspector.isCollapsed
+                ? !inspectorVisible
+                : updatePane(inspector, floating: floating, isTrailing: true)
         } else if inspectorVisible {
             inspectorDone = false
         }
@@ -1384,6 +1388,8 @@ enum LibraryFloatingSidebar {
         let trail = floating ? (isTrailing ? outerInset : innerInset) : 0
         let vert = floating ? verticalInset : 0
 
+        // While a pane slides in, the constraint for the window's edge isn't there yet: look again until it is.
+        var outerEdgeSet = false
         for constraint in wrapper.constraints {
             let isGlassToWrapper = (constraint.firstItem === glass && constraint.secondItem === wrapper)
                 || (constraint.firstItem === wrapper && constraint.secondItem === glass)
@@ -1391,8 +1397,10 @@ enum LibraryFloatingSidebar {
             switch (constraint.firstAttribute, constraint.secondAttribute) {
             case (.leading, .leading):
                 constraint.constant = (constraint.firstItem === glass) ? lead : -lead
+                if !isTrailing { outerEdgeSet = true }
             case (.trailing, .trailing):
                 constraint.constant = (constraint.firstItem === glass) ? -trail : trail
+                if isTrailing { outerEdgeSet = true }
             case (.top, .top):
                 constraint.constant = (constraint.firstItem === glass) ? vert : -vert
             case (.bottom, .bottom):
@@ -1503,7 +1511,7 @@ enum LibraryFloatingSidebar {
                   abs(sibling.frame.minX - edge) <= 4 || abs(sibling.frame.maxX - edge) <= 4 else { continue }
             sibling.alphaValue = floating ? 0 : 1
         }
-        return true
+        return outerEdgeSet
     }
 
     private static func findPane(behavior: NSSplitViewItem.Behavior, in root: NSView) -> Pane? {

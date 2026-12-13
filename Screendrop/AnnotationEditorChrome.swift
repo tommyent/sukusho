@@ -579,6 +579,7 @@ private struct GlassWindowChromeModifier: ViewModifier {
                         host.window,
                         floating: floatingChrome,
                         hasSidebar: hasSidebar,
+                        sidebarVisible: sidebarVisible,
                         inspectorVisible: inspectorVisible
                     )
                     if done { break }
