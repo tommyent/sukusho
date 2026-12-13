@@ -1,13 +1,15 @@
-// swiftc -parse-as-library -default-isolation MainActor scripts/check-library-thumbnails.swift \
-//   Screendrop/{CaptureLibraryThumbnails,CaptureThumbnailDiskCache}.swift -o /tmp/check-library-thumbnails
+// Compiled with the app's own sources: python3 scripts/check-editor-idle-save.py /path/to/DevDerivedData \
+//   scripts/check-library-thumbnails.swift
 import AppKit
 import ImageIO
 
-nonisolated struct CaptureLibraryItem: Sendable {
-    let fileURL: URL
-    let isVideo = false
-    let thumbnailKey: String
-    var ownedURL: URL { fileURL }
+private extension CaptureLibraryItem {
+    init(fileURL: URL, thumbnailKey: String) {
+        self.init(id: fileURL.path, historyIDs: [], name: fileURL.lastPathComponent, customName: nil, fileURL: fileURL,
+                  session: nil, createdAt: .distantPast, modifiedAt: .distantPast, pixelWidth: 0, pixelHeight: 0,
+                  duration: nil, isVideo: false, hasEdits: false, hasDraft: false, cloudURL: nil, tags: [],
+                  thumbnailKey: thumbnailKey)
+    }
 }
 
 @main struct LibraryThumbnailChecks {
