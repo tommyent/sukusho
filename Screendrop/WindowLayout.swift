@@ -338,64 +338,19 @@ nonisolated enum WindowLayout {
     }
 }
 
-/// Saved pre-maximize frame and the actual maximized frame a window landed on
-/// (for example after character-grid snapping in terminals or size-limit clamping).
-nonisolated struct WindowMaximizeRecord: Equatable, Sendable {
-    var preMaximizeFrame: ScreenBounds
-    var maximizedFrame: ScreenBounds
-}
-
-/// Pure Maximize ↔ Restore toggle decision for `WindowAction.maximize`.
+/// What `WindowAction.maximize` does: fills the window's display, and pressed again centers the window at 80% of it, the
+/// same size every time whatever the window was before (sd-70ol).
 nonisolated enum WindowMaximizeToggle {
     static let defaultTolerance: Double = 4.0
-    static let fallbackScale: Double = 0.8
+    static let restoreScale: Double = 0.8
 
     enum Decision: Equatable, Sendable {
-        case maximize(target: WindowLayout.Target, preMaximizeFrame: ScreenBounds)
-        case restore(target: WindowLayout.Target, clearSaved: Bool)
+        case maximize(WindowLayout.Target)
+        case restore(WindowLayout.Target)
     }
 
-    static func isMaximized(
-        current: ScreenBounds,
-        visibleFrame: ScreenBounds,
-        saved: WindowMaximizeRecord?,
-        tolerance: Double = defaultTolerance
-    ) -> Bool {
-        if WindowLayout.framesMatch(current, visibleFrame, tolerance: tolerance) {
-            return true
-        }
-        if let saved, WindowLayout.framesMatch(current, saved.maximizedFrame, tolerance: tolerance) {
-            return true
-        }
-        return false
-    }
-
-    /// Clamps a saved pre-maximize frame to the current display's `visibleFrame` and optional size limits,
-    /// keeping its size and origin unchanged whenever it already fits.
-    static func clampedRestoreFrame(
-        _ frame: ScreenBounds,
-        in visible: ScreenBounds,
-        minimum: CGSize = .zero,
-        maximum: CGSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-    ) -> ScreenBounds {
-        let fitted = ScreenBounds(
-            x: frame.x,
-            y: frame.y,
-            width: min(frame.width, visible.width),
-            height: min(frame.height, visible.height)
-        )
-        let sized = WindowLayout.clamped(fitted, minimum: minimum, maximum: maximum)
-        let origin = WindowLayout.clampedPosition(
-            desired: sized,
-            actualWidth: sized.width,
-            actualHeight: sized.height,
-            within: visible
-        )
-        return ScreenBounds(x: origin.x, y: origin.y, width: sized.width, height: sized.height)
-    }
-
-    /// Centered 80% × 80% fallback frame for a window that was already maximized with no saved pre-maximize frame.
-    static func fallbackRestoreFrame(
+    /// Centered at 80% × 80% of `visible`, within the window's size limits.
+    static func restoreFrame(
         in visible: ScreenBounds,
         minimum: CGSize = .zero,
         maximum: CGSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -404,8 +359,8 @@ nonisolated enum WindowMaximizeToggle {
             ScreenBounds(
                 x: visible.x,
                 y: visible.y,
-                width: floor(visible.width * fallbackScale),
-                height: floor(visible.height * fallbackScale)
+                width: floor(visible.width * restoreScale),
+                height: floor(visible.height * restoreScale)
             ),
             minimum: minimum,
             maximum: maximum
@@ -425,47 +380,33 @@ nonisolated enum WindowMaximizeToggle {
         return ScreenBounds(x: origin.x, y: origin.y, width: sized.width, height: sized.height)
     }
 
+    /// `maximizedFrame` is where this window landed when it was last maximized: a terminal snapping to its character
+    /// grid, or a window with a size limit, ends up smaller than the display and still counts as maximized.
     static func decide(
         current: ScreenBounds,
         screens: [DisplayScreen],
-        saved: WindowMaximizeRecord?,
+        maximizedFrame: ScreenBounds?,
         minimum: CGSize = .zero,
         maximum: CGSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
         tolerance: Double = defaultTolerance
     ) -> Decision? {
         guard let idx = WindowLayout.screenIndex(for: current, in: screens) else { return nil }
         let visible = screens[idx].visibleFrame
-        if isMaximized(current: current, visibleFrame: visible, saved: saved, tolerance: tolerance) {
-            let restoreFrame: ScreenBounds
-            if let saved {
-                restoreFrame = clampedRestoreFrame(
-                    saved.preMaximizeFrame,
-                    in: visible,
-                    minimum: minimum,
-                    maximum: maximum
-                )
-            } else {
-                restoreFrame = fallbackRestoreFrame(in: visible, minimum: minimum, maximum: maximum)
-            }
-            return .restore(
-                target: WindowLayout.Target(frame: restoreFrame, visibleFrame: visible, crossDisplay: false),
-                clearSaved: saved != nil
-            )
-        }
-        return .maximize(
-            target: WindowLayout.Target(frame: visible, visibleFrame: visible, crossDisplay: false),
-            preMaximizeFrame: current
-        )
+        let isMaximized = [visible, maximizedFrame].compactMap { $0 }
+            .contains { WindowLayout.framesMatch(current, $0, tolerance: tolerance) }
+        let frame = isMaximized ? restoreFrame(in: visible, minimum: minimum, maximum: maximum) : visible
+        let target = WindowLayout.Target(frame: frame, visibleFrame: visible, crossDisplay: false)
+        return isMaximized ? .restore(target) : .maximize(target)
     }
 }
 
-/// Bounded LRU cache of saved maximize-restore frames keyed by window identity.
+/// Bounded LRU cache of the frames maximized windows landed on, keyed by window identity.
 /// Prunes dead entries (deallocated own windows or terminated external PIDs) and evicts the
 /// least-recently-used entry past `capacity`.
 nonisolated struct WindowMaximizeHistory<Key: Equatable> {
     struct Entry: Equatable {
         var key: Key
-        var record: WindowMaximizeRecord
+        var frame: ScreenBounds
     }
 
     let capacity: Int
@@ -482,13 +423,13 @@ nonisolated struct WindowMaximizeHistory<Key: Equatable> {
     }
 
     mutating func store(
-        _ record: WindowMaximizeRecord,
+        _ frame: ScreenBounds,
         for key: Key,
         whereAlive isAlive: (Key) -> Bool = { _ in true }
     ) {
         prune(whereAlive: isAlive)
         entries.removeAll { $0.key == key }
-        entries.append(Entry(key: key, record: record))
+        entries.append(Entry(key: key, frame: frame))
         if entries.count > capacity {
             entries.removeFirst(entries.count - capacity)
         }
@@ -497,22 +438,22 @@ nonisolated struct WindowMaximizeHistory<Key: Equatable> {
     mutating func lookup(
         for key: Key,
         whereAlive isAlive: (Key) -> Bool = { _ in true }
-    ) -> WindowMaximizeRecord? {
+    ) -> ScreenBounds? {
         prune(whereAlive: isAlive)
         guard let idx = entries.firstIndex(where: { $0.key == key }) else { return nil }
         let entry = entries.remove(at: idx)
         entries.append(entry)
-        return entry.record
+        return entry.frame
     }
 
     @discardableResult
     mutating func remove(
         for key: Key,
         whereAlive isAlive: (Key) -> Bool = { _ in true }
-    ) -> WindowMaximizeRecord? {
+    ) -> ScreenBounds? {
         prune(whereAlive: isAlive)
         guard let idx = entries.firstIndex(where: { $0.key == key }) else { return nil }
-        return entries.remove(at: idx).record
+        return entries.remove(at: idx).frame
     }
 }
 

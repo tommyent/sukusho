@@ -318,15 +318,13 @@ final class WindowManager {
         let limits = window.frameSizeLimits
 
         let target: WindowLayout.Target
-        var preMaximizeToSave: ScreenBounds?
-        var clearSavedAfterMove = false
+        var maximizes = false
 
         if action == .maximize {
-            let saved = ownMaximizeHistory.lookup(for: key, whereAlive: \.isAlive)
             guard let decision = WindowMaximizeToggle.decide(
                 current: current,
                 screens: screens,
-                saved: saved,
+                maximizedFrame: ownMaximizeHistory.lookup(for: key, whereAlive: \.isAlive),
                 minimum: limits.minimum,
                 maximum: limits.maximum
             ) else {
@@ -334,12 +332,11 @@ final class WindowManager {
                 return
             }
             switch decision {
-            case .maximize(let maxTarget, let preMaximizeFrame):
-                target = maxTarget
-                preMaximizeToSave = preMaximizeFrame
-            case .restore(let restoreTarget, let clearSaved):
-                target = restoreTarget
-                clearSavedAfterMove = clearSaved
+            case .maximize(let full):
+                target = full
+                maximizes = true
+            case .restore(let centered):
+                target = centered
             }
         } else {
             guard let computed = WindowLayout.target(for: action, window: current, screens: screens) else {
@@ -347,7 +344,6 @@ final class WindowManager {
                 return
             }
             target = computed
-            clearSavedAfterMove = true
         }
 
         guard gate.isCurrent(token) else { return }
@@ -360,14 +356,9 @@ final class WindowManager {
             window.setFrameOrigin(clamped.toAppKit(primaryHeight: primary).origin)
         }
         guard gate.isCurrent(token) else { return }
-        if let preMaximizeFrame = preMaximizeToSave {
-            let landed = screenBounds(of: window, primaryHeight: primary)
-            ownMaximizeHistory.store(
-                WindowMaximizeRecord(preMaximizeFrame: preMaximizeFrame, maximizedFrame: landed),
-                for: key,
-                whereAlive: \.isAlive
-            )
-        } else if clearSavedAfterMove {
+        if maximizes {
+            ownMaximizeHistory.store(screenBounds(of: window, primaryHeight: primary), for: key, whereAlive: \.isAlive)
+        } else {
             _ = ownMaximizeHistory.remove(for: key, whereAlive: \.isAlive)
         }
     }
@@ -556,32 +547,28 @@ private nonisolated final class WindowAXWorker: @unchecked Sendable {
         let key = ExternalWindowKey(pid: pid, element: window)
 
         let target: WindowLayout.Target
-        var preMaximizeToSave: ScreenBounds?
-        var clearSavedAfterMove = false
+        var maximizes = false
 
         if action == .maximize {
-            let saved = maximizeHistory.lookup(for: key, whereAlive: { Self.isPIDAlive($0.pid) })
             guard let decision = WindowMaximizeToggle.decide(
                 current: current,
                 screens: screens,
-                saved: saved
+                maximizedFrame: maximizeHistory.lookup(for: key, whereAlive: { Self.isPIDAlive($0.pid) })
             ) else {
                 return false
             }
             switch decision {
-            case .maximize(let maxTarget, let preMaximizeFrame):
-                target = maxTarget
-                preMaximizeToSave = preMaximizeFrame
-            case .restore(let restoreTarget, let clearSaved):
-                target = restoreTarget
-                clearSavedAfterMove = clearSaved
+            case .maximize(let full):
+                target = full
+                maximizes = true
+            case .restore(let centered):
+                target = centered
             }
         } else {
             guard let computed = WindowLayout.target(for: action, window: current, screens: screens) else {
                 return false
             }
             target = computed
-            clearSavedAfterMove = true
         }
 
         // Chromium/Electron apps fight or animate AX frame writes when AXEnhancedUserInterface
@@ -622,14 +609,10 @@ private nonisolated final class WindowAXWorker: @unchecked Sendable {
         }
         let enhancedUIRestored = restoreIfNeeded()
         if gate.isCurrent(token) {
-            if let preMaximizeFrame = preMaximizeToSave {
-                let landed = readFrame(of: window) ?? target.frame
-                maximizeHistory.store(
-                    WindowMaximizeRecord(preMaximizeFrame: preMaximizeFrame, maximizedFrame: landed),
-                    for: key,
-                    whereAlive: { Self.isPIDAlive($0.pid) }
-                )
-            } else if clearSavedAfterMove {
+            if maximizes {
+                maximizeHistory.store(readFrame(of: window) ?? target.frame, for: key,
+                                      whereAlive: { Self.isPIDAlive($0.pid) })
+            } else {
                 _ = maximizeHistory.remove(for: key, whereAlive: { Self.isPIDAlive($0.pid) })
             }
         }
