@@ -265,7 +265,8 @@ nonisolated enum TallCapture {
 
     /// The image's top square, `width` px wide where the image is, redrawn so the cached square doesn't keep the rest.
     /// ImageIO reads all of a PNG for any part of it, so the whole image is read at every 2nd, 4th or 8th pixel, blended:
-    /// the coarsest step still `width` px wide, or coarser until it holds at most 10 million pixels (40 MB).
+    /// the coarsest step still `width` px wide, or coarser until it holds at most 10 million pixels (40 MB; ImageIO still
+    /// reads a few kinds whole, such as WebP and palette PNG). Change `:top2` in the thumbnail cache with the picture.
     static func topSquare(of source: CGImageSource, width: Int) -> CGImage? {
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let pixelWidth = properties[kCGImagePropertyPixelWidth] as? Int, pixelWidth > 0,

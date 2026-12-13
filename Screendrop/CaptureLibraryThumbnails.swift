@@ -64,7 +64,7 @@ actor CaptureLibraryThumbnails {
         let url = preview?.url ?? url
         let size = Self.bucket(for: CGFloat(maxPixelSize))
         guard let meta = ScreendropStorage.fileMetadata(at: url) else { return nil }
-        let version = "v4:\(url.path):\(meta.size):\(meta.modified.timeIntervalSince1970):\(isVideo ? version : ""):\(preview?.revision ?? ""):\(size)\(top ? ":top" : "")"
+        let version = "v4:\(url.path):\(meta.size):\(meta.modified.timeIntervalSince1970):\(isVideo ? version : ""):\(preview?.revision ?? ""):\(size)\(top ? ":top2" : "")"
         let filename = disk.url(for: version, source: owner).lastPathComponent
         let key = filename as NSString
         if let image = cache.object(forKey: key) { return image }
