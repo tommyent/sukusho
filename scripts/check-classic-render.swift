@@ -1,4 +1,4 @@
-// Built twice by check-classic-render.sh, against beta 5's sources and against today's: the same fixture of
+// Built twice by check-classic-render.sh, against BASE's sources and against today's: the same fixture of
 // Classic's surfaces, rendered with each, raw RGBA bytes out. Only APIs that both revisions have.
 // Usage: check-classic-render <output folder>
 import AppKit
@@ -18,7 +18,9 @@ import SwiftUI
 
     @MainActor static func render(_ view: some View, _ name: String, to out: URL, scheme: ColorScheme) throws {
         for scale in [1.0, 2.0] {
-            let renderer = ImageRenderer(content: view.environment(\.colorScheme, scheme))
+            // A window names its theme for its views; without one they follow this Mac's Light or Dark.
+            let theme = scheme == .dark ? AppTheme.classicDark : .classicLight
+            let renderer = ImageRenderer(content: view.environment(\.appearanceThemeID, theme.id).environment(\.colorScheme, scheme))
             renderer.scale = scale
             // Dynamic NSColors resolve against the drawing appearance, which a windowless renderer doesn't set.
             var image: CGImage?

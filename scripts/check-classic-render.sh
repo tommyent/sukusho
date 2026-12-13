@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Classic draws byte for byte as beta 5 did, before the theme layer: check-classic-render.swift's fixture (every chrome
+# Classic draws byte for byte as it did at BASE (1.5.0's look): check-classic-render.swift's fixture (every chrome
 # colour Classic holds, the workspace ground, list rows, marks, and the grid card previews at 140, 220 and 320 pt in
 # four states), rendered with the sources at BASE and with today's, must give identical RGBA bytes, light and dark,
 # at 1x and 2x. ImageRenderer can't draw materials or system controls, so the toolbar, sidebar list and Settings'
@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DERIVED=${1:?"usage: $0 <Dev DerivedData folder> [base revision]"}
-BASE=${2:-07bd481}
+BASE=${2:-3230daad}
 PRODUCTS="$DERIVED/Build/Products/Debug Dev"
 SPARKLE="$DERIVED/SourcePackages/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64"
 [[ -f "$PRODUCTS/DockProgress.o" ]] || { echo "Classic render check: build the Screendrop Dev scheme into $DERIVED first"; exit 1; }
