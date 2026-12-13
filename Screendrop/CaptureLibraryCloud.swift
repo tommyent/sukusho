@@ -656,10 +656,10 @@ struct CloudLibraryPage: View {
                 }
                 .workspaceTextPlate()
             } else if !cloud.hasLoaded {
-                ProgressView("Loading Uploads…").workspaceTextPlate().frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView(cloud.showsReceived ? "Loading Received Files…" : "Loading Uploads…").workspaceTextPlate().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = cloud.loadError, cloud.uploads.isEmpty {
                 ContentUnavailableView {
-                    Label("Couldn’t Load Uploads", systemImage: "exclamationmark.triangle")
+                    Label(cloud.showsReceived ? "Couldn’t Load Received Files" : "Couldn’t Load Uploads", systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(error)
                 } actions: {
