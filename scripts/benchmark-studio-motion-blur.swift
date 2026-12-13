@@ -7,6 +7,16 @@ import ImageIO
 import Metal
 import UniformTypeIdentifiers
 
+extension StudioMetalScreenRenderer {
+    /// One frame from start to finish; the exporter keeps one in flight instead.
+    func render(screenFrame: CVPixelBuffer, sampleRects: [CGRect], into destination: CVPixelBuffer) -> Bool {
+        guard let submission = submit(screenFrame: screenFrame, sampleRects: sampleRects, into: destination) else {
+            return false
+        }
+        return wait(for: submission)
+    }
+}
+
 @main
 struct MotionBlurBenchmark {
     static let space = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -69,7 +79,7 @@ struct MotionBlurBenchmark {
         return image
     }
 
-    static func reference(source: CGImage, backdrop: CGImage, rects: [CGRect], path: CGPath, into buffer: CVPixelBuffer)
+    static func coreGraphics(source: CGImage, backdrop: CGImage, rects: [CGRect], path: CGPath, into buffer: CVPixelBuffer)
     {
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
@@ -82,6 +92,38 @@ struct MotionBlurBenchmark {
         for (i, rect) in rects.enumerated() {
             c.setAlpha(1 / CGFloat(i + 1))
             c.draw(source, in: CGRect(x: rect.minX, y: size.height - rect.maxY, width: rect.width, height: rect.height))
+        }
+    }
+
+    /// What the pass should look like: drawn at 4x, then averaged down. Core Graphics at output size is no reference
+    /// for reduced footage: it aliases fine detail, and 2 samples don't hide that.
+    static func reference(source: CGImage, backdrop: CGImage, rects: [CGRect], path: CGPath, into buffer: CVPixelBuffer)
+    {
+        let k = 4
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        var scale = CGAffineTransform(scaleX: CGFloat(k), y: CGFloat(k))
+        let large = Self.buffer(width * k, height * k)
+        coreGraphics(
+            source: source, backdrop: backdrop, rects: rects.map { $0.applying(scale) }, path: path.copy(using: &scale)!,
+            into: large)
+        CVPixelBufferLockBaseAddress(large, .readOnly)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(large, .readOnly)
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+        }
+        let from = CVPixelBufferGetBaseAddress(large)!.assumingMemoryBound(to: UInt8.self)
+        let to = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self)
+        for y in 0..<height {
+            for x in 0..<(width * 4) {
+                var sum = 0
+                for dy in 0..<k {
+                    let row = (y * k + dy) * CVPixelBufferGetBytesPerRow(large)
+                    for dx in 0..<k { sum += Int(from[row + (x / 4 * k + dx) * 4 + x % 4]) }
+                }
+                to[y * CVPixelBufferGetBytesPerRow(buffer) + x] = UInt8((sum + k * k / 2) / (k * k))
+            }
         }
     }
 
@@ -153,6 +195,7 @@ struct MotionBlurBenchmark {
             else { fatalError("Metal setup failed") }
             let cpuBuffer = buffer(width, height)
             let gpuBuffer = buffer(width, height)
+            let referenceBuffer = buffer(width, height)
             for samples in [2, 8, 24] {
                 let rects: [CGRect] = (0..<samples).map { index in
                     let i = CGFloat(index)
@@ -160,16 +203,14 @@ struct MotionBlurBenchmark {
                         x: -i * 2 + card.minX, y: -i * 1.1 + card.minY, width: card.width * 1.3 + i * 3,
                         height: card.height * 1.3 + i * 2)
                 }
-                reference(source: source, backdrop: backdrop, rects: rects, path: path, into: cpuBuffer)
-                // The app retains Core Graphics for light blur when reducing
-                // footage. Do not quietly include those cases in GPU claims.
-                guard StudioMetalScreenRenderer.shouldAccelerate(screenFrame: sourceBuffer, sampleRects: rects) else {
-                    print("\(width)x\(height) input=\(inputScale)x samples=\(samples): Core Graphics quality fallback")
-                    continue
-                }
+                // Only an extreme jump inside one shutter falls back to Core Graphics, and none of these is one.
+                precondition(
+                    StudioMetalScreenRenderer.shouldAccelerate(screenFrame: sourceBuffer, sampleRects: rects),
+                    "The app would draw this frame with Core Graphics")
+                reference(source: source, backdrop: backdrop, rects: rects, path: path, into: referenceBuffer)
                 precondition(
                     gpu.render(screenFrame: sourceBuffer, sampleRects: rects, into: gpuBuffer), "Metal render failed")
-                let result = metrics(cpuBuffer, gpuBuffer)
+                let result = metrics(referenceBuffer, gpuBuffer)
                 print(
                     "Quality: \(width)x\(height) input=\(inputScale)x samples=\(samples) MAE=\(result.mae) PSNR=\(result.psnr)"
                 )
@@ -181,7 +222,7 @@ struct MotionBlurBenchmark {
                 var start = CFAbsoluteTimeGetCurrent()
                 for _ in 0..<iterations {
                     autoreleasepool {
-                        reference(source: source, backdrop: backdrop, rects: rects, path: path, into: cpuBuffer)
+                        coreGraphics(source: source, backdrop: backdrop, rects: rects, path: path, into: cpuBuffer)
                     }
                 }
                 let cpu = (CFAbsoluteTimeGetCurrent() - start) * 1000 / Double(iterations)
@@ -198,6 +239,7 @@ struct MotionBlurBenchmark {
                         format: "%dx%d samples=%d CPU=%.2fms Metal=%.2fms speedup=%.2fx MAE=%.3f PSNR=%.2fdB max=%d",
                         width, height, samples, cpu, metal, cpu / metal, result.mae, result.psnr, result.max))
                 if width == 1920 {
+                    save(referenceBuffer, to: output.appendingPathComponent("reference-\(inputScale)x-\(samples).png"))
                     save(cpuBuffer, to: output.appendingPathComponent("cpu-\(inputScale)x-\(samples).png"))
                     save(gpuBuffer, to: output.appendingPathComponent("metal-\(inputScale)x-\(samples).png"))
                 }

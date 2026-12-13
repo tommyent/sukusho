@@ -15,16 +15,16 @@ Both choices are stored in the project's export settings, inherited by Share and
 
 ## Rendering policy
 
-- Magnified motion-blur frames use Metal with the original shutter rectangles.
-- Reduced frames use Metal when the shutter has at least 8 samples. Lighter blur during reduction stays on Core Graphics: numerical comparisons exposed larger spatial-filter differences in that case.
-- Settled frames retain their single Core Graphics draw. When the decoded source buffer and viewport rectangle repeat, subsequent frames reuse those exact screen/backdrop pixels.
+- Every frame, settled or blurred, magnified or reduced, uses Metal with the original shutter rectangles, so an export never alternates between two spatial filters.
+- The exception is an extreme jump inside one shutter, where one rectangle is less than a quarter of the size of the texture the samples share. Core Graphics draws that frame.
+- When the decoded source buffer and viewport rectangle of a settled frame repeat, subsequent frames reuse those exact screen/backdrop pixels.
 - If Metal initialization, buffer mapping, geometry validation, or rendering fails, the export continues through Core Graphics. A GPU failure disables further GPU attempts for that export.
 
 `StudioMotionBlur.metal` combines the shutter samples in one compute pass, using cubic reconstruction for magnification and scale-aware Lanczos reconstruction for reduction. For large reductions, one Metal Performance Shaders Lanczos prepass bounds the filter footprint while retaining up to twice the required resolution. The cached backdrop and rounded-card mask use the same Core Graphics drawing paths as the original compositor.
 
 Reader and writer buffers are Metal-compatible IOSurfaces. GPU completion precedes the CPU lock, after which the existing pointer, press effects, camera, keystroke, subtitle, and karaoke rendering runs unchanged. Core Video texture wrappers remain alive until the command buffer completes, as required by [Apple's texture-cache documentation](https://developer.apple.com/documentation/corevideo/cvmetaltexturecachecreatetexturefromimage(_:_:_:_:_:_:_:_:_:)). Resources belong to one compositor/export, with one command buffer in flight and one reusable reduction texture; there is no global image cache or intermediate canvas per shutter sample. Per-frame temporary objects drain inside an autorelease pool.
 
-Metal and Core Graphics spatial filtering are **not pixel-identical**. Keeping temporal sampling unchanged preserves the blur algorithm, but representative moving footage still needs visual comparison, especially small text during reductions and the transition between settled and moving frames.
+Metal and Core Graphics spatial filtering are **not pixel-identical**. Keeping temporal sampling unchanged preserves the blur algorithm, but representative moving footage still needs visual comparison, especially small text during reductions.
 
 ## Settled screen reuse
 
@@ -61,7 +61,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc \
 /tmp/screendrop-motion-blur-benchmark-bin
 ```
 
-The harness compiles the actual shader source, exercises 2/8/24-sample cases at 1080p and 4K with 1×/2×/4× input sizes, and reports Core Graphics fallback cases separately. For accelerated fixtures it asserts RGB mean absolute error below 4/255 and PSNR above 31 dB against the original compositor's screen pass. These are regression checks, not a perceptual-quality guarantee. PNG pairs are saved under `/tmp/screendrop-motion-blur-benchmark` for inspection.
+The harness compiles the actual shader source, exercises 2/8/24-sample cases at 1080p and 4K with 1×/2×/4× input sizes, and times each against Core Graphics. For every case it asserts RGB mean absolute error below 4/255 and PSNR above 31 dB against the same frame drawn at four times the size and averaged down; Core Graphics at output size aliases fine detail in reduced footage, so it is only the speed baseline. These are regression checks, not a perceptual-quality guarantee. The reference, Core Graphics and Metal pictures are saved under `/tmp/screendrop-motion-blur-benchmark` for inspection.
 
 It also writes and decodes six frames each through H.264 and HEVC, exercising the writer's pixel-buffer pool, GPU rendering, a settled Core Graphics frame, screen-layer reuse, a moving CPU-drawn overlay, and a Metal-compatible reader. It checks that the overlay survives in the correct position, does not remain at its old position, and that invalid rectangles are rejected. Use `--encode-only` to rerun just these integration checks. The harness does not launch Screendrop or access user recordings. The [editor resource checks](editor-performance.md#standalone-checks) additionally verify byte-identical screen reuse, overlay isolation, and the snapshot budget.
 
