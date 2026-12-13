@@ -29,9 +29,9 @@ final class ScreenshotPreviewStack {
     var isExiting = false
 
     /// Items the user has explicitly engaged with via a high-intent action
-    /// (Quick Look or opening an editor). Auto-close is permanently cancelled
-    /// for these so we never yank a capture out from under the user while - or
-    /// after - they were actively working with it.
+    /// (Quick Look or opening an editor). Auto-close is cancelled for these,
+    /// until the last editor closes (`editorsClosed`), so we never yank a
+    /// capture out from under the user while they are working with it.
     private var engagedItemIDs: Set<ScreenshotPreviewItem.ID> = []
     private var autoCloseClock = PreviewAutoCloseClock<ScreenshotPreviewItem.ID>()
 
@@ -116,6 +116,15 @@ final class ScreenshotPreviewStack {
     func expand() {
         guard !isExiting else { return }
         isCollapsed = false
+    }
+
+    /// The last editor closed: the stack leaves its tab, and the cards it was held for count down again, or they would
+    /// stay until closed by hand (sd-8cr3).
+    func editorsClosed() {
+        expand()
+        let held = engagedItemIDs
+        engagedItemIDs.removeAll()
+        held.forEach(scheduleAutoClose)
     }
 
     func add(url: URL) async {

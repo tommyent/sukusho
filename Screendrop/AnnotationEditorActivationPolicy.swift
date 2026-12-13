@@ -12,6 +12,8 @@ import Darwin
 @MainActor
 enum AppActivationPolicy {
     private static var activeWindowCount = 0
+    /// The open editors, which keep the preview stack in its tab.
+    private static var editorCount = 0
     private static var idleTrimTask: Task<Void, Never>?
 
     /// True when no regular app windows (Library, editors, Settings) are open.
@@ -25,6 +27,7 @@ enum AppActivationPolicy {
         idleTrimTask = nil
         activeWindowCount += 1
         if hidePreview {
+            editorCount += 1
             // The overlay stays on screen but tucks into the peek tab so it
             // doesn't sit on top of the editor. The panel is never ordered out,
             // so there's no show/hide race when the editor closes.
@@ -40,11 +43,11 @@ enum AppActivationPolicy {
     /// Pass `restorePreview: true` for editing flows launched from the preview panel.
     static func leave(restorePreview: Bool = false) {
         activeWindowCount = max(0, activeWindowCount - 1)
-        guard activeWindowCount == 0 else { return }
-
         if restorePreview {
-            ScreenshotPreviewStack.shared.expand()
+            editorCount = max(0, editorCount - 1)
+            if editorCount == 0 { ScreenshotPreviewStack.shared.editorsClosed() }
         }
+        guard activeWindowCount == 0 else { return }
 
         Task { @MainActor in
             guard activeWindowCount == 0 else { return }
