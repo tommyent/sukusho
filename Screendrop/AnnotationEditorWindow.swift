@@ -294,7 +294,8 @@ private struct AnnotationEditorContent: View {
                 .glassInspectorCollapseOverlay(
                     enabled: floatingChrome && !model.isCropping,
                     metrics: glassMetrics,
-                    isDisabled: isBusy
+                    isDisabled: isBusy,
+                    hasKeyboardShortcut: isInspectorPresented
                 ) {
                     clearInspectorFocus()
                     inspectorChoice.wrappedValue = false

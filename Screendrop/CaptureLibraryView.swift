@@ -551,7 +551,8 @@ struct CaptureLibraryView: View {
         // toolbar too, so its content carries the sidebar's.
         .modifier(LibrarySidebarSurface())
         // Glass: the hide button rides the inspector's leading edge, as the sidebar's rides its trailing one.
-        .glassInspectorCollapseOverlay(enabled: floatingChrome, metrics: glassMetrics) {
+        // A hidden inspector keeps its content, so this button gives ⌥⌘I up to the one that shows it (sd-sleq).
+        .glassInspectorCollapseOverlay(enabled: floatingChrome, metrics: glassMetrics, hasKeyboardShortcut: inspectorVisible) {
             inspectorChoice.wrappedValue = false
         }
         // And Send to Rex its trailing edge, level with it, for pictures (the owner, 2026-12-09, sd-k8xx).
