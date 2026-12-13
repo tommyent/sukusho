@@ -884,11 +884,12 @@ struct StudioTimelineEditor: View {
                 action()
             }
         }
+        let inBar = addToolsLayout != .popover   // a popover has its own glass
         if labeled {
-            GlassCapsuleButton(title: title, systemImage: systemImage, action: run)
+            GlassCapsuleButton(title: title, systemImage: systemImage, matchesFloatingChrome: inBar, action: run)
                 .help(help)
         } else {
-            GlassIconButton(systemImage: systemImage, help: help, action: run)
+            GlassIconButton(systemImage: systemImage, help: help, matchesFloatingChrome: inBar, action: run)
         }
     }
 

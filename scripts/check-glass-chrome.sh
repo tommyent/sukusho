@@ -41,6 +41,8 @@ for host in AnnotationEditorWindow.swift RecordingStudioWindow.swift; do
     guard $host 'InspectorToolbarToggle(' "$host: Show Inspector is the shared toolbar toggle"
     refuse $host 'Label(isInspectorPresented ?' "$host: no toolbar inspector button of its own"
 done
+guard RecordingStudioTimelineDock.swift 'GlassCapsuleButton(title: title, systemImage: systemImage, matchesFloatingChrome: inBar' "Studio's labeled add buttons, opened in the bar, wear its shade"
+guard RecordingStudioTimelineDock.swift 'GlassIconButton(systemImage: systemImage, help: help, matchesFloatingChrome: inBar' "Studio's add icons, opened in the bar, wear its shade"
 # Toolbar toggles carry their icon inside the glass (a glass background there covers the icon, sd-q6eg).
 guard SettingsView.swift 'inToolbar: true' "Settings: the toolbar's Show Sidebar puts its icon inside the glass"
 guard AnnotationEditorChrome.swift 'diameter: diameter, inToolbar: true' "the editor's and Studio's toolbar toggle puts its icon inside the glass"
