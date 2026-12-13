@@ -4,10 +4,10 @@
         <title>Sukusho</title>
         <item>
             <title>1.5.0</title>
-            <pubDate>Sun, 13 Dec 2026 12:56:22 -0500</pubDate>
+            <pubDate>Sun, 13 Dec 2026 18:43:14 -0500</pubDate>
             <link>https://tommyent.github.io/sukusho/</link>
             <sparkle:fullReleaseNotesLink>https://github.com/tommyent/sukusho/releases</sparkle:fullReleaseNotesLink>
-            <sparkle:version>32.261213.1751</sparkle:version>
+            <sparkle:version>32.261213.2337</sparkle:version>
             <sparkle:shortVersionString>1.5.0</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
             <description sparkle:format="markdown"><![CDATA[# Sukusho 1.5.0
@@ -47,7 +47,7 @@ macOS 26.0 or later.
 - Cards sink a little as you press them and rise into a raised, selected card with a lighter shadow, in every theme, Chip included. A selected card no longer has a blue ring; Increase Contrast keeps one, and Reduce Motion keeps cards still.
 - **Copy Original** is in the right-click menus of Library screenshots, preview cards and image clips, and in the ⌃⌘V popup's ⌘K menu. **Settings › Optimize** says ⇧⌘C works in Sukusho's own windows.
 - Tall captures show sharp on their cards, and narrow, tall area screenshots show whole instead of a stretched top square.
-- In the Dark Glass theme, pills, buttons and section titles have one shade of glass, and floating panes follow the window's corners more closely.
+- Pills, buttons, section titles and the editor's and Studio's bars have the sidebars' glass, the same in every theme, and floating panes follow the window's corners more closely.
 
 ### Image editor
 - **Escape** puts the drawing tool away and clears the selection in one press, so **⌘C** copies the whole image right after.
@@ -72,6 +72,8 @@ macOS 26.0 or later.
 - In Studio, dragging a trimmed clip's end back out after its audio lanes closed up no longer plays that moment twice.
 - Copying an image while clipboard history was reading the clipboard could crash Sukusho.
 - The Agent Prompt calls an oval you drew an oval, not a pen stroke.
+- **⌃⌥⌘M** on a window that already fills the screen always centers it at 80%, also when it was a half or a quarter before.
+- A Library that opened with its sidebar hidden shows the sidebar floating, not flush against the window's edge.
 - **⌥⌘I** shows and hides the inspector every time, in the Library and the image editor.
 - Studio's window fits on a 1440 × 900 screen with the Dock showing.
 - The **Received** page says it's loading received files, not uploads.
@@ -80,7 +82,7 @@ macOS 26.0 or later.
 - **Trash** on a preview card moves all of a capture's files or none, says when it can't, and leaves an export where you saved it.
 - Likes and comments on a shared file show a document, not a picture, until the upload is listed.
 ]]></description>
-            <enclosure url="https://github.com/tommyent/sukusho/releases/download/v1.5.0/Sukusho-1.5.0.dmg" length="29070906" type="application/octet-stream" sparkle:edSignature="aY2AHc/tDouqlFYP+B0WfFeIfLZsOugGG1TjaAX3cmbiKulnW8E8lCIVXshT4FnuPFm5es0bEL0MfoVKnJcCDw=="/>
+            <enclosure url="https://github.com/tommyent/sukusho/releases/download/v1.5.0/Sukusho-1.5.0.dmg" length="29024882" type="application/octet-stream" sparkle:edSignature="VOitAwNXgmwIcYfdI12VXJwWrTLJ+y70gQfaOE4CmKy9PudBBR9ZLAGM/Huf70tSiS1sYPS+0MVSTkLrz91kAQ=="/>
         </item>
     </channel>
 </rss>
