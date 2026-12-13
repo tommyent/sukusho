@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 nonisolated enum CloudTransport {
     static let jsonBytes = 4 << 20
@@ -9,7 +10,8 @@ nonisolated enum CloudTransport {
     private static let disk = Budget(bytes: 16 << 30, transfers: 8)
     static let thumbnails = Budget(bytes: 256 << 20, transfers: 4)
     private static let metadataSession = makeSession(resourceTimeout: 120)
-    private static let fileSession = makeSession()
+    private static let fileSessions = OSAllocatedUnfairLock(initialState: makeSession())
+    private static var fileSession: URLSession { fileSessions.withLock { $0 } }
 
     enum Failure: LocalizedError, Equatable {
         case invalidResponse, destination, tooLarge, busy, pagination
@@ -139,6 +141,26 @@ nonisolated enum CloudTransport {
         let connection = session === URLSession.shared ? (upload == nil ? metadataSession : fileSession) : session
         let response = try await run(request, session: connection, transfer: transfer, upload: upload)
         return (transfer.data, response)
+    }
+
+    /// The same PUT can replace its own part in R2, so gateway and network
+    /// failures don't discard the parts the upload has already sent.
+    static func uploadPart(_ request: URLRequest, _ chunk: Data, pause: Duration = .seconds(2),
+                           progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> (Data, URLResponse) {
+        var attempt = 1
+        while true {
+            try Task.checkCancellation()
+            do {
+                let result = try await data(for: request, upload: chunk, onUpload: progress)
+                guard attempt < 3, let response = result.1 as? HTTPURLResponse,
+                      [502, 503, 504].contains(response.statusCode) else { return result }
+            } catch let error as URLError where error.code != .cancelled && attempt < 3 {}
+            attempt += 1
+            // A dropped part's connection can look open until it times out, 79 s later on 2026-12-09: this retry and the
+            // parts after it start on a new one. Transfers still running keep the old session until they end.
+            fileSessions.withLock { $0 = makeSession() }
+            try await Task.sleep(for: pause * attempt)
+        }
     }
 
     /// The temporary file and its budget stay owned here through the caller’s save or decode.

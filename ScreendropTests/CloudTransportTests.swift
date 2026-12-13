@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Testing
 
 private nonisolated final class TransferURLProtocol: URLProtocol, @unchecked Sendable {
@@ -33,7 +34,79 @@ private nonisolated final class TransferURLProtocol: URLProtocol, @unchecked Sen
     override func stopLoading() {}
 }
 
+/// Answers each PUT on this Mac with the next status, and notes which connection it came on.
+private nonisolated final class PartServer: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "PartServer")
+    private let listener: NWListener
+    private var statuses: [Int]
+    private var connections = 0
+    private var seen: [Int] = []
+
+    /// The connection each request came on, 1 for the first.
+    var requests: [Int] { queue.sync { seen } }
+
+    init(statuses: [Int]) throws {
+        self.statuses = statuses
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+    }
+
+    func start() async throws -> URL {
+        listener.newConnectionHandler = { [self] connection in
+            connections += 1
+            let number = connections
+            connection.start(queue: queue)
+            read(connection, number, Data())
+        }
+        let port = try await withCheckedThrowingContinuation { (ready: CheckedContinuation<UInt16, Error>) in
+            listener.stateUpdateHandler = { [listener] state in
+                switch state {
+                case .ready: ready.resume(returning: listener.port!.rawValue)
+                case .failed(let error): ready.resume(throwing: error)
+                default: return
+                }
+                listener.stateUpdateHandler = nil
+            }
+            listener.start(queue: queue)
+        }
+        return URL(string: "http://127.0.0.1:\(port)/part")!
+    }
+
+    func stop() { listener.cancel() }
+
+    private func read(_ connection: NWConnection, _ number: Int, _ buffered: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { [self] data, _, done, error in
+            guard let data, error == nil else { return connection.cancel() }
+            let all = buffered + data
+            guard let head = all.range(of: Data("\r\n\r\n".utf8)) else { return read(connection, number, all) }
+            let length = String(decoding: all[..<head.lowerBound], as: UTF8.self).lowercased().split(separator: "\r\n")
+                .first { $0.hasPrefix("content-length:") }.flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) } ?? 0
+            guard all.count - all.distance(from: all.startIndex, to: head.upperBound) >= length else { return read(connection, number, all) }
+            seen.append(number)
+            let status = statuses.isEmpty ? 200 : statuses.removeFirst()
+            connection.send(content: Data("HTTP/1.1 \(status) X\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok".utf8),
+                            completion: .contentProcessed { _ in })
+            if !done { read(connection, number, Data()) }
+        }
+    }
+}
+
 struct CloudTransportTests {
+    /// A dropped part's connection can look open until it times out, about 80 s later (sd-k3z3).
+    @Test func aRetriedPartAndTheOnesAfterItUseANewConnection() async throws {
+        let server = try PartServer(statuses: [200, 503, 200, 200])
+        var request = URLRequest(url: try await server.start())
+        defer { server.stop() }
+        request.httpMethod = "PUT"
+        for _ in 1...3 {
+            let (_, response) = try await CloudTransport.uploadPart(request, Data("part".utf8), pause: .milliseconds(1)) { _, _ in }
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
+        }
+        // Parts 1 and 2 on the first connection, then part 2 again and part 3 on the second.
+        #expect(server.requests == [1, 1, 2, 2])
+    }
+
     private static func request(_ name: String) -> URLRequest { URLRequest(url: URL(string: "https://fixture.invalid/" + name)!) }
 
     @Test func unsplashRedirectsKeepCredentialsOnTheAPIAndAllowItsCDNs() async throws {

@@ -637,7 +637,7 @@ final class CloudUploader: NSObject {
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
                 let alreadySent = sent
-                let (data, response) = try await sendPart(request, chunk) { partSent, _ in
+                let (data, response) = try await CloudTransport.uploadPart(request, chunk) { partSent, _ in
                     guard size > 0 else { return }
                     progress?(min(1, Double(alreadySent + Int(partSent)) / Double(size)))
                 }
@@ -680,23 +680,6 @@ final class CloudUploader: NSObject {
                 if completionSent { _ = try? await performDelete(uploadID: id, creds: creds) }
             }
             throw error
-        }
-    }
-
-    /// The same PUT can replace its own part in R2, so gateway and network
-    /// failures don't discard the parts the upload has already sent.
-    nonisolated private static func sendPart(_ request: URLRequest, _ chunk: Data,
-                                             progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> (Data, URLResponse) {
-        var attempt = 1
-        while true {
-            try Task.checkCancellation()
-            do {
-                let result = try await CloudTransport.data(for: request, upload: chunk, onUpload: progress)
-                guard attempt < 3, let response = result.1 as? HTTPURLResponse,
-                      [502, 503, 504].contains(response.statusCode) else { return result }
-            } catch let error as URLError where error.code != .cancelled && attempt < 3 {}
-            attempt += 1
-            try await Task.sleep(for: .seconds(2 * attempt))
         }
     }
 
