@@ -525,15 +525,17 @@ struct RecordingAgentPromptTests {
         let dot = RecordingInkStroke(width: 0.01, points: [.init(t: 1.8, x: 0.6, y: 0.6), .init(t: 1.81, x: 0.6, y: 0.6)],
                                      hideTime: 5, fadesOut: false)
         let removed = RecordingInkStroke(width: 0.01, points: [.init(t: 3, x: 0.9, y: 0.9)]) // drawn inside the cut
+        let oval = RecordingInkStroke(width: 0.01, points: [.init(t: 1.6, x: 0.5, y: 0.1), .init(t: 1.7, x: 0.7, y: 0.2)], fittedOval: true)
         let plan = RecordingAgentPromptPlan(title: "Ink", timeline: cut, cues: [], words: [],
-                                            capture: PointerCaptureFile(ink: [stroke, dot, removed]))
+                                            capture: PointerCaptureFile(ink: [stroke, dot, removed, oval]))
         let markdown = plan.markdown(frameTimes: [])
         #expect(markdown.contains("Drew on screen 00:01.000–00:01.500: a pen stroke over source x=0.200–0.400, y=0.300–0.500; it fades out at 00:03.000."))
         #expect(markdown.contains("Drew on screen 00:01.800–00:01.810: a dot at source position x=0.600, y=0.600; undone at 00:02.500."))
+        #expect(markdown.contains("Drew on screen 00:01.600–00:01.700: an oval around source x=0.500–0.700, y=0.100–0.200"))
         #expect(!markdown.contains("x=0.900"))
         #expect(plan.moments.first?.focus == CGPoint(x: 0.30000000000000004, y: 0.4))
         #expect(plan.moments.first?.time == 1.5, "at the stroke's end, so its still shows the whole stroke")
-        #expect(plan.ink.count == 2)
+        #expect(plan.ink.count == 3)
     }
 
     @Test func stripsDrawThePenStrokesTheScreenRecordingLeavesOut() async throws {

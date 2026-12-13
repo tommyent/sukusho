@@ -221,7 +221,8 @@ nonisolated struct RecordingAgentPromptPlan: Sendable {
             let center = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)
             let shape = maxX - minX < 0.005 && maxY - minY < 0.005
                 ? "a dot at source position \(Self.position(center.x, center.y))"
-                : String(format: "a pen stroke over source x=%.3f–%.3f, y=%.3f–%.3f", locale: Locale(identifier: "en_US_POSIX"), minX, maxX, minY, maxY)
+                : (stroke.fittedOval == true ? "an oval around" : "a pen stroke over")
+                + String(format: " source x=%.3f–%.3f, y=%.3f–%.3f", locale: Locale(identifier: "en_US_POSIX"), minX, maxX, minY, maxY)
             // The moment sits where the stroke ends, so its still shows the finished stroke; at its first
             // point the still showed nothing of it yet.
             evidence.append((span.end, "Drew on screen \(Self.timestamp(span.start))–\(Self.timestamp(span.end)): \(shape)\(changes).", center,
