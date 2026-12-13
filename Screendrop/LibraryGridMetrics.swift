@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 import Observation
 import QuartzCore
 import SwiftUI
@@ -260,6 +261,41 @@ nonisolated struct LibraryCardMarks: Sendable {
 nonisolated enum TallCapture {
     static func isTall(width: Int, height: Int) -> Bool {
         width >= 350 && Double(height) > Double(width) * 2.5
+    }
+
+    /// The image's top square, `width` px wide where the image is, redrawn so the cached square doesn't keep the rest.
+    /// ImageIO reads all of a PNG for any part of it, so the whole image is read at every 2nd, 4th or 8th pixel, blended:
+    /// the coarsest step still `width` px wide, or coarser until it holds at most 10 million pixels (40 MB).
+    static func topSquare(of source: CGImageSource, width: Int) -> CGImage? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let pixelWidth = properties[kCGImagePropertyPixelWidth] as? Int, pixelWidth > 0,
+              let pixelHeight = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        let image: CGImage?
+        if (properties[kCGImagePropertyOrientation] as? Int ?? 1) == 1 {
+            var step = [8, 4, 2].first { pixelWidth / $0 >= width } ?? 1
+            while step < 8, pixelWidth * pixelHeight / (step * step) > 10_000_000 { step *= 2 }
+            image = CGImageSourceCreateImageAtIndex(source, 0, [
+                kCGImageSourceShouldCache: false,
+                kCGImageSourceSubsampleFactor: step,
+            ] as CFDictionary)
+        } else {
+            // Only a thumbnail comes out upright.
+            image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: min(4096, max(width, width * pixelHeight / pixelWidth)),
+            ] as CFDictionary)
+        }
+        guard let image else { return nil }
+        let edge = min(image.width, image.height), side = min(width, edge)
+        guard let top = image.cropping(to: CGRect(x: 0, y: 0, width: edge, height: edge)) else { return nil }
+        let space = top.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        context.interpolationQuality = .high
+        context.draw(top, in: CGRect(x: 0, y: 0, width: side, height: side))
+        return context.makeImage()
     }
 }
 

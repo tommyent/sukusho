@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 import SwiftUI
 import Testing
 
@@ -156,6 +157,60 @@ struct LibraryLogicTests {
         #expect(TallCapture.isTall(width: 350, height: 876))
         #expect(TallCapture.isTall(width: 364, height: 4859))
         #expect(TallCapture.isTall(width: 1058, height: 3402))
+    }
+
+    /// A picture whose top square is red over green, with blue below it, as a file a card would decode.
+    private func tallSource(width: Int, height: Int, orientation: Int = 1, checkerboard: Bool = false) throws -> CGImageSource {
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        func fill(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, from top: Int, to bottom: Int) {
+            context.setFillColor(CGColor(srgbRed: red, green: green, blue: blue, alpha: 1))
+            context.fill(CGRect(x: 0, y: height - bottom, width: width, height: bottom - top))
+        }
+        fill(0, 0, 1, from: 0, to: height)
+        fill(1, 0, 0, from: 0, to: width / 2)
+        fill(0, 1, 0, from: width / 2, to: width)
+        if checkerboard {
+            let pixels = try #require(context.data).assumingMemoryBound(to: UInt32.self)
+            let stride = context.bytesPerRow / 4
+            for y in 0..<width { for x in 0..<width { pixels[y * stride + x] = (x + y).isMultiple(of: 2) ? 0 : .max } }
+        }
+        let data = NSMutableData()
+        let file = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(file, try #require(context.makeImage()),
+                                   [kCGImagePropertyOrientation: orientation] as CFDictionary)
+        #expect(CGImageDestinationFinalize(file))
+        return try #require(CGImageSourceCreateWithData(data, [kCGImageSourceShouldCache: false] as CFDictionary))
+    }
+
+    @Test(arguments: [
+        (700, 9000, 640, 640),    // long and narrow: as sharp as the card asks
+        (1270, 15000, 640, 635),  // too many pixels to read whole: every 2nd
+        (2600, 7000, 640, 640), (2600, 7000, 320, 320),
+        (400, 1200, 640, 400),    // never enlarged
+    ]) func tallCardShowsTheTopSquareAtTheCardsSize(width: Int, height: Int, card: Int, side: Int) throws {
+        let square = try #require(TallCapture.topSquare(of: tallSource(width: width, height: height), width: card))
+        #expect(square.width == side && square.height == side)
+        let bitmap = NSBitmapImageRep(cgImage: square)
+        let top = try #require(bitmap.colorAt(x: side / 2, y: 2)), bottom = try #require(bitmap.colorAt(x: side / 2, y: side - 3))
+        #expect(top.redComponent > 0.9 && top.greenComponent < 0.1 && top.blueComponent < 0.1)
+        #expect(bottom.greenComponent > 0.9 && bottom.redComponent < 0.1 && bottom.blueComponent < 0.1)
+    }
+
+    @Test func tallCardBlendsFineDetailInsteadOfSkippingIt() throws {
+        let source = try tallSource(width: 1300, height: 3400, checkerboard: true)
+        let bitmap = NSBitmapImageRep(cgImage: try #require(TallCapture.topSquare(of: source, width: 320)))
+        for x in stride(from: 10, to: 310, by: 7) {
+            let level = try #require(bitmap.colorAt(x: x, y: 150)).redComponent
+            #expect(level > 0.3 && level < 0.7)
+        }
+    }
+
+    @Test func tallCardTurnsARotatedPhotoUpright() throws {
+        // Turned half round: the file's bottom, blue, is the picture's top.
+        let source = try tallSource(width: 700, height: 2100, orientation: 3)
+        let bitmap = NSBitmapImageRep(cgImage: try #require(TallCapture.topSquare(of: source, width: 320)))
+        #expect(try #require(bitmap.colorAt(x: 100, y: 5)).blueComponent > 0.9)
     }
 
     @Test func imageGridTitleUsesItsNameThenDescriptionThenDimensions() {

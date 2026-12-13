@@ -213,30 +213,6 @@ struct CaptureLibraryThumbnail: View {
 /// Captures much taller than wide, such as scrolling captures, which a
 /// fitted thumbnail shrinks to a strip (sd-7ym).
 extension TallCapture {
-    /// The image's top square, `width` px wide. Decoded at that width with
-    /// the long side capped, never at full size, and redrawn so the cached
-    /// square doesn't keep the strip's pixels.
-    static func topSquare(of source: CGImageSource, width: Int) -> CGImage? {
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let pixelWidth = properties[kCGImagePropertyPixelWidth] as? Int, pixelWidth > 0,
-              let pixelHeight = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
-        // shortcut: past 1:6.4 at 640 px the cap makes the top a little soft; a region decode if that shows.
-        let longSide = min(4096, max(width, width * pixelHeight / pixelWidth))
-        guard let strip = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: longSide,
-        ] as CFDictionary) else { return nil }
-        let side = min(strip.width, strip.height)
-        let space = strip.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        else { return nil }
-        // y-up: the strip's top edge lands on the square's top edge.
-        context.draw(strip, in: CGRect(x: 0, y: side - strip.height, width: strip.width, height: strip.height))
-        return context.makeImage()
-    }
-
     /// Fades a cropped thumbnail out at the bottom, so it reads as continuing.
     @MainActor static var fade: some View {
         VStack(spacing: 0) {
