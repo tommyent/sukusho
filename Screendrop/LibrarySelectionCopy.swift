@@ -43,6 +43,14 @@ extension CaptureLibraryModel {
                     includeTIFF: ScreendropPreferences.copyTIFF && cards.count == 1)
             }
         }
+        // Read before the write, as `ClipboardWriter.write` does.
+        let replays = cards.compactMap { card in
+            card.clipEntry.flatMap { entry in
+                clipItems[card.id].flatMap {
+                    ClipboardPasteboardReader.archiveCopy(entry, items: $0, historyDirectory: ScreenshotHistoryStore.historyDirectory)
+                }
+            }
+        }
         let videos = Set(captures.filter(\.isVideo).map(\.fileURL))
         let optimize = !original && OptimizePreferences.whenCopying
         // Nil, with nothing written, when something newer was copied meanwhile.
@@ -73,12 +81,7 @@ extension CaptureLibraryModel {
         guard let copied else { return false }
         copied.forEach { $0.discard() }
         if cards.contains(where: { $0.clipEntry?.isArchived == true }), let store = ClipboardMonitor.shared.store {
-            for card in cards {
-                if let entry = card.clipEntry, let items = clipItems[card.id],
-                   let replay = ClipboardPasteboardReader.archiveCopy(entry, items: items, historyDirectory: ScreenshotHistoryStore.historyDirectory) {
-                    try await store.record(replay)
-                }
-            }
+            for replay in replays { try await store.record(replay) }
             ClipboardHistoryModel.shared.refresh()
         }
         self.actionFeedback.show(cards.count == 1 ? (original ? "Copied Original" : "Copied") : "\(cards.count) Items Copied")

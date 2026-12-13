@@ -114,6 +114,12 @@ final class ClipboardMonitor {
             return
         }
         needsAccess = false
+        // Sukusho's own copy isn't kept, and reading it on another thread could meet the app's own use of the pasteboard.
+        // The types are there at once, even when the app that copied hangs on its data.
+        guard pasteboard.types?.contains(.init(ClipboardCapturePolicy.ownType)) != true else {
+            emptyRereads = 0
+            return
+        }
         readToken += 1
         isReading = true
         let token = readToken

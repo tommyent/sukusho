@@ -1638,7 +1638,10 @@ struct ClipboardWriterTests {
             for plain in [false, true] {
                 var captured: ClipboardCapture?
                 var capturedOrdinary: ClipboardCapture?
+                let count = board.changeCount
                 try #require(ClipboardWriter.write(archived, richText: [:], plain: plain, to: board) { items in
+                    // Once written, the items read through the pasteboard, which the clipboard poll may be reading too.
+                    #expect(board.changeCount == count)
                     let history = URL(fileURLWithPath: "/tmp/History")
                     captured = ClipboardPasteboardReader.archiveCopy(archived, items: items, historyDirectory: history)
                     capturedOrdinary = ClipboardPasteboardReader.archiveCopy(ordinary, items: items, historyDirectory: history)
