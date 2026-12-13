@@ -4,7 +4,8 @@
 # four states), rendered with the sources at BASE and with today's, must give identical RGBA bytes, light and dark,
 # at 1x and 2x. ImageRenderer can't draw materials or system controls, so the toolbar, sidebar list and Settings'
 # forms aren't in it. A deliberate change to Classic's look moves BASE to the commit that made it.
-# Usage: scripts/check-classic-render.sh <Dev DerivedData folder> [base revision]. Never launches the app.
+# Usage: scripts/check-classic-render.sh <Dev DerivedData folder> [base revision, 3230daad or later]. Never launches
+# the app.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DERIVED=${1:?"usage: $0 <Dev DerivedData folder> [base revision]"}
