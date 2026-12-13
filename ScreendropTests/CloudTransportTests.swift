@@ -85,6 +85,7 @@ private nonisolated final class PartServer: @unchecked Sendable {
             guard all.count - all.distance(from: all.startIndex, to: head.upperBound) >= length else { return read(connection, number, all) }
             seen.append(number)
             let status = statuses.isEmpty ? 200 : statuses.removeFirst()
+            if status == 0 { return connection.cancel() }
             connection.send(content: Data("HTTP/1.1 \(status) X\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok".utf8),
                             completion: .contentProcessed { _ in })
             if !done { read(connection, number, Data()) }
@@ -105,6 +106,17 @@ struct CloudTransportTests {
         }
         // Parts 1 and 2 on the first connection, then part 2 again and part 3 on the second.
         #expect(server.requests == [1, 1, 2, 2])
+    }
+
+    /// The same when the connection drops with no answer at all, as in sd-k3z3.
+    @Test func aPartWhoseConnectionDropsIsSentAgain() async throws {
+        let server = try PartServer(statuses: [0, 0, 200])
+        var request = URLRequest(url: try await server.start())
+        defer { server.stop() }
+        request.httpMethod = "PUT"
+        let (_, response) = try await CloudTransport.uploadPart(request, Data("part".utf8), pause: .milliseconds(1)) { _, _ in }
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+        #expect(server.requests == [1, 2, 3])
     }
 
     private static func request(_ name: String) -> URLRequest { URLRequest(url: URL(string: "https://fixture.invalid/" + name)!) }
