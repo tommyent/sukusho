@@ -326,4 +326,18 @@ struct MemoryOptimizationTests {
         probe.draw(reloaded, in: CGRect(x: 0, y: 0, width: 32, height: 32))
         #expect(pixel[3] == 0)
     }
+
+    /// macOS keeps freed heap blocks in the allocator's cache, counted in Sukusho's footprint, for minutes to
+    /// hours, and `malloc_zone_pressure_relief` doesn't empty it. This setting turns the cache off, so freed
+    /// memory goes back at once (sd-c9fm). Launch Services sets it; a binary run directly doesn't get it.
+    @Test func infoPlistTurnsOffTheAllocatorsCacheOfFreedBlocks() throws {
+        let infoPlistURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Screendrop/Info.plist")
+        let plist = try #require(
+            PropertyListSerialization.propertyList(from: try Data(contentsOf: infoPlistURL), format: nil) as? [String: Any]
+        )
+        #expect((plist["LSEnvironment"] as? [String: String])?["MallocLargeCache"] == "0")
+    }
 }
