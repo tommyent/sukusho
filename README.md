@@ -50,7 +50,12 @@ Click a picture to see it full size.
   <tr>
     <td valign="top"><b>Multi-track Studio.</b> Layer text, image and video overlays, edit audio lanes with Detach Audio, shuttle with J/K/L, and place numbered bug-report markers (⌃⇧M).</td>
     <td valign="top"><b>Clipboard, Apps &amp; windows.</b> Draggable ⌃⌘V clipboard popup with opt-in Apps &amp; <code>z</code> folder launcher and window management (⌃⌥⌘M toggles Maximize and Restore).</td>
-    <td valign="top"><b>Optimize, Measure &amp; drag.</b> Shrink PNGs and JPEGs, measure pixel distances with a loupe, drag captures out of the Library, connect coding agents via Apps &amp; Agents, and send screenshots to an agent in Rex.</td>
+    <td valign="top"><b>Optimize, Measure &amp; drag.</b> Shrink PNGs and JPEGs, measure pixel distances with a loupe, drag captures out of the Library, and copy text or a QR code from anywhere on screen.</td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Send to Rex.</b> Put screenshots and a message into a coding agent’s prompt in Rex, on this Mac or another, and let a busy agent’s send wait its turn.</td>
+    <td valign="top"><b>Apps &amp; Agents.</b> Let Claude Code, Codex and other MCP clients capture, find and share through Sukusho, with your OK in its own window.</td>
+    <td valign="top"><b>Saved &amp; Undo.</b> Star a capture or clip to keep it at hand, and bring captures back from the Trash with ⌘Z, names, tags and links included.</td>
   </tr>
 </table>
 
