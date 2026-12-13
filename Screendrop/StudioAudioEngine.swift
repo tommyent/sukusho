@@ -627,8 +627,10 @@ nonisolated enum StudioAudioConform {
 
             for index in result.indices where result[index].isLinked {
                 var clip = result[index]
+                // The clip's own restored sound stops it too, on whichever lane it came back, or it would play twice.
                 let neighbours = result.enumerated()
-                    .filter { $0.offset != index && $0.element.lane == clip.lane }
+                    .filter { $0.offset != index && ($0.element.lane == clip.lane
+                                                     || ($0.element.isLinked && $0.element.lineageID == clip.lineageID)) }
                     .map(\.element)
                 if grewAtEnd > 0.001, !clip.keepsTrailingSplit, abs(clip.end - oldEndHere) < 0.002, clip.trimEnd < clip.fileDuration - 0.001 {
                     let room = neighbours.map(\.start).filter { $0 >= clip.end - 0.002 }.min() ?? .infinity

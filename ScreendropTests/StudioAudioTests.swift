@@ -1960,6 +1960,30 @@ struct StudioAudioTests {
         )?.trackID)
     }
 
+    /// Deleting the clip above moves the trimmed clip up a lane, and its hidden end stays on the old one (sd-p3wa).
+    @Test func reopeningATrimAfterTheLanesCloseUpPlaysEachMomentOnce() throws {
+        let segment = RecordingClipSegment(sourceStart: 0, sourceEnd: 10)
+        let full = RecordingClipTimeline(segments: [segment])
+        let short = RecordingAudioClip(fileName: "ding.wav", displayName: "Ding", start: 0, fileDuration: 2)
+        var linked = RecordingAudioClip(fileName: "voice.wav", displayName: "Voice", start: 0, fileDuration: 10)
+        linked.isLinked = true
+        linked.lane = 1
+
+        for trimsEnd in [true, false] {
+            var trimmedSegment = segment
+            if trimsEnd { trimmedSegment.sourceEnd = 8 } else { trimmedSegment.sourceStart = 2 }
+            let trimmed = RecordingClipTimeline(segments: [trimmedSegment])
+            let afterTrim = StudioAudioConform.conform([short, linked], hidden: [], from: full, to: trimmed)
+            let afterDelete = StudioAudioConform.resolvingLanes(afterTrim.clips.filter { $0.id != short.id })
+            try #require(afterDelete.map(\.lane) == [0])
+
+            let reopened = StudioAudioConform.conform(afterDelete, hidden: afterTrim.hidden, from: trimmed, to: full)
+            for moment in stride(from: 0.5, to: 10, by: 1) {
+                #expect(reopened.clips.filter { $0.start < moment && $0.end > moment }.count == 1, "at \(moment) s")
+            }
+        }
+    }
+
     private func renderMonoSamples(asset: AVAsset, mix: AVAudioMix?, duration: TimeInterval) async throws -> [Float] {
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         let reader = try AVAssetReader(asset: asset)
