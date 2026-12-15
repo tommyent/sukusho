@@ -4,10 +4,10 @@
         <title>Sukusho</title>
         <item>
             <title>1.6.0</title>
-            <pubDate>Tue, 15 Dec 2026 11:16:19 -0500</pubDate>
+            <pubDate>Tue, 15 Dec 2026 11:28:45 -0500</pubDate>
             <link>https://tommyent.github.io/sukusho/</link>
             <sparkle:fullReleaseNotesLink>https://github.com/tommyent/sukusho/releases</sparkle:fullReleaseNotesLink>
-            <sparkle:version>32.261215.1610</sparkle:version>
+            <sparkle:version>32.261215.1621</sparkle:version>
             <sparkle:shortVersionString>1.6.0</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
             <description sparkle:format="markdown"><![CDATA[# Sukusho 1.6.0
@@ -30,7 +30,7 @@ Choose **Edit** in Clipboard or **Open in Editor** in the **⌃⌘V** popup. You
 
 Requires macOS 26 or later. Choose **Sukusho › Check for Updates…** or open the DMG and drag Sukusho to Applications.
 ]]></description>
-            <enclosure url="https://github.com/tommyent/sukusho/releases/download/v1.6.0/Sukusho-1.6.0.dmg" length="29131249" type="application/octet-stream" sparkle:edSignature="DVSylKEwwScPgFYuG+SDm2vbSVzHzMQEWnkIBbGXcjXYbE4T3PxOXyccC8ugKj0VEkwmR+nnJYFd0g469D7QAw=="/>
+            <enclosure url="https://github.com/tommyent/sukusho/releases/download/v1.6.0/Sukusho-1.6.0.dmg" length="29136531" type="application/octet-stream" sparkle:edSignature="MkAG+OSIHXcVOmwMTmMR69odIF69wlbGmecKnuSFBL5/cG/T1T1N8h7B9oRsgzNy+xvzIwgQvazxWQ8Z9EIADg=="/>
         </item>
     </channel>
 </rss>
