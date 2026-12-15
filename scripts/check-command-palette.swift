@@ -61,6 +61,7 @@ struct CheckCommandPalette {
         let defaults = UserDefaults.standard
 
         // Finding 2: an action queued past the palette runs once the palette and its host are gone.
+        CaptureLibraryModel.shared.cardViewportWidth = 1180  // No window here to report a width for the grid.
         defaults.set(220.0, forKey: "captureLibrary.cardWidth")
         let library = LibraryPaletteHooks(sidebarShown: { true }, toggleSidebar: {}, inspectorShown: { true }, toggleInspector: {},
                                           find: {}, refresh: {})
