@@ -57,6 +57,11 @@ Click a picture to see it full size.
     <td valign="top"><b>Apps &amp; Agents.</b> Let Claude Code, Codex and other MCP clients capture, find and share through Sukusho, with your OK in its own window.</td>
     <td valign="top"><b>Saved &amp; Undo.</b> Star a capture or clip to keep it at hand, and bring captures back from the Trash with ⌘Z, names, tags and links included.</td>
   </tr>
+  <tr>
+    <td valign="top"><b>Drop or paste into the Library.</b> Drop images on Screenshots, movies on Recordings, or both on All Captures. You can also press ⌘V. Sukusho edits a local copy. Use the Files page to upload for sharing.</td>
+    <td valign="top"><b>One file or several.</b> One image opens in the annotation editor. One movie opens in Studio. Import a batch to stay in the Library and choose what to edit next.</td>
+    <td valign="top"><b>Edit from Clipboard.</b> With clipboard history on, copy an image file or its pathname in Finder to see a thumbnail. Choose Edit to open a copy. The first saved edit adds it to the Library.</td>
+  </tr>
 </table>
 
 [All features →](docs/features.md)
