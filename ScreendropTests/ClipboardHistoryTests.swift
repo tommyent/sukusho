@@ -1819,8 +1819,8 @@ struct LibraryGridMetricsTests {
 
     @Test func gridSharesTheRowWithoutStretchingGaps() {
         #expect(LibraryGridMetrics.gap == 20)
-        for width in stride(from: 188.0, through: 1600, by: 13.5) {
-            var previous = 0.0
+        for width in stride(from: CGFloat(188), through: 1600, by: 13.5) {
+            var previous: CGFloat = 0
             for card in [140.0, 165, 192, 220, 257, 320] {
                 let grid = LibraryGridMetrics(width: width, cardWidth: card)
                 let row = CGFloat(grid.columns) * grid.cellWidth + CGFloat(grid.columns - 1) * 20
