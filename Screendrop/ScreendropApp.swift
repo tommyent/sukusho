@@ -609,11 +609,12 @@ extension FocusedValues {
 
 /// The Library's card size, as its status bar slider sets it.
 enum LibraryCardWidth {
-    static let range: ClosedRange<Double> = 140...320
-    static let step: Double = 30
+    static let range = LibraryGridMetrics.widthRange
 
     static func stepped(_ width: Double, by direction: Int) -> Double {
-        min(max(width + Double(direction) * step, range.lowerBound), range.upperBound)
+        let viewport = CaptureLibraryModel.shared.cardViewportWidth
+        let grid = LibraryGridMetrics(width: viewport, cardWidth: width)
+        return grid.preferredWidthForStep(by: direction)
     }
 }
 

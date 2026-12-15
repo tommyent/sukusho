@@ -230,6 +230,7 @@ final class CaptureLibraryModel {
     }
     var isBusy: Bool { operationTitle != nil }
     var isDraggingCards = false
+    @ObservationIgnored var cardViewportWidth: CGFloat = 0
 
     func show(filter: CaptureLibraryFilter? = nil) {
         if let filter {

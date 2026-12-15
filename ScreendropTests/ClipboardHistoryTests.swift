@@ -1817,38 +1817,44 @@ struct LibraryGridMetricsTests {
         #expect(LibraryCardMarks(clip: clip, upload: nil).content == [.kind(.text)])
     }
 
-    @Test func spareWidthGoesToGapsThenEvenMargins() {
-        for width in stride(from: 220.0, through: 1600, by: 37) {
-            for card in [140.0, 192, 220, 320] {
+    @Test func gridSharesTheRowWithoutStretchingGaps() {
+        #expect(LibraryGridMetrics.gap == 20)
+        for width in stride(from: 188.0, through: 1600, by: 13.5) {
+            var previous = 0.0
+            for card in [140.0, 165, 192, 220, 257, 320] {
                 let grid = LibraryGridMetrics(width: width, cardWidth: card)
-                let row = CGFloat(grid.columns) * grid.cellWidth + CGFloat(grid.columns - 1) * grid.spacing
-                #expect(grid.leftInset + row + grid.rightInset <= width, "\(width) \(card)")
-                if grid.columns > 1 {
-                    #expect(grid.spacing >= LibraryGridMetrics.minimumGap(for: grid.cellWidth))
-                    #expect(grid.spacing <= LibraryGridMetrics.maximumGap(for: grid.cellWidth))
-                }
-                // No room for another card is left over, and the margins differ by at most a point.
-                #expect(width - row - grid.leftInset - grid.rightInset < grid.cellWidth + grid.spacing)
-                #expect(abs(grid.leftInset - grid.rightInset) <= 1, "\(width) \(card)")
+                let row = CGFloat(grid.columns) * grid.cellWidth + CGFloat(grid.columns - 1) * 20
+                #expect(grid.leftInset + row + grid.rightInset == width)
+                #expect(grid.leftInset >= 24 && grid.rightInset >= 24)
+                #expect(abs(grid.leftInset - grid.rightInset) < 2)
+                #expect((140...320).contains(grid.cellWidth))
+                #expect(grid.cellWidth >= previous)
+                #expect(grid.cellWidth == 320 || width - row - 48 < CGFloat(grid.columns))
+                previous = grid.cellWidth
             }
         }
     }
 
-    @Test func gapsGrowWithTheCards() {
-        // Finder leaves room between items at every size: a fifth of a card at least, half a card at most.
-        let small = LibraryGridMetrics(width: 900, cardWidth: 140), large = LibraryGridMetrics(width: 900, cardWidth: 320)
-        #expect(small.spacing >= 28 && large.spacing >= 64)
-        #expect(large.spacing > small.spacing)
-        // Rows keep the card's own gap, even when one wide column turns the row gap into margin.
-        let single = LibraryGridMetrics(width: 612, cardWidth: 320)
-        #expect(single.columns == 1 && single.lineSpacing == LibraryGridMetrics.minimumGap(for: 320))
+    @Test func gridKeepsTwoColumnsAcrossTheOldWrapPoint() {
+        for card in [256.0, 257, 320] {
+            let grid = LibraryGridMetrics(width: 612, cardWidth: card)
+            #expect(grid.columns == 2 && grid.cellWidth == 272)
+            #expect(grid.leftInset == 24 && grid.rightInset == 24)
+            let smaller = LibraryGridMetrics(width: 612, cardWidth: grid.preferredWidthForStep(by: -1))
+            #expect(smaller.columns == 3 && smaller.cellWidth == 174)
+            let bigger = LibraryGridMetrics(width: 612, cardWidth: smaller.preferredWidthForStep(by: 1))
+            #expect(bigger.cellWidth == grid.cellWidth)
+        }
+    }
+
+    @Test func cardProportionsAndCaptionFollowFittedWidth() {
         for width: CGFloat in [140, 220, 314, 320] {
             let density = LibraryCardDensity(width: width)
             let scale = max(1, width / 220)
             #expect(density.pictureInset == 6 * scale)
             #expect(density.cornerRadius == 16 * scale)
             #expect(density.pictureRadius == density.cornerRadius - density.pictureInset)
-            let metrics = LibraryGridMetrics(width: 900, cardWidth: width)
+            let metrics = LibraryGridMetrics(width: width + 48, cardWidth: width)
             let previousHeight = floor(width * 0.625) + 62
             #expect(metrics.cardHeight == previousHeight + 8)
             let previousPictureHeight = previousHeight - density.pictureInset - 50

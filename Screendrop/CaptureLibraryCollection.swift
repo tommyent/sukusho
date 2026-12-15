@@ -74,6 +74,7 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         scrollView.drawsBackground = false
         scrollView.onWidthChange = { [weak coordinator = context.coordinator] width in
             coordinator?.listSheetState.detailWidth = width
+            CaptureLibraryModel.shared.cardViewportWidth = width
         }
         let collection = LibraryCollectionView()
         collection.takesInitialFocus = takesInitialFocus
@@ -691,7 +692,7 @@ final class LibraryCollectionLayout: NSCollectionViewFlowLayout {
     var order = LibraryDisplayOrder(sectionCounts: [])
     var displayLayout: CaptureLibraryLayout = .grid
     var hasSections = false
-    /// Grid cell width, from the Library's card size slider.
+    /// Preferred width from the Library's card size slider.
     var cardWidth: CGFloat = 220
     /// Extra scroll room at the bottom when the floating footer pills sit over the collection, so the last row
     /// clears them when scrolled to the end.
@@ -719,12 +720,10 @@ final class LibraryCollectionLayout: NSCollectionViewFlowLayout {
         let width = availableWidth
         preparedWidth = width
         if displayLayout == .grid {
-            // LibraryGridMetrics: one card width, Finder-like gaps, the rest to centred margins.
-            // A part-filled last row keeps to the same columns.
             let metrics = LibraryGridMetrics(width: width, cardWidth: cardWidth)
             itemSize = CGSize(width: metrics.cellWidth, height: metrics.cardHeight)
-            minimumInteritemSpacing = metrics.spacing
-            minimumLineSpacing = metrics.lineSpacing
+            minimumInteritemSpacing = LibraryGridMetrics.gap
+            minimumLineSpacing = LibraryGridMetrics.gap
             sectionInset = NSEdgeInsets(top: LibraryGridMetrics.edgeMargin, left: metrics.leftInset,
                                         bottom: LibraryGridMetrics.edgeMargin, right: metrics.rightInset)
         } else {

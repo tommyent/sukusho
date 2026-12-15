@@ -6,21 +6,16 @@ import QuartzCore
 import SwiftUI
 import Synchronization
 
-/// How the Library's grids lay out cards, Finder-style: cards keep one width and a wider window fits more
-/// columns. The gaps grow with the cards, from a fifth to half a card's width, so cards breathe at every slider
-/// size the way Finder's icon view does (owner, 2026-11-16: "how much better Finder spaces things out"); past
-/// that the leftover goes to even side margins, never a strip on one side.
-/// Shared by the captures and Cloud grid (`LibraryCollectionLayout`) and the clipboard grid, whose arrow keys
-/// step by `columns`.
+/// All Library grids use the slider as a preferred width. Every row, including a partial last
+/// row, shares the same columns. Only rounding and the maximum card width add to the margins.
 nonisolated struct LibraryGridMetrics: Equatable, Sendable {
+    static let widthRange: ClosedRange<Double> = 140...320
+    static let gap: CGFloat = 20
     let cellWidth: CGFloat
     let columns: Int
-    /// Between neighbouring cards in a row.
-    let spacing: CGFloat
-    /// Between rows.
-    let lineSpacing: CGFloat
     let leftInset: CGFloat
     let rightInset: CGFloat
+    private let span: CGFloat
 
     /// The narrowest margin at either side, and above and below the grid.
     static let edgeMargin: CGFloat = 24
@@ -28,24 +23,29 @@ nonisolated struct LibraryGridMetrics: Equatable, Sendable {
     /// The original two-row caption plus the space above its title.
     static let captionHeight: CGFloat = 50 + captionTopPadding
 
-    static func minimumGap(for cellWidth: CGFloat) -> CGFloat { max(20, (cellWidth * 0.2).rounded()) }
-    static func maximumGap(for cellWidth: CGFloat) -> CGFloat { max(minimumGap(for: cellWidth), (cellWidth * 0.5).rounded()) }
-
     init(width: CGFloat, cardWidth: CGFloat) {
-        let width = max(200, width)
-        let edge = Self.edgeMargin
-        cellWidth = max(1, min(cardWidth, width - 2 * edge))
-        let gap = Self.minimumGap(for: cellWidth)
-        let fitting = max(1, floor((width - 2 * edge + gap) / (cellWidth + gap)))
-        spacing = min(Self.maximumGap(for: cellWidth), max(gap, floor((width - fitting * cellWidth) / (fitting + 1))))
-        // The card's own gap, not the row's: with one column, `spacing` is mostly margin, and rows 110 pt apart at
-        // the largest size read as unrelated (VM, 2026-11-16).
-        lineSpacing = gap
-        let rowWidth = fitting * cellWidth + (fitting - 1) * spacing
-        columns = Int(fitting)
-        leftInset = max(edge, floor((width - rowWidth) / 2))
-        // Rounding goes to the right margin, less half a point of slack so the last column can't wrap.
-        rightInset = max(edge, width - rowWidth - leftInset - 0.5)
+        let minimum = CGFloat(Self.widthRange.lowerBound)
+        let maximum = CGFloat(Self.widthRange.upperBound)
+        let preferred = min(maximum, max(minimum, cardWidth))
+        let available = max(minimum, width - 2 * Self.edgeMargin)
+        // Count a trailing gap in both spans so the last column needs no special case.
+        span = available + Self.gap
+        let fitting = floor(span / (minimum + Self.gap))
+        let count = max(1, min(fitting, (span / (preferred + Self.gap)).rounded()))
+        columns = Int(count)
+        cellWidth = min(maximum, floor(span / count) - Self.gap)
+        let spare = span - count * (cellWidth + Self.gap)
+        let left = floor(spare / 2)
+        leftInset = Self.edgeMargin + left
+        rightInset = Self.edgeMargin + (spare - left)
+    }
+
+    // Move one column at a time. A fixed width increment can land in the same layout.
+    func preferredWidthForStep(by direction: Int) -> Double {
+        let target = columns - direction
+        guard target > 0 else { return Self.widthRange.upperBound }
+        let width = Double(span / CGFloat(target) - Self.gap)
+        return min(Self.widthRange.upperBound, max(Self.widthRange.lowerBound, width))
     }
 
     // Preserve the picture and its top inset as the caption grows.
