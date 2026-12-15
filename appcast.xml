@@ -3,86 +3,34 @@
     <channel>
         <title>Sukusho</title>
         <item>
-            <title>1.5.0</title>
-            <pubDate>Sun, 13 Dec 2026 18:43:14 -0500</pubDate>
+            <title>1.6.0</title>
+            <pubDate>Tue, 15 Dec 2026 11:16:19 -0500</pubDate>
             <link>https://tommyent.github.io/sukusho/</link>
             <sparkle:fullReleaseNotesLink>https://github.com/tommyent/sukusho/releases</sparkle:fullReleaseNotesLink>
-            <sparkle:version>32.261213.2337</sparkle:version>
-            <sparkle:shortVersionString>1.5.0</sparkle:shortVersionString>
+            <sparkle:version>32.261215.1610</sparkle:version>
+            <sparkle:shortVersionString>1.6.0</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[# Sukusho 1.5.0
+            <description sparkle:format="markdown"><![CDATA[# Sukusho 1.6.0
 
-Send to Rex, QR codes in Capture Text, a Scrolling Capture picker that knows the window you're in, one star shared by a screenshot and its copies, Undo for Move to Trash, a held ⌘Q to quit, lower memory use, and a round of Cloud, clipboard and Studio fixes. Open the DMG and drag Sukusho to Applications.
+Bring a screenshot or movie from another app into Sukusho to edit it locally. Your original stays untouched.
 
-macOS 26.0 or later.
+## Import into the Library
 
-**Getting it:** Sukusho 1.4.0 and the 1.5.0 beta offer this update by themselves, or choose **Sukusho › Check for Updates…**. **Settings › About › Get beta updates** decides whether you're also offered later betas.
+- Drop images on **Screenshots**, movies on **Recordings**, or a mix of both on **All Captures**. You can also select a page and press **⌘V**.
+- Import one image to open the annotation editor or one movie to open Studio. Import several together to keep browsing the Library.
+- Sukusho keeps the original image resolution and copies movies into recording projects. The **Files** page still uploads files for sharing.
 
-## Good to know
-- **Studio projects with added video clips need Sukusho 1.4.0 or later.** Sukusho 1.3.0 and earlier can't edit a project that uses added video clips, so update Sukusho on every Mac where you open one.
-- **Agent Prompt folders made by Sukusho 1.3.0 or earlier stay where they are.** Sukusho no longer lists them or moves them to the Trash with their recordings. Delete those folders by hand.
+## Edit a picture from Clipboard
 
-## New since 1.4.0
+With clipboard history on, copy an image file or its pathname in Finder to see a thumbnail in **Clipboard**. The preview depends on the original file. You can still paste the file or path you copied.
 
-### Send to Rex
-- With Rex installed, **Send to Rex…** puts screenshots and a message into a coding agent's prompt in one of Rex's panes, on this Mac or another Mac Rex reaches, and presses Return for you. It's in the image editor's toolbar, in the Library's right-click menu and at the top right of the inspector for selected screenshots, on a recording's Agent Prompt circle and right after **Export Bug Report** in its menu, and on picture and text clips on the Clipboard page. Agents are listed by title, or by folder when they have none.
-- A send to an agent that's busy, waiting for your answer or holding a draft in its prompt waits until the agent is free. A card in the corner where screenshot previews appear says what it's waiting for, and lets you change the message, **Take Back** the send or **Send Now**, except while the agent waits for your answer, which comes first. Waiting sends are kept when you quit. Where Rex can't read the agent's prompt, Sukusho leaves Return to you.
+Choose **Edit** in Clipboard or **Open in Editor** in the **⌃⌘V** popup. Your first saved edit adds a capture dated when you copied the picture. Close without saving to leave the Library unchanged.
 
-### QR codes
-- Drag **Capture Text** around a QR code, a short caption included, and it copies what the code holds. When that's a web link, **Open** beside the confirmation opens it. A small code on a page of text is left out, and the text is copied. **Copy Text from Image**, in the right-click menu of a preview card and a pinned screenshot, reads QR codes the same way.
+## Install
 
-### Scrolling Capture
-- The picker works in the window under the pointer: a box you draw stays inside that window, and a drag straight across reaches down to the window's bottom edge by itself.
-- **Auto-scroll** finishes by itself on pages whose end keeps moving, such as one with an animation at the bottom, and moving the pointer no longer stops it.
-- Pages with a playing video, a sticky header or a sidebar that changes join up more reliably.
-
-### One star, and Saved
-- A saved capture or clip stays on its own page with a filled yellow star, and **Saved** lists it too. Click the star, or choose **Remove from Saved**, to take it out. **Move to Saved** is now **Add to Saved**.
-- A clip copied from a screenshot shares the screenshot's star: starring one stars both, and a renamed screenshot's copies show and are found by its name.
-- In the **⌃⌘V** popup, saved clips sit among the copies in the order you copied them, so one you copy again is **⌘1**. **⌘.** and the **⌘K** menu take a star off as well as add it, and an empty **★ Saved** says how to save something.
-- The Library inspector ends each capture's kind row with its star and a trash button. **Library › Saved**'s Captures chip now reads **Screenshots**.
-
-### Library
-- **Edit › Undo Move to Trash** brings captures back from the Trash with their names, tags, stars, Cloud links and a recording's bug report, and **Redo** moves them again. Undo and Redo wait while the Library is busy instead of being lost.
-- Cards sink a little as you press them and rise into a raised, selected card with a lighter shadow, in every theme, Chip included. A selected card no longer has a blue ring; Increase Contrast keeps one, and Reduce Motion keeps cards still.
-- **Copy Original** is in the right-click menus of Library screenshots, preview cards and image clips, and in the ⌃⌘V popup's ⌘K menu. **Settings › Optimize** says ⇧⌘C works in Sukusho's own windows.
-- Tall captures show sharp on their cards, and narrow, tall area screenshots show whole instead of a stretched top square.
-- Pills, buttons, section titles and the editor's and Studio's bars have the sidebars' glass, the same in every theme, and floating panes follow the window's corners more closely.
-
-### Image editor
-- **Escape** puts the drawing tool away and clears the selection in one press, so **⌘C** copies the whole image right after.
-- Clicking outside a text label finishes it without starting another, and **⌘Z** undoes one label at a time.
-
-### Hold ⌘Q to quit
-- A quick ⌘Q now shows "Hold ⌘Q to Quit" and leaves Sukusho open. Hold it for half a second, or press it twice, to quit. **Quit** in a menu quits at once.
-
-### Memory
-- Sukusho gives memory back soon after you close an editor or finish a run of captures. Text reading runs in a helper process that quits when it's idle, and window backgrounds keep only the picture sizes in use.
-
-### Cloud
-- **Delete from Cloud** on an upload that expired or was deleted from another Mac now clears the card's link, and a full refresh of the Worker's list drops links it no longer has.
-- **Uploads** refreshes after you upload a capture and after **Delete from Cloud**, from a card or from Studio.
-- The Uploads inspector's **Link** row shows the link **Copy Link** copies, key included.
-- A clip of a shared screenshot offers **Copy Screenshot's Link**.
-- A Worker address saved with `:443` recognizes its own links.
-
-## Fixes
-- A large upload that loses its connection partway tries again on a new one.
-- A preview card tucked into its tab, and one opened in the editor, closes by itself once the editor closes.
-- In Studio, dragging a trimmed clip's end back out after its audio lanes closed up no longer plays that moment twice.
-- Copying an image while clipboard history was reading the clipboard could crash Sukusho.
-- The Agent Prompt calls an oval you drew an oval, not a pen stroke.
-- **⌃⌥⌘M** on a window that already fills the screen always centers it at 80%, also when it was a half or a quarter before.
-- A Library that opened with its sidebar hidden shows the sidebar floating, not flush against the window's edge.
-- **⌥⌘I** shows and hides the inspector every time, in the Library and the image editor.
-- Studio's window fits on a 1440 × 900 screen with the Dock showing.
-- The **Received** page says it's loading received files, not uploads.
-- A **Received** notification or **Show Upload** opens its page from the Clipboard page too.
-- **Edit** on a clip copied before its screenshot was edited opens the clip's own picture.
-- **Trash** on a preview card moves all of a capture's files or none, says when it can't, and leaves an export where you saved it.
-- Likes and comments on a shared file show a document, not a picture, until the upload is listed.
+Requires macOS 26 or later. Choose **Sukusho › Check for Updates…** or open the DMG and drag Sukusho to Applications.
 ]]></description>
-            <enclosure url="https://github.com/tommyent/sukusho/releases/download/v1.5.0/Sukusho-1.5.0.dmg" length="29024882" type="application/octet-stream" sparkle:edSignature="VOitAwNXgmwIcYfdI12VXJwWrTLJ+y70gQfaOE4CmKy9PudBBR9ZLAGM/Huf70tSiS1sYPS+0MVSTkLrz91kAQ=="/>
+            <enclosure url="https://github.com/tommyent/sukusho/releases/download/v1.6.0/Sukusho-1.6.0.dmg" length="29131249" type="application/octet-stream" sparkle:edSignature="DVSylKEwwScPgFYuG+SDm2vbSVzHzMQEWnkIBbGXcjXYbE4T3PxOXyccC8ugKj0VEkwmR+nnJYFd0g469D7QAw=="/>
         </item>
     </channel>
 </rss>
