@@ -129,9 +129,9 @@ final class AppCommandPaletteHost: CommandPaletteHost {
         case "library.sidebar":
             return PaletteCommandState(title: library?.sidebarShown() == false ? "Show Sidebar" : "Hide Sidebar")
         case "library.biggerCards":
-            return cardWidth >= LibraryCardWidth.range.upperBound ? .off("already the biggest") : .ready
+            return LibraryCardWidth.stepped(cardWidth, by: 1) == nil ? .off("already the biggest") : .ready
         case "library.smallerCards":
-            return cardWidth <= LibraryCardWidth.range.lowerBound ? .off("already the smallest") : .ready
+            return LibraryCardWidth.stepped(cardWidth, by: -1) == nil ? .off("already the smallest") : .ready
         case "window.inspector":
             let shown = library?.inspectorShown() ?? editorHooks?.inspectorShown() ?? studioHooks?.inspectorShown() ?? true
             return PaletteCommandState(title: shown ? "Hide Inspector" : "Show Inspector")
@@ -571,7 +571,8 @@ final class AppCommandPaletteHost: CommandPaletteHost {
 
     /// View › Bigger Cards and Smaller Cards, on the setting the Library's slider and those items share.
     private static func stepCards(by direction: Int) {
-        UserDefaults.standard.set(LibraryCardWidth.stepped(cardWidth, by: direction), forKey: "captureLibrary.cardWidth")
+        guard let next = LibraryCardWidth.stepped(cardWidth, by: direction) else { return }
+        UserDefaults.standard.set(next, forKey: "captureLibrary.cardWidth")
     }
 
     private static func openSaveFolder() {

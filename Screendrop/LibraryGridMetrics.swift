@@ -30,8 +30,7 @@ nonisolated struct LibraryGridMetrics: Equatable, Sendable {
         let available = max(minimum, width - 2 * Self.edgeMargin)
         // Count a trailing gap in both spans so the last column needs no special case.
         span = available + Self.gap
-        let fitting = floor(span / (minimum + Self.gap))
-        let count = max(1, min(fitting, (span / (preferred + Self.gap)).rounded()))
+        let count = Self.columnCount(span: span, preferred: preferred)
         columns = Int(count)
         cellWidth = min(maximum, floor(span / count) - Self.gap)
         let spare = span - count * (cellWidth + Self.gap)
@@ -40,12 +39,18 @@ nonisolated struct LibraryGridMetrics: Equatable, Sendable {
         rightInset = Self.edgeMargin + (spare - left)
     }
 
-    // Move one column at a time. A fixed width increment can land in the same layout.
-    func preferredWidthForStep(by direction: Int) -> Double {
+    private static func columnCount(span: CGFloat, preferred: CGFloat) -> CGFloat {
+        let fitting = floor(span / (CGFloat(widthRange.lowerBound) + gap))
+        return max(1, min(fitting, (span / (preferred + gap)).rounded()))
+    }
+
+    // A slider endpoint can produce the same layout as the current preference.
+    func preferredWidthForStep(by direction: Int) -> Double? {
         let target = columns - direction
-        guard target > 0 else { return Self.widthRange.upperBound }
+        guard target > 0 else { return nil }
         let width = Double(span / CGFloat(target) - Self.gap)
-        return min(Self.widthRange.upperBound, max(Self.widthRange.lowerBound, width))
+        let next = min(Self.widthRange.upperBound, max(Self.widthRange.lowerBound, width))
+        return Self.columnCount(span: span, preferred: next) == CGFloat(target) ? next : nil
     }
 
     // Preserve the picture and its top inset as the caption grows.

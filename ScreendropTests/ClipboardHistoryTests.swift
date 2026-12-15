@@ -1835,14 +1835,21 @@ struct LibraryGridMetricsTests {
         }
     }
 
-    @Test func gridKeepsTwoColumnsAcrossTheOldWrapPoint() {
+    @Test func gridStepStopsWhenTheColumnCountCannotChange() {
+        let largest = LibraryGridMetrics(width: 612, cardWidth: 220)
+        let smallest = LibraryGridMetrics(width: 400, cardWidth: 220)
+        #expect(largest.preferredWidthForStep(by: 1) == nil)
+        #expect(smallest.preferredWidthForStep(by: -1) == nil)
+    }
+
+    @Test func gridKeepsTwoColumnsAcrossTheOldWrapPoint() throws {
         for card in [256.0, 257, 320] {
             let grid = LibraryGridMetrics(width: 612, cardWidth: card)
             #expect(grid.columns == 2 && grid.cellWidth == 272)
             #expect(grid.leftInset == 24 && grid.rightInset == 24)
-            let smaller = LibraryGridMetrics(width: 612, cardWidth: grid.preferredWidthForStep(by: -1))
+            let smaller = LibraryGridMetrics(width: 612, cardWidth: try #require(grid.preferredWidthForStep(by: -1)))
             #expect(smaller.columns == 3 && smaller.cellWidth == 174)
-            let bigger = LibraryGridMetrics(width: 612, cardWidth: smaller.preferredWidthForStep(by: 1))
+            let bigger = LibraryGridMetrics(width: 612, cardWidth: try #require(smaller.preferredWidthForStep(by: 1)))
             #expect(bigger.cellWidth == grid.cellWidth)
         }
     }

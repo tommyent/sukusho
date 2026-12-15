@@ -611,7 +611,7 @@ extension FocusedValues {
 enum LibraryCardWidth {
     static let range = LibraryGridMetrics.widthRange
 
-    static func stepped(_ width: Double, by direction: Int) -> Double {
+    static func stepped(_ width: Double, by direction: Int) -> Double? {
         let viewport = CaptureLibraryModel.shared.cardViewportWidth
         let grid = LibraryGridMetrics(width: viewport, cardWidth: width)
         return grid.preferredWidthForStep(by: direction)
@@ -626,12 +626,14 @@ struct LibraryCardSizeCommands: View {
 
     var body: some View {
         if editorReference?.value == nil, let cardWidth {
-            Button("Bigger Cards") { cardWidth.wrappedValue = LibraryCardWidth.stepped(cardWidth.wrappedValue, by: 1) }
+            let bigger = LibraryCardWidth.stepped(cardWidth.wrappedValue, by: 1)
+            let smaller = LibraryCardWidth.stepped(cardWidth.wrappedValue, by: -1)
+            Button("Bigger Cards") { if let bigger { cardWidth.wrappedValue = bigger } }
                 .keyboardShortcut("+", modifiers: .command)
-                .disabled(cardWidth.wrappedValue >= LibraryCardWidth.range.upperBound)
-            Button("Smaller Cards") { cardWidth.wrappedValue = LibraryCardWidth.stepped(cardWidth.wrappedValue, by: -1) }
+                .disabled(bigger == nil)
+            Button("Smaller Cards") { if let smaller { cardWidth.wrappedValue = smaller } }
                 .keyboardShortcut("-", modifiers: .command)
-                .disabled(cardWidth.wrappedValue <= LibraryCardWidth.range.lowerBound)
+                .disabled(smaller == nil)
         }
     }
 }
