@@ -272,7 +272,13 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
 
         func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
                             willBeginAt screenPoint: NSPoint, forItemsAt indexPaths: Set<IndexPath>) {
+            CaptureLibraryModel.shared.isDraggingCards = true
             (collectionView as? LibraryCollectionView)?.setPressed(nil)
+        }
+
+        func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
+                            endedAt screenPoint: NSPoint, dragOperation operation: NSDragOperation) {
+            CaptureLibraryModel.shared.isDraggingCards = false
         }
 
         func configure(_ item: NSCollectionViewItem, at indexPath: IndexPath) {

@@ -229,6 +229,7 @@ final class CaptureLibraryModel {
         return selection.compactMap { visibleIndices[$0] }.sorted().map { visibleItems[$0] }
     }
     var isBusy: Bool { operationTitle != nil }
+    var isDraggingCards = false
 
     func show(filter: CaptureLibraryFilter? = nil) {
         if let filter {

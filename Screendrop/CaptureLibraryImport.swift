@@ -23,6 +23,10 @@ nonisolated enum LibraryMediaInput: Sendable {
     @MainActor static func pasted(from board: NSPasteboard) -> [Self] {
         let files = ShakeShelfFiles.fileURLs(on: board)
         if !files.isEmpty { return files.map(Self.file) }
+        // Keep the source resolution until writePicture has read it, including for TIFF.
+        for type in ClipboardCapturePolicy.imageTypes {
+            if let data = board.data(forType: .init(type)) { return [.picture(data)] }
+        }
         if let data = AnnoImageAsset.pasteboardData(board) { return [.picture(data)] }
         guard let path = board.string(forType: .string), path.hasPrefix("/"),
               !path.contains(where: \.isNewline) else { return [] }
@@ -47,7 +51,8 @@ nonisolated enum LibraryMediaInput: Sendable {
               let image = UprightImageDecoder.decode(source) else { throw CocoaError(.fileReadCorruptFile) }
         let staging = url.deletingLastPathComponent().appendingPathComponent(".\(UUID()).png")
         defer { try? FileManager.default.removeItem(at: staging) }
-        guard ScreenshotManager.writePNG(image, to: staging, scale: 1) != nil else { throw CocoaError(.fileWriteUnknown) }
+        let scale = AnnotationCanvasExpansion.pixelsPerPoint(of: source)
+        guard ScreenshotManager.writePNG(image, to: staging, scale: scale) != nil else { throw CocoaError(.fileWriteUnknown) }
         try FileManager.default.moveItem(at: staging, to: url)
         return CGSize(width: image.width, height: image.height)
     }
@@ -136,6 +141,10 @@ struct LibraryImportTarget: ViewModifier {
     let filter: CaptureLibraryFilter
     @State private var targeted = false
 
+    var acceptedTypes: [UTType] {
+        CaptureLibraryModel.shared.isDraggingCards ? [] : [.fileURL, .image]
+    }
+
     func body(content: Content) -> some View {
         content
             .overlay {
@@ -146,9 +155,9 @@ struct LibraryImportTarget: ViewModifier {
                         .allowsHitTesting(false)
                 }
             }
-            .onDrop(of: [.fileURL, .image], isTargeted: $targeted) { providers in
+            .onDrop(of: acceptedTypes, isTargeted: $targeted) { providers in
                 let model = CaptureLibraryModel.shared
-                guard !model.isBusy else { return false }
+                guard !model.isBusy, !model.isDraggingCards else { return false }
                 if providers.count == 1, let provider = providers.first,
                    !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                     guard filter != .recordings else { return false }
