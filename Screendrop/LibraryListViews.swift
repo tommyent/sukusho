@@ -417,6 +417,12 @@ struct LibraryListClipTile: View {
             }
         }
         .frame(width: 30, height: 30)
+        .clipShape(shape)
+        .overlay {
+            if entry.referencedImage != nil {
+                shape.strokeBorder(theme.card.pictureEdge?.color ?? Color.primary.opacity(isDark ? 0.2 : 0.12), lineWidth: 0.5)
+            }
+        }
         .accessibilityHidden(true)
     }
 
