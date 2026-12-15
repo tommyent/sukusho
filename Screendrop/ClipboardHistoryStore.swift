@@ -210,8 +210,10 @@ actor ClipboardHistoryStore {
         try Self.execute(handle, "BEGIN IMMEDIATE")
         do {
             for table in ["entries", "versions"] {
+                // Linked Finder paths keep their file or text hash. Only image clips need a recovered blob.
+                let images = table == "entries" ? " AND kind = 'image'" : ""
                 let rows = try Self.query(handle, """
-                    SELECT rowid, library_path, hash FROM \(table) WHERE library_path IS NOT NULL AND blob IS NULL
+                    SELECT rowid, library_path, hash FROM \(table) WHERE library_path IS NOT NULL AND blob IS NULL\(images)
                     """, []) { ($0.int(0), $0.text(1)!, $0.text(2)!) }
                 for (row, path, previousHash) in rows {
                     let file = URL(fileURLWithPath: path)
@@ -386,7 +388,7 @@ actor ClipboardHistoryStore {
                 guard sqlite3_changes(db) > 0 else { continue }
                 changed.append(id)
                 guard let reference = try query(
-                    "SELECT library_path, hash FROM entries WHERE id = ? AND blob IS NULL AND library_path IS NOT NULL", [id],
+                    "SELECT library_path, hash FROM entries WHERE id = ? AND kind = 'image' AND blob IS NULL AND library_path IS NOT NULL", [id],
                     { ($0.text(0), $0.text(1) ?? "") }).first,
                       let owned = try snapshot(reference.0, hash: reference.1) else { continue }
                 try run("UPDATE entries SET blob = ?, stored_bytes = ? WHERE id = ?", [owned.blob, owned.bytes, id])

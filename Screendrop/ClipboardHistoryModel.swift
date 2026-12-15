@@ -654,39 +654,45 @@ final class ClipboardHistoryModel {
     /// outside the Library, which becomes a capture only on its first saved edit, dated when it was copied and
     /// credited to its app, and the clip is linked to it then (Fable #5: opening alone added it to the Library, dated
     /// the moment Edit was clicked).
-    func openInEditor(_ entry: ClipboardEntry) {
-        if let file = entry.referencedImage {
-            CaptureLibraryModel.shared.importMedia([.file(file)], into: .screenshots)
-            return
-        }
-        guard entry.kind == .image else { return }
+    func openInEditor(_ entry: ClipboardEntry, willOpen: @escaping () -> Void = {}) {
+        guard entry.canEditImage else { return }
         guard let capture = entry.libraryPath.map({ URL(fileURLWithPath: $0) }),
-              FileManager.default.fileExists(atPath: capture.path) else { return openCopy(entry) }
+              FileManager.default.fileExists(atPath: capture.path) else { return openCopy(entry, willOpen: willOpen) }
         // A copy with no picture of its own is the capture. One made before the capture was edited opens as the
         // picture it shows, not the capture as it is now (bug 15); an optimiser's re-encode is still the same picture.
-        guard let own = entry.imageURL else { return open(capture) }
+        guard let own = entry.imageURL else { willOpen(); return open(capture) }
         Task {
             let same = await Task.detached(priority: .userInitiated) {
                 guard let image = ClipboardImageMatch.image(at: own) else { return true }
                 return ClipboardImageMatch.image(at: capture).map { ClipboardImageMatch.isSamePicture(image, $0) } ?? false
             }.value
-            if same { open(capture) } else { openCopy(entry) }
+            if same { willOpen(); open(capture) } else { openCopy(entry, willOpen: willOpen) }
         }
     }
 
-    private func openCopy(_ entry: ClipboardEntry) {
+    private func openCopy(_ entry: ClipboardEntry, willOpen: () -> Void) {
         // Only a copy that was nothing but a link to a capture since deleted has nothing left to open.
-        guard let image = entry.imageURL else { return feedback.show("This image's capture is no longer in the Library.") }
+        let file = entry.referencedImage
+        guard let image = file ?? entry.imageURL else { return feedback.show("This image's capture is no longer in the Library.") }
+        if let file {
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                  let size = ScreenshotImageLoader.imageSize(at: file), size.width > 0, size.height > 0,
+                  size.width * size.height <= CGFloat(ClipboardCapturePolicy.maxImagePixels) else {
+                return feedback.show("Can’t open \(file.lastPathComponent). Check that the image is still available.")
+            }
+        }
         guard let copy = editableCopy(of: entry, from: image) else { return feedback.show("The copy couldn't be opened.") }
         let source = appName(entry.sourceBundleID).map { CaptureSource(bundleIdentifier: entry.sourceBundleID, appName: $0) }
         let entryID = entry.id
-        ScreenshotHistoryStore.shared.registerPendingImport(.init(createdAt: entry.firstCopiedAt, source: source, title: nil) { [weak self] capture in
+        let title = file?.deletingPathExtension().lastPathComponent
+        ScreenshotHistoryStore.shared.registerPendingImport(.init(createdAt: entry.firstCopiedAt, source: source, title: title) { [weak self] capture in
             Task {
                 try? await self?.store?.linkToLibrary(entryID, path: capture.path)
                 self?.refresh()
             }
         }, for: copy)
         if !CaptureLibraryOpenEditors.isEditing(copy) { Self.openingEditCopies.insert(copy) }
+        willOpen()
         open(copy)
     }
 
@@ -716,6 +722,9 @@ final class ClipboardHistoryModel {
     /// A copy of a clip's image to edit, named as the clip is so the editor's title says what it is. History's own
     /// blob is never edited in place.
     private func editableCopy(of entry: ClipboardEntry, from image: URL) -> URL? {
+        if entry.referencedImage != nil {
+            return Self.editCopies.copy(of: image, named: image.lastPathComponent, entryID: entry.id, inUse: Self.editCopyInUse)
+        }
         let name = ClipboardList.fileTitle(of: entry)
         return Self.editCopies.copy(of: image, named: (name.isEmpty ? "Clipboard image" : name) + "." + image.pathExtension,
                                     entryID: entry.id, inUse: Self.editCopyInUse)

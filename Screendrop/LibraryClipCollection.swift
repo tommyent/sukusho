@@ -108,11 +108,11 @@ struct LibraryClipCollection: View {
             return library.menuItems(selected: selected.count)
         }
         var actions: Set<CaptureLibraryAction> = [.preview, .copy, .export, .share]
-        if selected.count == 1, let entry = selected[0].clipEntry, entry.canEditImage {
-            actions.insert(.edit)
+        if selected.count == 1, let entry = selected[0].clipEntry {
+            if entry.canEditImage { actions.insert(.edit) }
             if entry.kind == .image { actions.insert(.copyOriginal) }
+            if entry.kind == .snippet { actions.insert(.rename) }
         }
-        if selected.count == 1, selected[0].clipEntry?.kind == .snippet { actions.insert(.rename) }
         var items = CaptureLibraryAction.menu(selected: selected.count, allowing: actions, perform: perform)
         // Beside Share…, as for captures: pictures as pictures, a text as the message.
         if Rex.installed != nil, selected.allSatisfy({ $0.clipEntry != nil }),

@@ -223,6 +223,26 @@ struct ClipboardHistoryStoreTests {
         return capture
     }
 
+    @Test func linkingAnEditedFinderFilePreservesItsPasteFormatOnReopen() async throws {
+        let file = directory.appendingPathComponent("Outside.png")
+        let capture = ClipboardCapture(kind: .files, hash: "file-hash", text: file.path, byteSize: file.path.utf8.count)
+        do {
+            let db = try store()
+            try Data("edited picture".utf8).write(to: file)
+            guard case .inserted(let id) = try await db.record(capture, at: start) else {
+                Issue.record("File not recorded")
+                return
+            }
+            try await db.linkToLibrary(id, path: file.path)
+        }
+        let reopened = try store()
+        let row = try #require(try await reopened.entries().first)
+        #expect(row.libraryPath == file.path)
+        #expect(row.hash == capture.hash)
+        #expect(row.imageURL == nil)
+        #expect(row.referencedImage == file)
+    }
+
     /// Optimize on a clip: the smaller file goes on top of the same card, which keeps its place in history.
     @Test func uploadedFileLinksStayInClipOrder() async throws {
         let store = try store()
