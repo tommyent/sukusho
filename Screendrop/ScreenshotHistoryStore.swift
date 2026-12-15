@@ -133,7 +133,10 @@ final class ScreenshotHistoryStore {
     @ObservationIgnored private var importedOutsideFiles: [String: URL] = [:]
 
     func registerPendingImport(_ pending: PendingImport, for fileURL: URL) {
-        pendingImports[fileURL.standardizedFileURL.path] = pending
+        // A fresh Clipboard copy can reuse a previous edit's temporary path.
+        let key = fileURL.standardizedFileURL.path
+        importedOutsideFiles[key] = nil
+        pendingImports[key] = pending
     }
 
     /// `title` is the Library title for an image the user opened or imported: its own file name, rather than the

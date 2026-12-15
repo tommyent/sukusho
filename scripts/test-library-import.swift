@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 @main
 struct LibraryImportTest {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"]!).resolvingSymlinksInPath()
         let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
         precondition(temp.path.hasPrefix(home.path + "/"))
@@ -69,6 +69,43 @@ struct LibraryImportTest {
         missing.text = bad.path
         clipboard.openInEditor(missing) { fatalError("Dismissed the popup on failure") }
         precondition(clipboard.feedback.isShowing && opened.count == 2)
-        print("PASS: Library drop policy, paste, Retina scale, Clipboard Edit and missing files")
+        let history = ScreenshotHistoryStore.shared
+        let render = temp.appendingPathComponent("render.png")
+        let document = AnnotationDocument(shapes: [], background: AnnotationBackgroundSettings())
+        let changed = image.cropping(to: CGRect(x: 0, y: 0, width: 12, height: 12))!
+        precondition(ScreenshotManager.writePNG(changed, to: render, scale: 2) != nil)
+        let saved = try history.commitAnnotations(displayURL: opened[0], baseURL: opened[0],
+                                                  renderedURL: render, document: document)
+        let savedData = try Data(contentsOf: saved)
+        ClipboardHistoryModel.editorOpened(opened[0])
+        ClipboardHistoryModel.clearEditCopies()
+        var linked = clip
+        linked.libraryPath = saved.path
+        func reopen() async throws -> URL {
+            let count = opened.count
+            clipboard.openInEditor(linked)
+            for _ in 0..<200 where opened.count == count { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(opened.count == count + 1)
+            return opened[count]
+        }
+        let same = try await reopen()
+        precondition(same == saved, "Editing an unchanged Finder file should reopen its annotations")
+        try savedData.write(to: file, options: .atomic)
+        let replacement = try await reopen()
+        guard replacement != saved && replacement != file else {
+            print("FAIL: Edit reopened the previous capture for a replaced Finder file")
+            exit(2)
+        }
+        let copyData = try Data(contentsOf: replacement)
+        precondition(copyData == savedData && history.items.count == 1)
+        try original.write(to: render)
+        let second = try history.commitAnnotations(displayURL: replacement, baseURL: replacement,
+                                                   renderedURL: render, document: document)
+        let preserved = try Data(contentsOf: saved)
+        guard second != saved && history.items.count == 2 && preserved == savedData else {
+            print("FAIL: Saving the second picture overwrote the first capture")
+            exit(3)
+        }
+        print("PASS: Library drop policy, paste, Retina scale, Clipboard Edit, missing and replaced files")
     }
 }

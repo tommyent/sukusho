@@ -660,9 +660,16 @@ final class ClipboardHistoryModel {
               FileManager.default.fileExists(atPath: capture.path) else { return openCopy(entry, willOpen: willOpen) }
         // A copy with no picture of its own is the capture. One made before the capture was edited opens as the
         // picture it shows, not the capture as it is now (bug 15); an optimiser's re-encode is still the same picture.
-        guard let own = entry.imageURL else { willOpen(); return open(capture) }
+        let file = entry.referencedImage
+        guard let own = file ?? entry.imageURL else { willOpen(); return open(capture) }
         Task {
             let same = await Task.detached(priority: .userInitiated) {
+                // Finder reuses a clip for the same path. Compare the untouched file, not the annotated render.
+                if let file {
+                    guard (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return true }
+                    let original = ScreenshotHistoryStore.originalImageURL(for: capture)
+                    return FileManager.default.contentsEqual(atPath: file.path, andPath: original.path)
+                }
                 guard let image = ClipboardImageMatch.image(at: own) else { return true }
                 return ClipboardImageMatch.image(at: capture).map { ClipboardImageMatch.isSamePicture(image, $0) } ?? false
             }.value
