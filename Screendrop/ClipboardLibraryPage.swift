@@ -158,8 +158,8 @@ struct ClipboardCard: View {
         let swatch: Color? = if case .color(let hex) = ClipboardList.textForm(of: entry) { Color(clipboardHex: hex) } else { nil }
         LibraryGridCard(marks: LibraryCardMarks(clip: entry, upload: CloudLibraryModel.shared.upload(for: entry.cloudLinks.first)),
                         cloudAction: { select(); CloudShareLinks.copy(entry.cloudLinks, feedback: CaptureLibraryModel.shared.actionFeedback) },
-                        usesTextWell: entry.kind != .image && swatch == nil) {
-            face(swatch: swatch)
+                        usesTextWell: !entry.canEditImage && swatch == nil) {
+            ClipboardFilePreview(entry: entry) { face(swatch: swatch) }
         } caption: {
             LibraryGridCaption(date: entry.kind == .snippet ? entry.snippetEditedAt ?? entry.firstCopiedAt : entry.lastCopiedAt,
                                sourceIcon: model.libraryCardIcon(entry.sourceBundleID),
@@ -449,7 +449,7 @@ struct ClipboardLibraryInspector: View {
                             InspectorActionButton("Copy", systemImage: "doc.on.doc") {
                                 CaptureLibraryModel.shared.copySelection([.clip(entry)])
                             }
-                            if entry.kind == .image {
+                            if entry.canEditImage {
                                 InspectorActionButton("Edit", systemImage: "pencil") { model.openInEditor(entry) }
                             }
                             // As at the end of a capture's kind row: the card's star, then the trash.

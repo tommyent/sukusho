@@ -365,7 +365,7 @@ struct LibraryListClipTile: View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let isDark = scheme == .dark
 
-        Group {
+        ClipboardFilePreview(entry: entry, size: 64, mode: .fill) {
             if entry.kind == .image, let url = entry.imageURL {
                 ZStack {
                     theme.card.well.color

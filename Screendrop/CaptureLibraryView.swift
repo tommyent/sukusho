@@ -389,6 +389,7 @@ struct CaptureLibraryView: View {
                 sidebarRow(filter.title, systemImage: filter.symbol, selection: .kind(filter)) {
                     SidebarCount(model.count(for: filter))
                 }
+                .modifier(LibraryImportTarget(filter: filter))
             }
             // Copies from any app, beside the captures. While history is
             // off, it opens its setup page.
@@ -593,6 +594,7 @@ struct CaptureLibraryView: View {
             // Keep the keyboard target in the window while the capture index loads.
             LibraryCaptureCollection(items: model.visibleItems, layout: layout, cardWidth: cardWidth, model: model)
                 .overlay { capturePlaceholder }
+                .modifier(LibraryImportTarget(filter: captureWordingFilter))
         }
     }
 
@@ -653,9 +655,9 @@ struct CaptureLibraryView: View {
 
     private var emptyLibraryDescription: String {
         switch activeFilter {
-        case .all: "Screenshots and recordings you make appear here."
-        case .screenshots: "Capture an area, a window or the whole screen."
-        case .recordings: "Record your screen, a window or an area."
+        case .all: "Drop or paste images and movies here to edit a local copy."
+        case .screenshots: "Drop or paste an image here to annotate a local copy."
+        case .recordings: "Drop or paste a movie here to edit a local copy in Studio."
         }
     }
 

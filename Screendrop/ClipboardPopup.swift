@@ -381,7 +381,7 @@ final class ClipboardPopupPresenter {
         if let saving = ClipboardList.starToggle(of: entry) {
             addMenuItem(to: menu, LibrarySaveStar.title(isSaved: !saving), ".", .command) { model.toggleSaved(entry) }
         }
-        if entry.kind == .image, entry.capture?.isVideo != true {
+        if entry.canEditImage {
             addMenuItem(to: menu, "Open in Editor") { [weak self] in self?.close(); model.openInEditor(entry) }
         }
         if entry.kind == .text { addMenuItem(to: menu, "Save as Snippet") { model.saveAsSnippet(entry) } }

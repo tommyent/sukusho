@@ -1370,6 +1370,24 @@ struct ClipboardListTests {
                        pinnedAt: pinnedAgo.map { now - $0 })
     }
 
+    @Test func finderPictureReferencesCanBeEditedWithoutChangingPasteFormats() {
+        let path = "/tmp/Bash scripting.PNG"
+        let file = entry(.files, path)
+        let text = entry(.text, path, source: "com.apple.finder")
+        for clip in [file, text] {
+            #expect(clip.referencedImage?.path == path)
+            #expect(clip.canEditImage)
+            #expect(ClipboardList.matches(clip, filter: .images))
+            #expect(clip.imageURL == nil)
+        }
+        #expect(ClipboardList.matches(file, filter: .files))
+        #expect(ClipboardList.matches(text, filter: .text))
+        #expect(!entry(.text, path).canEditImage)
+        #expect(!entry(.files, path + "\n/tmp/other.png").canEditImage)
+        #expect(!entry(.files, "/tmp/other.mov").canEditImage)
+        #expect(!entry(.files, "https://example.com/picture.png").canEditImage)
+    }
+
     @Test func previewSelectionUsesDisplayedSectionsAndSurvivesAnImageEdit() {
         let saved = entry(.image, image: "red.png")
         let recent = entry(.text, "recent", ago: 86_400)

@@ -1,4 +1,19 @@
 import Foundation
+import UniformTypeIdentifiers
+
+extension ClipboardEntry {
+    /// Finder can copy the file or just its pathname. Keep the original paste format in both cases.
+    nonisolated var referencedImage: URL? {
+        guard kind == .files || (kind == .text && sourceBundleID == "com.apple.finder"),
+              !isRemote, let text, text.hasPrefix("/"), !text.contains(where: \.isNewline) else { return nil }
+        let url = URL(fileURLWithPath: text, isDirectory: false)
+        return UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true ? url : nil
+    }
+
+    nonisolated var canEditImage: Bool {
+        (kind == .image && capture?.isVideo != true) || referencedImage != nil
+    }
+}
 
 /// What the popup's and the Library page's type menu shows.
 nonisolated enum ClipboardFilter: String, CaseIterable, Identifiable, Sendable {
@@ -57,7 +72,7 @@ nonisolated enum ClipboardList {
     static func matches(_ entry: ClipboardEntry, filter: ClipboardFilter) -> Bool {
         switch filter {
         case .all: entry.kind != .snippet
-        case .images: entry.kind == .image
+        case .images: entry.kind == .image || entry.referencedImage != nil
         case .text: textForm(of: entry) == .plain
         case .links: textForm(of: entry) == .link
         case .colors: if case .color = textForm(of: entry) { true } else { false }

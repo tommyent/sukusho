@@ -655,6 +655,10 @@ final class ClipboardHistoryModel {
     /// credited to its app, and the clip is linked to it then (Fable #5: opening alone added it to the Library, dated
     /// the moment Edit was clicked).
     func openInEditor(_ entry: ClipboardEntry) {
+        if let file = entry.referencedImage {
+            CaptureLibraryModel.shared.importMedia([.file(file)], into: .screenshots)
+            return
+        }
         guard entry.kind == .image else { return }
         guard let capture = entry.libraryPath.map({ URL(fileURLWithPath: $0) }),
               FileManager.default.fileExists(atPath: capture.path) else { return openCopy(entry) }

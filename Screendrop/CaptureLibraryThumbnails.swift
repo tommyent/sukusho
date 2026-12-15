@@ -34,6 +34,14 @@ actor CaptureLibraryThumbnails {
         await image(at: url, owner: url, isVideo: isVideo, version: url.path, maxPixelSize: maxPixelSize, top: false)
     }
 
+    /// Clipboard paths are references. Don't keep their contents in the Library's disk cache.
+    func referencedImage(at url: URL, size: Int) async -> CGImage? {
+        guard await acquire() else { return nil }
+        defer { release() }
+        guard !Task.isCancelled, (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
+        return await Self.decode(url, isVideo: false, maxPixelSize: size, top: false, redactions: [])
+    }
+
 
     /// Seeds the memory and disk thumbnail caches for an image just written to disk,
     /// avoiding a full-resolution PNG decode when the Library or preview reads it.

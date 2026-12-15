@@ -5,6 +5,30 @@ extension ClipboardEntry {
     var filePaths: [String] { kind == .files ? (text ?? "").split(separator: "\n").map(String.init) : [] }
 }
 
+/// A referenced file can move or change. Leave its normal file or text tile in place if it can't be read.
+struct ClipboardFilePreview<Fallback: View>: View {
+    let entry: ClipboardEntry
+    var size = 640
+    var mode: ContentMode = .fit
+    @ViewBuilder let fallback: () -> Fallback
+    @State private var thumbnail: CGImage?
+
+    var body: some View {
+        Group {
+            if let thumbnail {
+                Image(decorative: thumbnail, scale: 2).resizable().aspectRatio(contentMode: mode)
+            } else {
+                fallback()
+            }
+        }
+        .task(id: entry.lastCopiedAt) {
+            thumbnail = nil
+            guard let file = entry.referencedImage else { return }
+            thumbnail = await CaptureLibraryThumbnails.shared.referencedImage(at: file, size: size)
+        }
+    }
+}
+
 extension Color {
     /// #RGB, #RRGGBB or #RRGGBBAA, as `ClipboardCapturePolicy.hexColor` gives them.
     init?(clipboardHex hex: String) {
@@ -41,7 +65,7 @@ struct ClipboardRowTile: View {
     var imageURL: URL?
 
     var body: some View {
-        Group {
+        ClipboardFilePreview(entry: entry, size: Int(size * 2), mode: .fill) {
             if entry.kind == .image, let url = imageURL ?? entry.imageURL {
                 ClipboardThumbnail(url: url, maxPixelSize: Int(size * 2), isVideo: entry.capture?.isVideo == true)
             } else if case .color(let hex) = ClipboardList.textForm(of: entry), let color = Color(clipboardHex: hex) {
@@ -75,6 +99,10 @@ struct ClipboardPreview: View {
     var imageURL: URL?
 
     var body: some View {
+        ClipboardFilePreview(entry: entry, size: 1080) { contents }
+    }
+
+    @ViewBuilder private var contents: some View {
         switch entry.kind {
         case .image:
             if let url = imageURL ?? entry.imageURL {

@@ -83,7 +83,7 @@ struct LibraryClipCollection: View {
             guard selected.count == 1 else { return }
             switch selected[0] {
             case .clip(let entry):
-                if entry.kind == .image { clipboard.openInEditor(entry) }
+                if entry.canEditImage { clipboard.openInEditor(entry) }
                 else { library.copySelection(selected) }
             case .capture: library.perform(.edit)
             }
@@ -108,7 +108,10 @@ struct LibraryClipCollection: View {
             return library.menuItems(selected: selected.count)
         }
         var actions: Set<CaptureLibraryAction> = [.preview, .copy, .export, .share]
-        if selected.count == 1, selected[0].clipEntry?.kind == .image { actions.formUnion([.edit, .copyOriginal]) }
+        if selected.count == 1, let entry = selected[0].clipEntry, entry.canEditImage {
+            actions.insert(.edit)
+            if entry.kind == .image { actions.insert(.copyOriginal) }
+        }
         if selected.count == 1, selected[0].clipEntry?.kind == .snippet { actions.insert(.rename) }
         var items = CaptureLibraryAction.menu(selected: selected.count, allowing: actions, perform: perform)
         // Beside Share…, as for captures: pictures as pictures, a text as the message.

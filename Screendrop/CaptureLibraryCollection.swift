@@ -446,8 +446,16 @@ final class LibraryCollectionView: NSCollectionView, NSUserInterfaceValidations 
         if takesInitialFocus {
             newWindow.initialFirstResponder = self
         }
-        pressMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged]) { [weak self] event in
+        pressMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .keyDown]) { [weak self] event in
             guard let self else { return event }
+            if event.type == .keyDown {
+                guard let window = self.window, event.window === window, window.isKeyWindow,
+                      !(window.firstResponder is NSText), window.attachedSheet == nil,
+                      event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+                      event.charactersIgnoringModifiers == "v", pasteDestination != nil else { return event }
+                if !event.isARepeat { paste(nil) }
+                return nil
+            }
             return trackMouseEvent(event)
         }
     }
@@ -565,7 +573,21 @@ final class LibraryCollectionView: NSCollectionView, NSUserInterfaceValidations 
 
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(copy(_:)) { return !selectionIndexPaths.isEmpty && canPerformCommand?() == true }
+        if item.action == #selector(paste(_:)) { return pasteDestination != nil && canPerformCommand?() == true }
         return responds(to: item.action)
+    }
+
+    private var pasteDestination: CaptureLibraryFilter? {
+        switch CaptureLibrarySidebarSelection.current {
+        case .kind(let filter): filter
+        case .clipboard, .tag: .all
+        default: nil
+        }
+    }
+
+    @objc func paste(_ sender: Any?) {
+        guard let pasteDestination else { return }
+        CaptureLibraryModel.shared.importMedia(LibraryMediaInput.pasted(from: .general), into: pasteDestination)
     }
 
     var canPerformCommand: (() -> Bool)?

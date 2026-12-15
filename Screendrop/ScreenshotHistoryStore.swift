@@ -198,18 +198,39 @@ final class ScreenshotHistoryStore {
 
     func registerImportedScreenshot(at destinationURL: URL, pixelSize: CGSize, source: CaptureSource? = nil) {
         reservedHistoryURLs.remove(destinationURL.standardizedFileURL)
-        let item = ScreenshotHistoryItem(
+        items.insert(screenshotRow(at: destinationURL, pixelSize: pixelSize, source: source), at: 0)
+        saveMetadata()
+        CaptureOptimizer.optimizeNewCapture(destinationURL)
+    }
+
+    private func screenshotRow(at url: URL, pixelSize: CGSize, source: CaptureSource?, title: String? = nil) -> ScreenshotHistoryItem {
+        ScreenshotHistoryItem(
             id: UUID(),
             createdAt: Date(),
             updatedAt: Date(),
-            fileName: destinationURL.lastPathComponent,
+            fileName: url.lastPathComponent,
             pixelWidth: Int(pixelSize.width),
             pixelHeight: Int(pixelSize.height),
+            displayName: title,
             source: source
         )
-        items.insert(item, at: 0)
-        saveMetadata()
-        CaptureOptimizer.optimizeNewCapture(destinationURL)
+    }
+
+    func importPicture(_ input: LibraryMediaInput) async throws -> URL {
+        let url = try prepareUniqueHistoryURL()
+        defer { releaseReservedHistoryURL(url) }
+        let size = try await Task.detached(priority: .userInitiated) { try input.writePicture(to: url) }.value
+        let row = screenshotRow(at: url, pixelSize: size, source: nil, title: input.title)
+        do {
+            try files.save([row] + items)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+        savedMarksProblem = files.problem
+        items.insert(row, at: 0)
+        CaptureOptimizer.optimizeNewCapture(url)
+        return url
     }
 
     /// Adds a Studio recording to history without copying its potentially huge

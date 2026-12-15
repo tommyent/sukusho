@@ -68,7 +68,7 @@ enum RecordingRecoveryCoordinator {
         }
     }
 
-    private static func playableMetadata(for url: URL) async -> (duration: Double, width: Int, height: Int)? {
+    static func playableMetadata(for url: URL) async -> (duration: Double, width: Int, height: Int)? {
         let asset = AVURLAsset(url: url)
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
               let durationTime = try? await asset.load(.duration) else {
