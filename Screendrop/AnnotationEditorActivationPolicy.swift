@@ -4,7 +4,6 @@
 //
 
 import AppKit
-import Darwin
 
 /// Manages the app's activation policy so that regular windows (annotation
 /// editor, settings) show the Dock icon and appear in Cmd-Tab.  Uses
@@ -58,8 +57,8 @@ enum AppActivationPolicy {
         scheduleIdleTrim()
     }
 
-    /// Releases transient caches and asks libmalloc to return empty pages to macOS
-    /// once no regular windows or popups are visible. Cancelled immediately if a window opens.
+    /// Releases transient caches once no regular windows or popups are visible.
+    /// Cancelled immediately if a window opens.
     static func scheduleIdleTrim() {
         guard activeWindowCount == 0 else { return }
         idleTrimTask?.cancel()
@@ -71,18 +70,6 @@ enum AppActivationPolicy {
             do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
             guard activeWindowCount == 0 else { return }
             ClipboardHistoryModel.shared.trimWhenIdle()
-            // In the Dec 13 memory tests these relief calls returned 0 bytes: the cache
-            // clears above are what free memory. Kept as a cheap no-harm nudge.
-            await Task.detached(priority: .utility) {
-                Darwin.malloc_zone_pressure_relief(nil, 0)
-            }.value
-
-            // Second pass after AppKit/SwiftUI deferred window teardown finishes.
-            do { try await Task.sleep(for: .milliseconds(2500)) } catch { return }
-            guard activeWindowCount == 0 else { return }
-            await Task.detached(priority: .utility) {
-                Darwin.malloc_zone_pressure_relief(nil, 0)
-            }.value
         }
     }
 }
