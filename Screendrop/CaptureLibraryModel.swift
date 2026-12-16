@@ -280,13 +280,18 @@ final class CaptureLibraryModel {
     }
 
     func refresh() {
+        let current = ScanInputs(history: ScreenshotHistoryStore.shared.items, projects: RecordingProjectStore.shared.projects,
+                                 activeSessionPath: ScreenRecordingManager.shared.activeSessionDirectoryURL?.standardizedFileURL.path)
+        // onAppear and didBecomeKey both fire on first open while hasLoaded is still false; skip the duplicate
+        // while that initial scan is already in flight with the same inputs. Once loaded, refresh always runs
+        // so edits made outside Sukusho (e.g. Finder) are still picked up.
+        if !hasLoaded && isLoading && scanned == current { return }
         refreshTask?.cancel()
         let history = ScreenshotHistoryStore.shared.items.map(CaptureLibraryHistorySnapshot.init)
         let directory = ScreenshotHistoryStore.historyDirectory
-        let activeSessionPath = ScreenRecordingManager.shared.activeSessionDirectoryURL?.standardizedFileURL.path
+        let activeSessionPath = current.activeSessionPath
         let historyLoaded = ScreenshotHistoryStore.shared.isFullyLoaded
-        scanned = ScanInputs(history: ScreenshotHistoryStore.shared.items, projects: RecordingProjectStore.shared.projects,
-                             activeSessionPath: activeSessionPath)
+        scanned = current
         isLoading = true
         // The first scan starts at once: the window is waiting on it with nothing to show.
         let coalesces = hasLoaded
