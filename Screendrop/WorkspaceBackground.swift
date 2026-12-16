@@ -26,7 +26,9 @@ nonisolated enum WorkspaceBackground {
     static let blurRange = 0.0...1.0
     static let wallpaperBlurRadius = 30.0
     private static let blurredDecodeDivisor: CGFloat = 4
-    private static let sizeStep: CGFloat = 256
+    /// `defaults write <bundle id> wallpaperBackdropMaxPixelSize -int 2048` tries another cap on a backdrop's decode.
+    static let backdropMaxPixelSizeKey = "wallpaperBackdropMaxPixelSize"
+    static let defaultBackdropMaxPixelSize = 2560
 
     static func shown(_ style: Style, reduceTransparency: Bool, increaseContrast: Bool) -> Style {
         reduceTransparency || increaseContrast ? .solid : style
@@ -34,19 +36,17 @@ nonisolated enum WorkspaceBackground {
 
     static func dimOpacity(_ dim: Double) -> Double { dim.clamped(to: dimRange) }
 
-    /// A window's pixel size rounded up to the next step.
-    static func bucketed(_ size: CGSize) -> CGSize {
-        CGSize(width: (max(1, size.width) / sizeStep).rounded(.up) * sizeStep,
-               height: (max(1, size.height) / sizeStep).rounded(.up) * sizeStep)
+    /// The cap on a backdrop's longest side, in pixels: the default, or the override kept within 512...4096.
+    static func backdropMaxPixelSize(override: Int) -> Int {
+        override > 0 ? min(max(override, 512), 4096) : defaultBackdropMaxPixelSize
     }
 
-    /// The longest side, in pixels, to decode an `image`-sized photo at so it
-    /// still covers `bounds` when scaled to fill. Never more than the photo
-    /// has; a quarter of that when blurred.
-    static func decodeSize(image: CGSize, bounds: CGSize, blurred: Bool) -> Int {
-        guard image.width > 0, image.height > 0, bounds.width > 0, bounds.height > 0 else { return 0 }
-        let scale = min(1, max(bounds.width / image.width, bounds.height / image.height))
-        let longest = max(image.width, image.height) * scale / (blurred ? blurredDecodeDivisor : 1)
+    /// The longest side, in pixels, to decode an `image`-sized photo at for a backdrop: the photo's own, or `cap`
+    /// when it has more; a quarter of that when blurred. The window's size plays no part, so every window on a
+    /// photo shares one decode and a resize decodes nothing.
+    static func decodeSize(image: CGSize, cap: Int, blurred: Bool) -> Int {
+        guard image.width > 0, image.height > 0, cap > 0 else { return 0 }
+        let longest = min(max(image.width, image.height), CGFloat(cap)) / (blurred ? blurredDecodeDivisor : 1)
         return max(1, Int(longest.rounded(.up)))
     }
 

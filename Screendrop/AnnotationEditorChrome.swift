@@ -613,8 +613,8 @@ private struct GlassInspectorToolbarModifier: ViewModifier {
     }
 }
 
-/// The chosen photo at the window's pixel size, decoded and cached by the
-/// wallpaper thumbnails' cache.
+/// The chosen photo at one size whatever the window's (`WorkspaceBackground.decodeSize`), decoded and cached by
+/// the wallpaper thumbnails' cache, so windows on the same photo share it.
 private struct WorkspaceWallpaper: View {
     let url: URL
     /// Glass's `GlassPicture.version(of:)`: a file replaced at the same path is drawn again.
@@ -624,17 +624,17 @@ private struct WorkspaceWallpaper: View {
     let dimming: Color
     private var blurred: Bool { blur >= 8 }
 
-    @Environment(\.displayScale) private var displayScale
+    /// 0 without the override; a change redraws the backdrop at the new cap.
+    @AppStorage(WorkspaceBackground.backdropMaxPixelSizeKey) private var capOverride = 0
     @State private var image: CGImage?
-    /// Another window's lease keeps the shared cache alive, so this view holds the one size it shows:
-    /// a size it has left is decoded only for as long as another view still shows it.
+    /// Another window's lease keeps the shared cache alive, so this view holds the one decode it shows:
+    /// one it has left stays decoded only for as long as another view still shows it.
     @State private var hold: BoundedCGImageCache.Hold?
     @State private var cacheLease: BoundedCGImageCache.Lease?
 
     var body: some View {
+        let cap = WorkspaceBackground.backdropMaxPixelSize(override: capOverride)
         GeometryReader { proxy in
-            let pixels = WorkspaceBackground.bucketed(CGSize(width: proxy.size.width * displayScale,
-                                                             height: proxy.size.height * displayScale))
             Group {
                 if let image {
                     Image(decorative: image, scale: 1)
@@ -648,9 +648,10 @@ private struct WorkspaceWallpaper: View {
                     Color.clear
                 }
             }
-            .task(id: "\(url.path)#\(version)#\(Int(pixels.width))x\(Int(pixels.height))#\(blurred)") {
-                await load(bounds: pixels)
-            }
+        }
+        // Not the window's size: a live resize decodes nothing.
+        .task(id: "\(url.path)#\(version)#\(cap)#\(blurred)") {
+            await load(cap: cap)
         }
         .onAppear { cacheLease = AnnotationWallpaperPreviewCache.beginUse() }
         .onDisappear {
@@ -660,9 +661,9 @@ private struct WorkspaceWallpaper: View {
         }
     }
 
-    /// Keeps the last image up until the next one is ready, so a resize
+    /// Keeps the last image up until the next one is ready, so a new photo
     /// never flashes the grey.
-    private func load(bounds: CGSize) async {
+    private func load(cap: Int) async {
         if cacheLease == nil { cacheLease = AnnotationWallpaperPreviewCache.beginUse() }
         let url = url
         let size = await Task.detached(priority: .utility) { WorkspaceBackground.pixelSize(of: url) }.value
@@ -672,13 +673,13 @@ private struct WorkspaceWallpaper: View {
             image = nil
             return
         }
-        let decodeSize = WorkspaceBackground.decodeSize(image: size, bounds: bounds, blurred: blurred)
+        let decodeSize = WorkspaceBackground.decodeSize(image: size, cap: cap, blurred: blurred)
         let loaded = await AnnotationWallpaperPreviewCache.shared.heldImage(for: url, maxPixelSize: CGFloat(decodeSize))
         // A cancelled load lets its hold go here, so a decode that reached the cache just before the cancel
-        // leaves it again unless a view shows that size.
+        // leaves it again unless a view shows it.
         guard !Task.isCancelled else { return }
         // The file reads (its size did), so a nil decode is passing, such as the shared cache emptied mid-decode;
-        // keep the last good image rather than latching blank, since nothing retries until the url or size changes.
+        // keep the last good image rather than latching blank, since nothing retries until the url or cap changes.
         guard let loaded else { return }
         image = loaded.image
         hold = loaded.hold
