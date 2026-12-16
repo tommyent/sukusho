@@ -173,3 +173,82 @@ nonisolated struct CloudThumbnailDiskStore: Sendable {
         CaptureThumbnailDiskCache(directory: directory).trim(to: limit)
     }
 }
+
+/// The Library's decoded thumbnails in memory, readable without waiting for `CaptureLibraryThumbnails`, so a card
+/// whose thumbnail is still here draws it in its first frame. Its room follows the thumbnails on screen.
+nonisolated final class CaptureThumbnailMemory: @unchecked Sendable {
+    /// One thumbnail view on screen, counted until it is let go.
+    nonisolated final class Shown: Sendable {
+        let bucket: Int
+        private let memory: CaptureThumbnailMemory
+        fileprivate init(memory: CaptureThumbnailMemory, bucket: Int) {
+            self.memory = memory
+            self.bucket = bucket
+        }
+        deinit { memory.count(-1, bucket: bucket) }
+    }
+
+    private let cache = NSCache<NSString, CGImage>()
+    /// What a view asked for (capture, size, crop) to the key that request last resolved to. The key holds the
+    /// file's size and date, which only the actor reads, so a view can't make it itself.
+    private let keys = NSCache<NSString, NSString>()
+    private let lock = NSLock()
+    private var shown = 0
+    private var shownBytes = 0
+
+    init() {
+        keys.countLimit = 2048
+        applyBudget()
+    }
+
+    /// The sizes thumbnails are decoded at.
+    static func bucket(for pixelSize: CGFloat) -> Int { pixelSize > 320 ? 640 : 320 }
+
+    /// Room for about twice the thumbnails on screen, so the screenful just scrolled past comes back without a
+    /// reload: at least 8 MB and 24 thumbnails, at most 24 MB. `shownBytes` counts each as a square of its size.
+    /// Core Animation keeps a copy of each thumbnail it has drawn, so the real cost is about double.
+    static func budget(shown: Int, shownBytes: Int) -> (bytes: Int, count: Int) {
+        (min(max(2 * shownBytes, 8 << 20), 24 << 20), max(2 * shown, 24))
+    }
+
+    var limits: (bytes: Int, count: Int) { (cache.totalCostLimit, cache.countLimit) }
+
+    func image(for key: NSString) -> CGImage? { cache.object(forKey: key) }
+
+    /// The thumbnail a view's `request` last resolved to, if it is still here.
+    func image(request: String) -> CGImage? {
+        keys.object(forKey: request as NSString).flatMap { cache.object(forKey: $0) }
+    }
+
+    func link(_ request: String, to key: NSString) { keys.setObject(key, forKey: request as NSString) }
+
+    func insert(_ image: CGImage, for key: NSString) {
+        cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+    }
+
+    /// Views keep the image they show, so this takes only what is off screen.
+    func removeAll() {
+        cache.removeAllObjects()
+        keys.removeAllObjects()
+    }
+
+    /// For a thumbnail view while it is on screen at `bucket` px.
+    func show(bucket: Int) -> Shown {
+        count(1, bucket: bucket)
+        return Shown(memory: self, bucket: bucket)
+    }
+
+    private func count(_ change: Int, bucket: Int) {
+        lock.withLock {
+            shown += change
+            shownBytes += change * bucket * bucket * 4
+            applyBudget()
+        }
+    }
+
+    private func applyBudget() {
+        let budget = Self.budget(shown: shown, shownBytes: shownBytes)
+        cache.totalCostLimit = budget.bytes
+        cache.countLimit = budget.count
+    }
+}

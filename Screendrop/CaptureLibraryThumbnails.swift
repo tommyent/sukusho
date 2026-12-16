@@ -4,10 +4,12 @@ import ImageIO
 import SwiftUI
 
 /// Shared across reused grid/list cells and the inspector. Only four decodes
-/// run at once, queued work is cancellable, and decoded pixels have a budget.
+/// run at once, queued work is cancellable, and decoded pixels have a budget
+/// that follows the thumbnails on screen (`CaptureThumbnailMemory`).
 actor CaptureLibraryThumbnails {
     static let shared = CaptureLibraryThumbnails()
-    private let cache = NSCache<NSString, CGImage>()
+    /// Readable from a view without a hop to this actor.
+    nonisolated let memory = CaptureThumbnailMemory()
     private let disk: CaptureThumbnailDiskCache
     private var inFlight: [String: Task<CGImage?, Never>] = [:]
     private var requestsSinceTrim = 0
@@ -18,16 +20,16 @@ actor CaptureLibraryThumbnails {
 
     init(disk: CaptureThumbnailDiskCache = .shared) {
         self.disk = disk
-        cache.totalCostLimit = 48 * 1024 * 1024
-        cache.countLimit = 128
     }
 
-    nonisolated static func bucket(for pixelSize: CGFloat) -> Int { pixelSize > 320 ? 640 : 320 }
+    nonisolated static func bucket(for pixelSize: CGFloat) -> Int { CaptureThumbnailMemory.bucket(for: pixelSize) }
 
     /// `topOfTall` asks for a tall capture's top square, `maxPixelSize` wide, instead of the whole capture.
-    func image(for item: CaptureLibraryItem, maxPixelSize: Int = 640, topOfTall: Bool = false) async -> CGImage? {
+    /// `request` names the ask for `memory.image(request:)`, which then finds the thumbnail while it stays in memory.
+    func image(for item: CaptureLibraryItem, maxPixelSize: Int = 640, topOfTall: Bool = false,
+               request: String? = nil) async -> CGImage? {
         await image(at: item.fileURL, owner: item.ownedURL, isVideo: item.isVideo, version: item.thumbnailKey,
-                    maxPixelSize: maxPixelSize, top: topOfTall && item.isTall)
+                    maxPixelSize: maxPixelSize, top: topOfTall && item.isTall, request: request)
     }
 
     func image(at url: URL, isVideo: Bool = false, maxPixelSize: Int = 640) async -> CGImage? {
@@ -50,20 +52,22 @@ actor CaptureLibraryThumbnails {
         guard let meta = ScreendropStorage.fileMetadata(at: url) else { return }
         let version = "v4:\(url.path):\(meta.size):\(meta.modified.timeIntervalSince1970):::\(size)"
         let filename = disk.url(for: version, source: url).lastPathComponent
-        cache.setObject(image, forKey: filename as NSString, cost: image.bytesPerRow * image.height)
+        memory.insert(image, for: filename as NSString)
         let disk = disk
         Task.detached(priority: .utility) {
             autoreleasepool { disk.store(image, for: version, source: url) }
         }
     }
 
-    /// Drops every decoded thumbnail, for when nothing on screen shows them.
+    /// Drops every decoded thumbnail the cache holds. A view keeps the one it shows, so this is for when the
+    /// Library closes and for when it stops being the window in use: scrolling back then reads the disk cache.
     func removeAll() {
         cacheGeneration &+= 1
-        cache.removeAllObjects()
+        memory.removeAll()
     }
 
-    private func image(at url: URL, owner: URL, isVideo: Bool, version: String, maxPixelSize: Int, top: Bool) async -> CGImage? {
+    private func image(at url: URL, owner: URL, isVideo: Bool, version: String, maxPixelSize: Int, top: Bool,
+                       request: String? = nil) async -> CGImage? {
         let generation = cacheGeneration
         guard !Task.isCancelled else { return nil }
         let preview: RecordingPreviewSource?
@@ -75,7 +79,8 @@ actor CaptureLibraryThumbnails {
         let version = "v4:\(url.path):\(meta.size):\(meta.modified.timeIntervalSince1970):\(isVideo ? version : ""):\(preview?.revision ?? ""):\(size)\(top ? ":top2" : "")"
         let filename = disk.url(for: version, source: owner).lastPathComponent
         let key = filename as NSString
-        if let image = cache.object(forKey: key) { return image }
+        if let request { memory.link(request, to: key) }
+        if let image = memory.image(for: key) { return image }
         if let task = inFlight[filename] {
             let result = await task.value
             return Task.isCancelled || !FileManager.default.fileExists(atPath: url.path) ? nil : result
@@ -85,16 +90,16 @@ actor CaptureLibraryThumbnails {
         guard !Task.isCancelled else { return nil }
         // A queued request must not resurrect a cache after its source was deleted.
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        if let image = cache.object(forKey: key) { return image }
+        if let image = memory.image(for: key) { return image }
         if let task = inFlight[filename] {
             let result = await task.value
             return Task.isCancelled || !FileManager.default.fileExists(atPath: url.path) ? nil : result
         }
         let disk = disk
-        let shouldTrim = requestsSinceTrim % 32 == 0
+        if requestsSinceTrim % 32 == 0 { Task.detached(priority: .utility) { disk.trim() } }
         requestsSinceTrim += 1
-        let decode = Task.detached(priority: .utility) { () -> CGImage? in
-            if shouldTrim { disk.trim() }
+        // Whoever asks is showing a placeholder: the Library's cards, the preview stack, the Clipboard's rows.
+        let decode = Task.detached(priority: .userInitiated) { () -> CGImage? in
             if let image = autoreleasepool(invoking: { disk.image(for: version, source: owner) }) { return image }
             guard let image = await Self.decode(url, isVideo: isVideo, maxPixelSize: size, top: top,
                                                redactions: preview?.redactions ?? []) else { return nil }
@@ -106,9 +111,7 @@ actor CaptureLibraryThumbnails {
         let result = await decode.value
         inFlight[filename] = nil
         guard let result, FileManager.default.fileExists(atPath: url.path) else { return nil }
-        if generation == cacheGeneration {
-            cache.setObject(result, forKey: key, cost: result.bytesPerRow * result.height)
-        }
+        if generation == cacheGeneration { memory.insert(result, for: key) }
         return Task.isCancelled ? nil : result
     }
 
@@ -118,7 +121,7 @@ actor CaptureLibraryThumbnails {
         let pending = inFlight.filter { sourceKeys.contains(String($0.key.prefix(64))) }.map(\.value)
         // Finish existing writes before removal; queued requests recheck the source.
         for task in pending { _ = await task.value }
-        cache.removeAllObjects()
+        memory.removeAll()
         let disk = disk
         await Task.detached(priority: .utility) { disk.remove(for: sources) }.value
     }
@@ -180,12 +183,19 @@ struct CaptureLibraryThumbnail: View {
     /// the inspector and Quick Look keep it whole.
     var showsTopOfTall = false
     @Environment(\.displayScale) private var displayScale
-    @State private var image: CGImage?
+    /// The last load's answer and the request it answered; nil while that request has none yet.
+    @State private var loaded: (request: String, image: CGImage?)?
+    /// Counts this view towards the memory cache's room while it is on screen.
+    @State private var shown: CaptureThumbnailMemory.Shown?
 
     var body: some View {
         let top = showsTopOfTall && item.isTall
+        let memory = CaptureLibraryThumbnails.shared.memory
         GeometryReader { geometry in
             let bucket = CaptureLibraryThumbnails.bucket(for: max(geometry.size.width, geometry.size.height) * displayScale)
+            let request = "\(item.thumbnailKey):\(bucket):\(top)"
+            // A thumbnail still in memory draws in the card's first frame; only a miss shows the placeholder.
+            let image = loaded?.request == request ? loaded?.image : memory.image(request: request)
             ZStack {
                 Color(nsColor: .quaternaryLabelColor).opacity(0.25)
                 if let image, top {
@@ -206,15 +216,23 @@ struct CaptureLibraryThumbnail: View {
                         .foregroundStyle(.tertiary)
                 }
             }
-            .task(id: "\(item.thumbnailKey):\(bucket):\(top)") {
-                image = nil
-                let result = await CaptureLibraryThumbnails.shared.image(for: item, maxPixelSize: bucket, topOfTall: top)
+            .task(id: request) {
+                // Also after a hit in memory: this reads the file's size and date, and answers with a newer picture.
+                let result = await CaptureLibraryThumbnails.shared.image(for: item, maxPixelSize: bucket, topOfTall: top,
+                                                                         request: request)
                 guard !Task.isCancelled else { return }
-                image = result
+                loaded = (request, result)
             }
+            .onAppear { show(bucket, in: memory) }
+            .onChange(of: bucket) { show(bucket, in: memory) }
+            .onDisappear { shown = nil }
         }
         .clipped()
         .accessibilityHidden(true)
+    }
+
+    private func show(_ bucket: Int, in memory: CaptureThumbnailMemory) {
+        if shown?.bucket != bucket { shown = memory.show(bucket: bucket) }
     }
 }
 
