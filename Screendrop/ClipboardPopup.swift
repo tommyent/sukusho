@@ -129,6 +129,8 @@ final class ClipboardPopupPresenter {
     private func present(capturedWindow: CapturedWindowTarget?) {
         let panel = panel ?? makePanel()
         self.panel = panel
+        // The panel is kept between opens; what it shows is built for each one (`close`).
+        if !panel.isVisible { installContent(in: panel) }
         capturedWindowTarget = capturedWindow
         let initialMode = ClipboardPopupMode.initial(
             clipboardHistoryEnabled: ScreendropPreferences.clipboardHistoryEnabled,
@@ -175,15 +177,15 @@ final class ClipboardPopupPresenter {
         keyMonitor = nil
         target = nil
         capturedWindowTarget = nil
-        let closingPanel = panel
-        panel = nil
         confirmingDeletion = false
-        closingPanel?.onResign = nil
-        if let closingPanel, let sheet = closingPanel.attachedSheet {
-            closingPanel.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        panel?.onResign = nil
+        if let panel, let sheet = panel.attachedSheet {
+            panel.endSheet(sheet, returnCode: .alertFirstButtonReturn)
         }
-        closingPanel?.contentView = nil
-        closingPanel?.close()
+        // Only the empty panel is kept for the next open. Its content goes, and with it the backdrop's hold on
+        // its picture, the rows' thumbnails and the view's state: a hidden popup must not keep those in memory.
+        panel?.contentView = nil
+        panel?.orderOut(nil)
         ClipboardLauncherModel.shared.popupClosed()
         state.reset()
         if AppActivationPolicy.isIdle {
@@ -261,6 +263,11 @@ final class ClipboardPopupPresenter {
 
     private func makePanel() -> ClipboardPopupPanel {
         let panel = ClipboardPopupPanel(size: Self.size)
+        PreviewWindowCaptureExclusion.shared.registerPrivate(window: panel)
+        return panel
+    }
+
+    private func installContent(in panel: ClipboardPopupPanel) {
         let hostingView = NSHostingView(rootView: ClipboardPopupView(state: state, presenter: self).windowAppearance(.app))
         hostingView.sizingOptions = []
         panel.contentView = hostingView
@@ -268,8 +275,6 @@ final class ClipboardPopupPresenter {
             guard let self, !confirmingDeletion else { return }
             close()
         }
-        PreviewWindowCaptureExclusion.shared.registerPrivate(window: panel)
-        return panel
     }
 
     private func currentFocus() -> ClipboardPopupFocus {

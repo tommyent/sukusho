@@ -42,6 +42,13 @@ final class ClipboardHistoryModel {
     @ObservationIgnored private var appIcons: [String: NSImage] = [:]
     @ObservationIgnored private var appIconLightness: [String: Bool] = [:]
     @ObservationIgnored private var loading: Task<Void, Never>?
+    /// What `entries` was last read from: the store, its `revision` then, and the setting `presented` applied.
+    private nonisolated struct LoadedFrom: Equatable {
+        let store: ObjectIdentifier
+        let revision: Int
+        let usesModel: Bool
+    }
+    @ObservationIgnored private var loadedFrom: LoadedFrom?
     @ObservationIgnored private var savedChange: Task<Void, Never>?
     @ObservationIgnored private let logger = Logger(subsystem: "com.tommyent.Sukusho", category: "Clipboard")
 
@@ -56,12 +63,23 @@ final class ClipboardHistoryModel {
         }
         guard let store else {
             entries = []
+            loadedFrom = nil
             hasLoaded = true
             return
         }
         loading?.cancel()
         loading = Task {
             do {
+                let source = LoadedFrom(store: ObjectIdentifier(store), revision: await store.revision,
+                                        usesModel: ScreendropPreferences.libraryUsesIntelligence)
+                guard !Task.isCancelled else { return }
+                // Nothing was written since the last read: its 3,000 rows needn't be read and compared again.
+                guard source != loadedFrom else {
+                    // Still asked, as after every read: it works through the images one refresh at a time.
+                    ClipboardDescriber.shared.update(entries, store: store)
+                    hasLoaded = true
+                    return
+                }
                 let fetched = try await store.entries(limit: 3000, includeArchive: true)
                 guard !Task.isCancelled else { return }
                 let linked = ClipboardList.linked(presented(fetched), to: captures)
@@ -69,6 +87,8 @@ final class ClipboardHistoryModel {
                     entries = linked
                     contentRevision &+= 1
                 }
+                // The revision from before the read: a write during it is read again next time.
+                loadedFrom = source
                 // Linked, so it leaves copies of Library captures alone.
                 ClipboardDescriber.shared.update(linked, store: store)
             } catch {
@@ -161,9 +181,9 @@ final class ClipboardHistoryModel {
     func popupWillOpen() {
         popupOpenings += 1
         refresh()
-        // ★ Saved's starred recordings come from the Library's scan: one starts now unless one is under way, and the
-        // list fills in when it returns. Nothing waits for it.
-        if !CaptureLibraryModel.shared.isLoading { CaptureLibraryModel.shared.refresh() }
+        // ★ Saved's starred recordings come from the Library's scan: one starts now unless one is under way or the
+        // last one still stands, and the list fills in when it returns. Nothing waits for it.
+        CaptureLibraryModel.shared.refreshIfStale()
     }
 
     func sections(filter: ClipboardFilter, query: String, includesSnippets: Bool = false,

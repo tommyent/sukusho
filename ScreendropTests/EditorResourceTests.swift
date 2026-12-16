@@ -71,6 +71,40 @@ struct EditorResourceTests {
         withExtendedLifetime(lease) {}
     }
 
+    /// Two backdrops at 2,560 px are 33.3 MB against the wallpaper cache's 32 MB: a held image is cached whatever
+    /// the limits, isn't evicted while held, and leaves the limits to the images nobody holds.
+    @Test static func checkHeldImagesAreOutsideTheLimits() {
+        let sample = image()
+        let cost = sample.bytesPerRow * sample.height
+        let cache = BoundedCGImageCache(byteLimit: cost, countLimit: 1)
+        let lease = cache.beginUse()
+        let generation = cache.generation
+        let big = image(64)
+        var first: (image: CGImage, hold: BoundedCGImageCache.Hold)? = cache.insertHeld(big, for: "first", generation: generation)
+        let second = cache.insertHeld(image(64), for: "second", generation: generation)
+        #expect(first?.image === big && cache.image(for: "first") === big, "a held image over the byte limit is cached")
+        #expect(cache.image(for: "second") === second.image, "a second held image doesn't evict the first")
+        #expect(cache.insertHeld(image(64), for: "first", generation: generation).image === big,
+                "a later decode of a held key takes the cached image")
+        #expect(cache.heldImage(for: "first")?.image === big)
+        #expect(cache.heldImage(for: "absent") == nil)
+
+        cache.insert(sample, for: "a", generation: generation)
+        #expect(cache.image(for: "a") === sample, "held bytes leave the whole byte limit to unheld images")
+        cache.insert(sample, for: "b", generation: generation)
+        #expect(cache.image(for: "a") == nil && cache.image(for: "b") === sample, "unheld images still keep to the limits")
+        #expect(cache.image(for: "first") === big && cache.image(for: "second") === second.image,
+                "an unheld insert evicts only unheld images")
+        cache.insert(image(64), for: "oversize", generation: generation)
+        #expect(cache.image(for: "oversize") == nil, "an unheld image over the byte limit is still refused")
+
+        first = nil
+        #expect(cache.image(for: "first") == nil, "the last hold's end releases the image")
+        #expect(cache.insertHeld(sample, for: "stale", generation: generation &+ 1).image === sample
+                && cache.image(for: "stale") == nil, "a decode from before a release is shown but not cached")
+        withExtendedLifetime((lease, second)) {}
+    }
+
     @Test static func checkRedactions() {
         let cache = AnnoRedactionPreviewCache()
         let source = image(64)

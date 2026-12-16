@@ -261,16 +261,38 @@ final class CaptureLibraryModel {
         }
     }
 
+    /// What the last scan was started with: History, the recording projects and the recording under way.
+    private struct ScanInputs: Equatable {
+        let history: [ScreenshotHistoryItem]
+        let projects: [RecordingProjectSummary]
+        let activeSessionPath: String?
+    }
+    @ObservationIgnored private var scanned: ScanInputs?
+
+    /// For a caller that only wants `items` up to date, such as the ⌃⌘V popup: starts a scan unless one is under
+    /// way, or the last one was given History and the projects as they are now. Files changed behind both, such as
+    /// in Finder, wait for the Library's own refreshes, as they do while its window is open.
+    func refreshIfStale() {
+        guard !isLoading else { return }
+        let current = ScanInputs(history: ScreenshotHistoryStore.shared.items, projects: RecordingProjectStore.shared.projects,
+                                 activeSessionPath: ScreenRecordingManager.shared.activeSessionDirectoryURL?.standardizedFileURL.path)
+        if !hasLoaded || scanned != current { refresh() }
+    }
+
     func refresh() {
         refreshTask?.cancel()
         let history = ScreenshotHistoryStore.shared.items.map(CaptureLibraryHistorySnapshot.init)
         let directory = ScreenshotHistoryStore.historyDirectory
         let activeSessionPath = ScreenRecordingManager.shared.activeSessionDirectoryURL?.standardizedFileURL.path
         let historyLoaded = ScreenshotHistoryStore.shared.isFullyLoaded
+        scanned = ScanInputs(history: ScreenshotHistoryStore.shared.items, projects: RecordingProjectStore.shared.projects,
+                             activeSessionPath: activeSessionPath)
         isLoading = true
+        // The first scan starts at once: the window is waiting on it with nothing to show.
+        let coalesces = hasLoaded
         refreshTask = Task {
             // Coalesce capture completion, project saves and window activation.
-            try? await Task.sleep(for: .milliseconds(100))
+            if coalesces { try? await Task.sleep(for: .milliseconds(100)) }
             guard !Task.isCancelled else { return }
             let scan = Task.detached(priority: .userInitiated) {
                 CaptureLibraryScanner.scan(history: history, historyDirectory: directory, excludingSessionPath: activeSessionPath)

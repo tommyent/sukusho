@@ -449,19 +449,28 @@ struct WorkspaceBackgroundTests {
         host.restore()
     }
 
-    @Test func photosDecodeAtTheWindowsPixelSizeAndNeverLarger() {
-        // A 15-inch Air's full-screen window, 2880 x 1864 px, rounds up to 3072 x 2048.
-        let window = WorkspaceBackground.bucketed(CGSize(width: 2880, height: 1864))
-        #expect(window == CGSize(width: 3072, height: 2048))
-        #expect(WorkspaceBackground.bucketed(CGSize(width: 2900, height: 1900)) == window) // a small resize decodes nothing
-        let sixK = CGSize(width: 6144, height: 3456)
-        // The height decides: 6144 x 2048 / 3456 = 3640.9.
-        #expect(WorkspaceBackground.decodeSize(image: sixK, bounds: window, blurred: false) == 3641)
-        #expect(WorkspaceBackground.decodeSize(image: sixK, bounds: window, blurred: true) == 911)
-        // A portrait photo: the width decides, 6000 x 3072 / 4000 = 4608.
-        #expect(WorkspaceBackground.decodeSize(image: CGSize(width: 4000, height: 6000), bounds: window, blurred: false) == 4608)
-        #expect(WorkspaceBackground.decodeSize(image: CGSize(width: 800, height: 600), bounds: window, blurred: false) == 800)
-        #expect(WorkspaceBackground.decodeSize(image: .zero, bounds: window, blurred: false) == 0)
+    /// One size per photo, whatever the window's: its own, or the cap when it has more.
+    @Test func aPhotoDecodesAtOneCappedSizeForEveryWindow() {
+        let cap = WorkspaceBackground.defaultBackdropMaxPixelSize
+        #expect(cap == 2560)
+        // The owner's photos, 3840 x 2560, and a portrait one: the longest side takes the cap.
+        #expect(WorkspaceBackground.decodeSize(image: CGSize(width: 3840, height: 2560), cap: cap, blurred: false) == 2560)
+        #expect(WorkspaceBackground.decodeSize(image: CGSize(width: 4000, height: 6000), cap: cap, blurred: false) == 2560)
+        #expect(WorkspaceBackground.decodeSize(image: CGSize(width: 3840, height: 2560), cap: cap, blurred: true) == 640)
+        // A photo under the cap keeps its own size.
+        #expect(WorkspaceBackground.decodeSize(image: CGSize(width: 800, height: 600), cap: cap, blurred: false) == 800)
+        #expect(WorkspaceBackground.decodeSize(image: CGSize(width: 800, height: 600), cap: cap, blurred: true) == 200)
+        #expect(WorkspaceBackground.decodeSize(image: .zero, cap: cap, blurred: false) == 0)
+    }
+
+    /// `wallpaperBackdropMaxPixelSize`: unset or nonsense keeps the default, and a set one stays within 512...4096.
+    @Test func theBackdropCapsOverrideIsKeptWithinItsRange() {
+        #expect(WorkspaceBackground.backdropMaxPixelSizeKey == "wallpaperBackdropMaxPixelSize")
+        #expect(WorkspaceBackground.backdropMaxPixelSize(override: 0) == 2560)
+        #expect(WorkspaceBackground.backdropMaxPixelSize(override: -1) == 2560)
+        #expect(WorkspaceBackground.backdropMaxPixelSize(override: 2048) == 2048)
+        #expect(WorkspaceBackground.backdropMaxPixelSize(override: 100) == 512)
+        #expect(WorkspaceBackground.backdropMaxPixelSize(override: 10_000) == 4096)
     }
 
     @Test func aWallpapersSizeComesFromItsHeaderTurnedByItsOrientation() throws {

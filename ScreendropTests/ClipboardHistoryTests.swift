@@ -243,6 +243,57 @@ struct ClipboardHistoryStoreTests {
         #expect(row.referencedImage == file)
     }
 
+    /// What lets the ⌃⌘V popup skip reading 3,000 rows again: the revision grows with every kind of write, and a
+    /// read leaves it where it was.
+    @Test func theRevisionGrowsWithEveryWriteAndNoRead() async throws {
+        let store = try store()
+        var last = await store.revision
+        func grew(_ what: Comment) async {
+            let now = await store.revision
+            #expect(now > last, what)
+            last = now
+        }
+        guard case .inserted(let id) = try await store.record(text("first"), at: start) else {
+            Issue.record("not inserted")
+            return
+        }
+        await grew("a copy")
+        try await store.record(text("first"), at: start + 1)
+        await grew("the same copy again, which moves to the top")
+        try await store.touch(id, at: start + 2)
+        await grew("a paste from history")
+        let saved = try await store.moveToSaved(ids: [id], at: start + 3)
+        await grew("a star")
+        _ = try await store.removeFromSaved(ids: saved, savedAt: start + 3)
+        await grew("a star taken off")
+        try await store.setReadText(id, "read")
+        await grew("an image's text")
+        try await store.setDescription(id, title: "Title", keywords: ["one"], category: nil)
+        await grew("a description")
+        try await store.setCloudLink("https://example.invalid/one", entry: id, position: 0)
+        await grew("a cloud link")
+        try await store.removeCloudLink("https://example.invalid/one")
+        await grew("a cloud link removed")
+        let snippet = try await store.addSnippet(title: "fixture", text: "test")
+        await grew("a snippet")
+        try await store.updateSnippet(snippet, title: "fixture", text: "edited")
+        await grew("a snippet's edit")
+        try await store.delete(snippet)
+        await grew("a delete")
+        try await store.record(text("second"), at: start + 4)
+        await grew("another copy")
+        try await store.deleteHistory()
+        await grew("Clear History")
+
+        _ = try await store.entries(limit: 3000, includeArchive: true)
+        _ = try await store.totalBytes()
+        _ = try await store.cloudLinkURLs()
+        _ = try await store.richText(for: id)
+        #expect(await store.revision == last, "reads leave it alone")
+        try await store.touch("no such entry")
+        #expect(await store.revision == last, "a write that changes no row leaves it alone")
+    }
+
     /// Optimize on a clip: the smaller file goes on top of the same card, which keeps its place in history.
     @Test func uploadedFileLinksStayInClipOrder() async throws {
         let store = try store()

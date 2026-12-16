@@ -92,7 +92,8 @@ private extension CaptureLibraryItem {
         write(image(width: 160, height: 320, green: true), to: oldPNG)
 
         precondition(CaptureLibraryThumbnails.bucket(for: 320) == 320)
-        precondition(CaptureLibraryThumbnails.bucket(for: 321) == 640)
+        precondition(CaptureLibraryThumbnails.bucket(for: 321) == 480)
+        precondition(CaptureLibraryThumbnails.bucket(for: 481) == 640)
         let thumbnails = CaptureLibraryThumbnails(disk: disk)
         let small = await thumbnails.image(at: source, maxPixelSize: 320)!
         let large = await thumbnails.image(at: source, maxPixelSize: 640)!

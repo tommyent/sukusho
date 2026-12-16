@@ -340,7 +340,7 @@ struct GlassThemeTests {
         #expect(centre(of: second).blue > 0.9)
     }
 
-    /// A window's backdrop holds the size it shows: a second window at that size shares the decode, and it
+    /// A window's backdrop holds the decode it shows: a second window on that photo shares it, and it
     /// leaves the cache with the last of them, though another consumer's lease keeps the cache alive (sd-0ryh).
     @Test func aBackdropsDecodeLeavesTheCacheWithItsLastHold() async throws {
         let url = try flatTIFF(red: 1, blue: 0, in: try temporaryFolder())
@@ -352,9 +352,26 @@ struct GlassThemeTests {
         let decode = windows[0].image
         #expect(windows[1].image === decode)
         windows.removeLast()
-        #expect(await cache.image(for: url, maxPixelSize: 16) === decode, "one window left while the other shows it")
+        windows.append(try #require(await cache.heldImage(for: url, maxPixelSize: 16)))
+        #expect(windows[1].image === decode, "one window left while the other shows it")
         windows.removeAll()
-        #expect(await cache.image(for: url, maxPixelSize: 16) !== decode, "no window showed it, so it was decoded again")
+        let reopened = try #require(await cache.heldImage(for: url, maxPixelSize: 16))
+        #expect(reopened.image !== decode, "no window showed it, so it was decoded again")
+    }
+
+    /// A preview at a backdrop's size (the canvas's 2,048 px) keeps its own image: a backdrop's last hold doesn't
+    /// take it out of the cache, and a backdrop doesn't take it for a decode it can hold (sd-aoyd).
+    @Test func aPreviewAndABackdropAtOneSizeDontShareAnEntry() async throws {
+        let url = try flatTIFF(red: 1, blue: 0, in: try temporaryFolder())
+        let cache = AnnotationWallpaperPreviewCache.shared
+        let lease = AnnotationWallpaperPreviewCache.beginUse()
+        defer { _ = lease }
+        let preview = try #require(await cache.image(for: url, maxPixelSize: 16))
+        do {
+            let backdrop = try #require(await cache.heldImage(for: url, maxPixelSize: 16))
+            #expect(backdrop.image !== preview)
+        }
+        #expect(await cache.image(for: url, maxPixelSize: 16) === preview, "the backdrop's last hold left the preview's image cached")
     }
 
     /// The bar's words take the primary ink under its own secondary style (Astra 3-7); only the mark is green.
