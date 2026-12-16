@@ -2,6 +2,7 @@ import AppKit
 import CryptoKit
 import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 @testable import Screendrop
 
 // From the worktree root, under heavy: python3 scripts/benchmark-library-editor.py <Release DD> library|editor|studio
@@ -50,7 +51,7 @@ import SwiftUI
             let ns = try await libraryReady(reload: false)
             precondition(CaptureLibraryModel.shared.visibleItems.count == count - (count + 10) / 11)
             print(ns)
-        case "editor": try editor()
+        case "editor": try await editor()
         case "studio": studio()
         default: fatalError("Choose library, editor or studio")
         }
@@ -201,7 +202,7 @@ import SwiftUI
         return data as Data
     }
 
-    static func editor() throws {
+    static func editor() async throws {
         let tile = ScreenshotImageLoader.uprightImage(at: fixture)!
         for (w, h) in [(3840, 2160), (5120, 2880)] {
             let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
