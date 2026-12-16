@@ -37,21 +37,23 @@ struct EditorImageDecodeTests {
         #expect(image.orientation == 1)
     }
 
-    @Test func largeCaptureIsCutToThePreviewWidthWithoutABuffer() throws {
-        let url = try writePNG(width: 3000, height: 6000)
-        defer { try? FileManager.default.removeItem(at: url) }
-        let image = try #require(ScreenshotImageLoader.editorImage(at: url, downscalesLarge: true, pixelLimit: 1_000_000))
+    @Test func wideCaptureOverThresholdIsCutToPreviewWidthWithoutABuffer() throws {
+        let wide = try writePNG(width: 4001, height: 200)
+        defer { try? FileManager.default.removeItem(at: wide) }
+        let image = try #require(ScreenshotImageLoader.editorImage(at: wide, downscalesLarge: true))
         #expect(image.isDownscaled && image.pixels == nil)
         #expect(image.preview.width == Int(ScreenshotImageLoader.editorPreviewMaxWidth))
-        #expect(image.size == CGSize(width: 3000, height: 6000))
+        #expect(image.size == CGSize(width: 4001, height: 200))
 
-        // The preference off, or a capture the cap wouldn't shrink, keeps full resolution and the buffer.
-        let full = try #require(ScreenshotImageLoader.editorImage(at: url, downscalesLarge: false, pixelLimit: 1_000_000))
-        #expect(full.preview === full.pixels?.image && full.preview.width == 3000)
-        let narrow = try writePNG(width: 1000, height: 4000)
-        defer { try? FileManager.default.removeItem(at: narrow) }
-        let tall = try #require(ScreenshotImageLoader.editorImage(at: narrow, downscalesLarge: true, pixelLimit: 1_000_000))
-        #expect(tall.preview === tall.pixels?.image && tall.preview.height == 4000)
+        // The preference off keeps full resolution and the shared buffer even above 4,000 px.
+        let full = try #require(ScreenshotImageLoader.editorImage(at: wide, downscalesLarge: false))
+        #expect(full.preview === full.pixels?.image && full.preview.width == 4001)
+
+        // Up to 4,000 px wide (including a 3,420 px tall scrolling capture) stays full-res and shared.
+        let atLimit = try writePNG(width: 4000, height: 200)
+        defer { try? FileManager.default.removeItem(at: atLimit) }
+        let shared = try #require(ScreenshotImageLoader.editorImage(at: atLimit, downscalesLarge: true))
+        #expect(!shared.isDownscaled && shared.preview === shared.pixels?.image && shared.preview.width == 4000)
     }
 
     @Test func rotatedCaptureIsDecodedUpright() throws {

@@ -219,10 +219,16 @@ import UniformTypeIdentifiers
                 await editor.load(url: file, dismiss: EnvironmentValues().dismiss)
                 return editor
             }
-            // Up to about 32 MP the editor shows full resolution, sharing its pixels with the probe.
+            // Up to 4,000 px wide (3840) opens at full resolution sharing its pixels; wider (5120) scales to 2,880.
+            let expectedWidth = w > Int(ScreenshotImageLoader.editorFullResolutionMaxWidth)
+                ? Int(ScreenshotImageLoader.editorPreviewMaxWidth) : w
             await measure("\(w) PNG → editor model ready", load) { model in
-                precondition(model.previewCGImage?.width == w && model.previewCGImage?.height == h
-                             && model.pixelBuffer?.image === model.previewCGImage)
+                precondition(model.previewCGImage?.width == expectedWidth)
+                if expectedWidth == w {
+                    precondition(model.previewCGImage?.height == h && model.pixelBuffer?.image === model.previewCGImage)
+                } else {
+                    precondition(model.pixelBuffer == nil)
+                }
                 model.releaseEditorResources()
             }
             func digest() async -> String {

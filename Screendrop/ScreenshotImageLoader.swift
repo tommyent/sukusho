@@ -31,11 +31,13 @@ enum ScreenshotImageLoader {
         return NSImage(cgImage: image, size: CGSize(width: image.width, height: image.height))
     }
 
-    /// Captures up to this many pixels open at full resolution in the editor, whose
-    /// eyedropper, ruler and loupes then read the same bytes the canvas shows. About
-    /// 32 MP: a 5K or 3420 px Retina screenshot fits; tall scrolling captures don't.
-    nonisolated static let editorFullResolutionPixelLimit = 32_000_000
-    /// The width a larger capture's editing preview is cut to, when the
+    /// Captures up to this width open at full resolution in the editor, whose
+    /// eyedropper, ruler and loupes then read the same bytes the canvas shows.
+    /// Above ~4,073 px (2,880 × √2), a full-resolution preview + Core Animation copy
+    /// uses more memory than a 2,880 px preview + separate full-resolution probe, so
+    /// wider captures (5K, 6K) keep the 2,880 px preview with a lazy probe.
+    nonisolated static let editorFullResolutionMaxWidth: CGFloat = 4000
+    /// The width a wider capture's editing preview is cut to, when the
     /// low-resolution preview preference is on.
     nonisolated static let editorPreviewMaxWidth: CGFloat = 2880
 
@@ -52,11 +54,14 @@ enum ScreenshotImageLoader {
         var isDownscaled: Bool { pixels == nil }
     }
 
-    /// Decodes `url` once, upright. A capture over `pixelLimit` is cut to
-    /// `editorPreviewMaxWidth` wide when `downscalesLarge` is on and that makes it
-    /// smaller; everything else is shown at full resolution.
-    nonisolated static func editorImage(at url: URL, downscalesLarge: Bool,
-                                        pixelLimit: Int = editorFullResolutionPixelLimit) -> EditorImage? {
+    /// Decodes `url` once, upright. A capture wider than `maxFullResolutionWidth` is cut to
+    /// `editorPreviewMaxWidth` wide when `downscalesLarge` is on; everything else is shown
+    /// at full resolution and shares one `PixelBuffer` between the canvas and `PixelProbe`.
+    nonisolated static func editorImage(
+        at url: URL,
+        downscalesLarge: Bool,
+        maxFullResolutionWidth: CGFloat = editorFullResolutionMaxWidth
+    ) -> EditorImage? {
         autoreleasepool {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
                   let upright = UprightImageDecoder.decode(source),
@@ -65,8 +70,8 @@ enum ScreenshotImageLoader {
             let orientation = properties?[kCGImagePropertyOrientation] as? Int ?? 1
             let size = CGSize(width: pixels.width, height: pixels.height)
             var preview = pixels.image
-            if downscalesLarge, pixels.width * pixels.height > pixelLimit {
-                // Cap the width, not the longest side, so a tall scrolling capture keeps its detail.
+            if downscalesLarge, CGFloat(pixels.width) > maxFullResolutionWidth {
+                // Cap the width, not the longest side, so a tall wide capture keeps its vertical detail.
                 let maxPixelSize = editorPreviewMaxWidth * max(1, size.height / max(size.width, 1))
                 preview = pixels.resized(maxPixelSize: maxPixelSize) ?? preview
             }

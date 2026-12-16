@@ -72,7 +72,7 @@ struct ScreenshotsSettingsPane: View {
             Section("Annotation Editor") {
                 SettingsControlLabel(
                     "Use low-resolution preview to save memory",
-                    detail: "Shows very large captures, such as long scrolling ones, downscaled while editing to reduce memory use. Saved and exported screenshots are always full resolution."
+                    detail: "Shows very wide captures (over 4,000 px wide) downscaled while editing to reduce memory use. Saved and exported screenshots are always full resolution."
                 ).control { label in
                     Toggle(isOn: $lowResolutionEditorPreview) { label }
                 }
