@@ -303,12 +303,7 @@ final class AnnotationEditorModel {
             && FileManager.default.fileExists(atPath: candidateBaseURL.path)
         let renderSourceURL = usesStoredBase ? candidateBaseURL : url
 
-        let placeholder = Task { [weak self] in
-            guard let thumbnail = await CaptureLibraryThumbnails.shared.image(at: url), !Task.isCancelled,
-                  let self, loadGeneration == generation, previewImage == nil else { return }
-            openingPlaceholder = thumbnail
-        }
-        defer { placeholder.cancel() }
+        openingPlaceholder = CaptureLibraryThumbnails.shared.cachedImage(for: url)
         let downscales = ScreendropPreferences.lowResolutionEditorPreview
         let image = await Task.detached(priority: .userInitiated) {
             ScreenshotImageLoader.editorImage(at: renderSourceURL, downscalesLarge: downscales)

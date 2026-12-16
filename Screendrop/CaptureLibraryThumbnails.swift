@@ -24,6 +24,13 @@ actor CaptureLibraryThumbnails {
 
     nonisolated static func bucket(for pixelSize: CGFloat) -> Int { CaptureThumbnailMemory.bucket(for: pixelSize) }
 
+    nonisolated private static func urlRequest(_ url: URL) -> String { "url:\(url.standardizedFileURL.path)" }
+
+    /// Synchronously returns a full-frame (non-cropped) thumbnail already in RAM for `url`, without decoding.
+    nonisolated func cachedImage(for url: URL) -> CGImage? {
+        memory.image(request: Self.urlRequest(url))
+    }
+
     /// `topOfTall` asks for a tall capture's top square, `maxPixelSize` wide, instead of the whole capture.
     /// `request` names the ask for `memory.image(request:)`, which then finds the thumbnail while it stays in memory.
     func image(for item: CaptureLibraryItem, maxPixelSize: Int = 640, topOfTall: Bool = false,
@@ -52,7 +59,9 @@ actor CaptureLibraryThumbnails {
         guard let meta = ScreendropStorage.fileMetadata(at: url) else { return }
         let version = "v4:\(url.path):\(meta.size):\(meta.modified.timeIntervalSince1970):::\(size)"
         let filename = disk.url(for: version, source: url).lastPathComponent
-        memory.insert(image, for: filename as NSString)
+        let key = filename as NSString
+        memory.insert(image, for: key)
+        memory.link(Self.urlRequest(url), to: key)
         let disk = disk
         Task.detached(priority: .utility) {
             autoreleasepool { disk.store(image, for: version, source: url) }
@@ -80,6 +89,7 @@ actor CaptureLibraryThumbnails {
         let filename = disk.url(for: version, source: owner).lastPathComponent
         let key = filename as NSString
         if let request { memory.link(request, to: key) }
+        if !top && !isVideo { memory.link(Self.urlRequest(url), to: key) }
         if let image = memory.image(for: key) { return image }
         if let task = inFlight[filename] {
             let result = await task.value
