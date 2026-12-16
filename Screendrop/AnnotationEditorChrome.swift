@@ -128,9 +128,10 @@ enum WorkspaceChrome {
 
 /// Window decoration only. The capture and movie renderers use their own document backgrounds.
 struct AnnotationEditorWorkspaceBackground: View {
-    /// When true (the fixed-size ⌃⌘V popup), shares an already-held full backdrop decode if one exists,
-    /// otherwise decodes at a compact power-of-two fraction sized to the popup.
-    var preferCompactIfUncached = false
+    /// When set (the fixed-size ⌃⌘V popup), shares an already-held full backdrop decode if one exists,
+    /// otherwise decodes at a compact power-of-two fraction sized to these points — without waiting on
+    /// `GeometryReader`, whose first layout pass can report zero.
+    var compactPointSize: CGSize? = nil
     @Environment(\.backgroundDestination) private var destination
     @CurrentTheme private var theme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -150,7 +151,7 @@ struct AnnotationEditorWorkspaceBackground: View {
                     WorkspaceGrid(solidRGB: custom)
                 }
             case .wallpaper:
-                WindowPicture(choice: choice, preferCompactIfUncached: preferCompactIfUncached)
+                WindowPicture(choice: choice, compactPointSize: compactPointSize)
             case .transparent:
                 Rectangle().fill(ground.opacity(WorkspaceBackground.dimOpacity(choice.tint)))
             }
@@ -161,7 +162,7 @@ struct AnnotationEditorWorkspaceBackground: View {
 
 private struct WindowPicture: View {
     let choice: BackgroundChoice
-    var preferCompactIfUncached = false
+    var compactPointSize: CGSize? = nil
     private var picked: String { choice.picture }
     private var anywhere: Bool { choice.readsAnyDesktopPicture == true && picked.isEmpty }
     @Environment(\.colorScheme) private var colorScheme
@@ -181,7 +182,7 @@ private struct WindowPicture: View {
             if let picture {
                 WorkspaceWallpaper(url: picture.url, version: picture.version, blur: choice.wallpaperBlurRadius,
                                    dimming: ground.opacity(WorkspaceBackground.dimOpacity(choice.dim)),
-                                   preferCompactIfUncached: preferCompactIfUncached)
+                                   compactPointSize: compactPointSize)
             }
         }
         // A detach reports nil; keep the live window, as a swapped accessor's late nil would leave the backdrop windowless.
@@ -627,7 +628,7 @@ private struct WorkspaceWallpaper: View {
     /// In points; 0 draws the photo sharp.
     let blur: CGFloat
     let dimming: Color
-    var preferCompactIfUncached = false
+    var compactPointSize: CGSize? = nil
     private var blurred: Bool { blur >= 8 }
 
     @Environment(\.displayScale) private var displayScale
@@ -639,11 +640,11 @@ private struct WorkspaceWallpaper: View {
     @State private var cacheLease: BoundedCGImageCache.Lease?
 
     var body: some View {
+        let compactBounds: CGSize? = compactPointSize.map {
+            CGSize(width: $0.width * displayScale, height: $0.height * displayScale)
+        }
+        let compactTag = compactBounds.map { "\(Int($0.width.rounded()))x\(Int($0.height.rounded()))" } ?? ""
         GeometryReader { proxy in
-            let compactBounds: CGSize? = preferCompactIfUncached
-                ? CGSize(width: proxy.size.width * displayScale, height: proxy.size.height * displayScale)
-                : nil
-            let compactTag = compactBounds.map { "\(Int($0.width.rounded()))x\(Int($0.height.rounded()))" } ?? ""
             Group {
                 if let image {
                     Image(decorative: image, scale: 1)
@@ -657,11 +658,11 @@ private struct WorkspaceWallpaper: View {
                     Color.clear
                 }
             }
-            // Normal windows leave size out of the task id, so a live resize decodes nothing;
-            // fixed-size popups include it only to compute their compact power-of-two fallback.
-            .task(id: "\(url.path)#\(version)#\(cap)#\(blurred)#\(compactTag)") {
-                await load(cap: cap, compactBounds: compactBounds)
-            }
+        }
+        // Normal windows leave size out of the task id, so a live resize decodes nothing;
+        // fixed-size popups pass their known point size straight in, avoiding any zero-size first pass.
+        .task(id: "\(url.path)#\(version)#\(cap)#\(blurred)#\(compactTag)") {
+            await load(cap: cap, compactBounds: compactBounds)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
             let updated = WorkspaceBackground.currentBackdropCap()
