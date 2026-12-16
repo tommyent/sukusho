@@ -88,6 +88,9 @@ final class ClipboardPopupPresenter {
     private var pendingOpenTask: Task<Void, Never>?
     private var openGeneration: UInt64 = 0
     private var panel: ClipboardPopupPanel?
+    /// The popup's SwiftUI host, once it's in the panel. A new panel comes with an empty content view of its own,
+    /// so `contentView == nil` never says the host is missing.
+    private weak var hostedContent: NSView?
     private var keyMonitor: Any?
     private var confirmingDeletion = false
 
@@ -136,7 +139,7 @@ final class ClipboardPopupPresenter {
         self.panel = panel
         // Keep the panel and its NSHostingView warm across opens so SwiftUI reuses its AttributeGraph;
         // pixel-heavy content (backdrop Hold, row thumbnails, preview image) is gated on `state.isPresented`.
-        if panel.contentView == nil { installContent(in: panel) }
+        if hostedContent == nil || panel.contentView !== hostedContent { installContent(in: panel) }
         panel.onResign = { [weak self] in
             guard let self, !confirmingDeletion else { return }
             close()
@@ -286,6 +289,7 @@ final class ClipboardPopupPresenter {
         let hostingView = NSHostingView(rootView: ClipboardPopupView(state: state, presenter: self).windowAppearance(.app))
         hostingView.sizingOptions = []
         panel.contentView = hostingView
+        hostedContent = hostingView
     }
 
     private func currentFocus() -> ClipboardPopupFocus {
