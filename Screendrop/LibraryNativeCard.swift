@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import SwiftUI
 
 // The Library's capture card drawn with AppKit views and Core Animation layers, in place of a SwiftUI hosting view per
 // cell (792 KB a cell on m1, and most of a Library reopen in `NSHostingView.layout()`). It draws what
@@ -338,11 +339,13 @@ final class LibraryCaptureCardView: NSView {
         if restyled { geometry = nil }
         needsLayout = true
         layoutSubtreeIfNeeded()
-        if restyled { applyStyle() }
-        applyContent()
-        layoutCaption()
-        layoutPills()
-        updateShownThumbnail()
+        if !restyled || geometry == nil {
+            if restyled { applyStyle() }
+            applyContent()
+            layoutCaption()
+            layoutPills()
+            updateShownThumbnail()
+        }
     }
 
     func restyle(_ style: LibraryNativeCardStyle) {
@@ -1553,5 +1556,29 @@ enum LibraryRaisedIconImage {
         appearance.performAsCurrentDrawingAppearance { draw(context, CGRect(origin: .zero, size: size)) }
         NSGraphicsContext.restoreGraphicsState()
         return context.makeImage()
+    }
+}
+
+/// Hosts a small SwiftUI accessory (e.g. Agent Prompt "Copied" feedback) inside `LibraryCaptureCardView` and notifies
+/// the card whenever SwiftUI changes the view's intrinsic size during layout/constraint updates.
+final class LibraryIntrinsicSizeHostingView<Content: View>: NSHostingView<Content> {
+    var onIntrinsicSizeChange: (() -> Void)?
+    private var lastReportedIntrinsicSize: CGSize = .zero
+
+    override func updateConstraints() {
+        super.updateConstraints()
+        notifyIfIntrinsicSizeChanged()
+    }
+
+    override func layout() {
+        super.layout()
+        notifyIfIntrinsicSizeChanged()
+    }
+
+    private func notifyIfIntrinsicSizeChanged() {
+        let size = intrinsicContentSize
+        guard size != lastReportedIntrinsicSize else { return }
+        lastReportedIntrinsicSize = size
+        onIntrinsicSizeChange?()
     }
 }

@@ -334,6 +334,20 @@ struct PurgeableIOSurfaceTests {
         let byte0 = surface.withBytes(readOnly: true) { $0.load(as: UInt8.self) }
         #expect(byte0 == 50) // BGRA little-endian: B = 50
         #expect(refills.count == 2)
+        #expect(surface.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.volatile)
+    }
+
+    @Test func refillLessSurfaceStaysNonVolatileAfterCPUReads() throws {
+        // Mirrors PixelProbe's lazy full-res buffer and PinnedScreenshotPresenter: never held by a layer, no refill.
+        let source = try image([[10, 20, 30, 255]], width: 1)
+        let buffer = try #require(PixelBuffer(image: source))
+        #expect(buffer.surface.refill == nil)
+        #expect(buffer.color(x: 0, y: 0) == PixelColor(red: 10, green: 20, blue: 30, alpha: 255))
+        #expect(buffer.surface.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.nonVolatile,
+                "reading via withBytes must never mark a refill-less surface volatile")
+        #expect(rgba(buffer.image, space: Self.sRGB) == [10, 20, 30, 255])
+        #expect(buffer.surface.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.nonVolatile,
+                "reading via directImage must never mark a refill-less surface volatile")
     }
 
     @Test func editorRefillTracksRebasedBaseURL() throws {

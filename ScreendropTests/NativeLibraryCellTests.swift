@@ -1,5 +1,7 @@
 import AppKit
 import Darwin
+import Observation
+import SwiftUI
 import Testing
 
 /// The Library's native capture card (`LibraryCaptureCardView`): its thumbnail's place in the memory cache, the theme
@@ -364,5 +366,51 @@ import Testing
         card.layoutSubtreeIfNeeded()
         let videoGlyph = try #require(placeholderContents(in: card))
         #expect(photoGlyph !== videoGlyph)
+    }
+
+    @Test func titleAccessoryWidensWhenHostedSwiftUIStateChanges() throws {
+        let window = Self.window(CGSize(width: 320, height: 260))
+        window.alphaValue = 0
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+
+        let card = Self.card(.classicLight, width: 220)
+        window.contentView!.addSubview(card)
+
+        let state = AccessoryProbeState()
+        let host = LibraryIntrinsicSizeHostingView(rootView: AccessoryProbeView(state: state))
+        host.sizingOptions = [.intrinsicContentSize]
+        host.onIntrinsicSizeChange = { [weak card] in card?.needsLayout = true }
+        card.titleAccessory = host
+
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        let initialWidth = host.frame.width
+        #expect(initialWidth >= 14 && initialWidth <= 20)
+
+        state.showsCopied = true
+        for _ in 0..<20 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            window.layoutIfNeeded()
+            if host.frame.width > initialWidth + 20 { break }
+        }
+        #expect(host.frame.width > initialWidth + 20, "hosted accessory frame must expand when SwiftUI shows Copied")
+    }
+}
+
+@Observable @MainActor private final class AccessoryProbeState {
+    var showsCopied = false
+}
+
+private struct AccessoryProbeView: View {
+    let state: AccessoryProbeState
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().frame(width: 16, height: 16)
+            if state.showsCopied {
+                Text("Copied").font(.system(size: 11, weight: .medium)).fixedSize()
+            }
+        }
+        .fixedSize()
     }
 }

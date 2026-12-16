@@ -41,6 +41,7 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
     private let lock = NSLock()
     private var visibleHolders = 0
     private var readPins = 0
+    private var restoreVolatileAfterRead = false
     private var refillGeneration: UInt64 = 0
     private var refillPixels: (@Sendable (PurgeableIOSurface) -> Bool)?
 
@@ -144,6 +145,7 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
     func holderBecameVisible() -> Bool {
         lock.withLock {
             visibleHolders += 1
+            restoreVolatileAfterRead = false
             guard visibleHolders == 1, readPins == 0, !makeNonVolatile() else { return false }
             _ = refillPixels?(self)
             refillGeneration &+= 1
@@ -156,17 +158,28 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
         lock.withLock {
             guard visibleHolders > 0 else { return }
             visibleHolders -= 1
-            if visibleHolders == 0, readPins == 0 { makeVolatile() }
+            guard visibleHolders == 0 else { return }
+            if readPins == 0 {
+                restoreVolatileAfterRead = false
+                makeVolatile()
+            } else {
+                restoreVolatileAfterRead = true
+            }
         }
     }
 
     private func beginReadPin() {
         lock.withLock {
             readPins += 1
-            if visibleHolders == 0, readPins == 1, !makeNonVolatile() {
+            guard visibleHolders == 0, readPins == 1 else { return }
+            let old = setPurgeable(Self.nonVolatile)
+            if old == Self.empty {
                 _ = refillPixels?(self)
                 refillGeneration &+= 1
             }
+            // Keep the surface's prior purgeability: a surface that was never made volatile
+            // (or has no refill callback, such as a lazy PixelProbe buffer) must stay non-volatile.
+            restoreVolatileAfterRead = (old == Self.volatile || old == Self.empty) && refillPixels != nil
         }
     }
 
@@ -174,7 +187,10 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
         lock.withLock {
             guard readPins > 0 else { return }
             readPins -= 1
-            if visibleHolders == 0, readPins == 0 { makeVolatile() }
+            if visibleHolders == 0, readPins == 0, restoreVolatileAfterRead {
+                restoreVolatileAfterRead = false
+                makeVolatile()
+            }
         }
     }
 

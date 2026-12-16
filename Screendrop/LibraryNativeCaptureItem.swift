@@ -44,17 +44,7 @@ final class LibraryNativeCaptureItem: NSCollectionViewItem, LibraryCellItem {
     private var request: String?
     /// Bumped to drop the observation of an earlier capture.
     private var generation = 0
-    /// Notifies the hosting card whenever a small hosted SwiftUI accessory (e.g. Agent Prompt "Copied" pill)
-    /// changes its intrinsic width so the card re-runs caption layout instead of clipping it.
-    private final class IntrinsicSizeHostingView<Content: View>: NSHostingView<Content> {
-        var onIntrinsicSizeChange: (() -> Void)?
-        override func invalidateIntrinsicContentSize() {
-            super.invalidateIntrinsicContentSize()
-            onIntrinsicSizeChange?()
-        }
-    }
-
-    private var agentHost: IntrinsicSizeHostingView<AnyView>?
+    private var agentHost: LibraryIntrinsicSizeHostingView<AnyView>?
     private var renameHost: NSHostingView<CaptureNameField>?
     private var renamingItemID: String?
 
@@ -198,7 +188,7 @@ final class LibraryNativeCaptureItem: NSCollectionViewItem, LibraryCellItem {
         let mark = AnyView(AgentPromptCardMark(item: capture, size: 16).id(capture.id).fixedSize().libraryRaisedIcon())
         if let agentHost { agentHost.rootView = mark }
         else {
-            let host = IntrinsicSizeHostingView(rootView: mark)
+            let host = LibraryIntrinsicSizeHostingView(rootView: mark)
             host.sizingOptions = [.intrinsicContentSize]
             host.onIntrinsicSizeChange = { [weak self] in
                 guard let self, self.isViewLoaded else { return }
