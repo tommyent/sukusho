@@ -70,7 +70,7 @@ final class AnnoCanvasNSView: NSView {
         spotlightClip = nil
         redactionCache.releaseResources()
         magnifierCache.clear()
-        AnnoShapeDrawing.clearCaches()
+        EditorCIContext.clearCachesIfIdle()
     }
 
     /// Page space is y-down, like the image and like the engine.

@@ -13,11 +13,6 @@ enum AnnotationMockupEffectsError: Error {
 }
 
 nonisolated enum AnnotationMockupEffectsRenderer {
-    /// `CIContext` is immutable after creation and documented for reuse across
-    /// render calls. Access is serialized for previews by the worker below;
-    /// exports run on the editor's actor.
-    nonisolated(unsafe) private static let context = CIContext(options: [.cacheIntermediates: false])
-
     nonisolated static func progressiveBlur(
         _ image: CGImage,
         settings: AnnotationProgressiveBlurSettings,
@@ -28,7 +23,7 @@ nonisolated enum AnnotationMockupEffectsRenderer {
         let input = CIImage(cgImage: image)
         let extent = input.extent
         let output = try progressiveBlurCIImage(input, settings: settings)
-        guard let renderedImage = context.createCGImage(
+        guard let renderedImage = EditorCIContext.shared.createCGImage(
             output,
             from: extent,
             format: .RGBA8,
@@ -100,10 +95,6 @@ nonisolated enum AnnotationMockupEffectsRenderer {
             ]
         )
         destination.draw(image, in: canvasRect, from: canvasRect)
-    }
-
-    static func clearCaches() {
-        context.clearCaches()
     }
 
     nonisolated private static func blurMask(

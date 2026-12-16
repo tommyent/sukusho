@@ -53,9 +53,6 @@ enum AnnoShapeDrawing {
         var pageRect: CGRect { CGRect(origin: .zero, size: pageSize) }
     }
 
-    nonisolated(unsafe) private static let ciContext = CIContext(options: [.cacheIntermediates: false])
-
-    nonisolated static func clearCaches() { ciContext.clearCaches() }
 
     static func draw(
         _ document: AnnoDocument,
@@ -471,7 +468,7 @@ enum AnnoShapeDrawing {
         filter.inputImage = input.clampedToExtent()
         filter.radius = Float(RedactionImageProcessor.blurRadius(for: CGFloat(density)) * scale)
         guard let output = filter.outputImage else { return nil }
-        return ciContext.createCGImage(output, from: input.extent)
+        return EditorCIContext.shared.createCGImage(output, from: input.extent)
     }
 
     private static func pixelated(

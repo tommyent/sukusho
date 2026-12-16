@@ -10,9 +10,6 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum AnnotationRenderer {
-    /// `CIContext` is immutable after creation and documented for reuse across
-    /// render calls (same contract as `AnnotationMockupEffectsRenderer`).
-    nonisolated(unsafe) private static let ciContext = CIContext(options: [.cacheIntermediates: false])
 
     /// Off-main variants: large exports (full-resolution compose + Core Image
     /// blur) are slow enough to beachball the UI, and the whole render graph
@@ -78,12 +75,6 @@ enum AnnotationRenderer {
         return destinationURL
     }
 
-    nonisolated static func clearCaches() {
-        ciContext.clearCaches()
-        AnnotationMockupEffectsRenderer.clearCaches()
-        AnnoShapeDrawing.clearCaches()
-    }
-
     nonisolated static func render(
         sourceURL: URL,
         shapes: [AnnoShape],
@@ -96,7 +87,7 @@ enum AnnotationRenderer {
         let stagingURL = try ScreenshotFileActions.stagingURL(from: sourceURL, to: destinationURL)
         defer { try? FileManager.default.removeItem(at: stagingURL) }
         defer {
-            clearCaches()
+            EditorCIContext.clearCachesIfIdle()
         }
 
         try autoreleasepool {

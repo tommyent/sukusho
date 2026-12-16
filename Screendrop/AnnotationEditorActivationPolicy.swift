@@ -28,6 +28,7 @@ enum AppActivationPolicy {
         activeWindowCount += 1
         if hidePreview {
             editorCount += 1
+            EditorCIContext.editorOpened()
             // The overlay stays on screen but tucks into the peek tab so it
             // doesn't sit on top of the editor. The panel is never ordered out,
             // so there's no show/hide race when the editor closes.
@@ -45,6 +46,7 @@ enum AppActivationPolicy {
         activeWindowCount = max(0, activeWindowCount - 1)
         if restorePreview {
             editorCount = max(0, editorCount - 1)
+            EditorCIContext.editorClosed()
             if editorCount == 0 { ScreenshotPreviewStack.shared.editorsClosed() }
         }
         guard activeWindowCount == 0 else { return }
@@ -64,12 +66,13 @@ enum AppActivationPolicy {
         idleTrimTask = Task { @MainActor in
             await CaptureLibraryThumbnails.shared.removeAll()
             CloudThumbnails.removeAll()
-            RedactionImageProcessor.removeAllCachedPreviewImages()
-            AnnotationRenderer.clearCaches()
+            EditorCIContext.clearCachesIfIdle()
 
             do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
             guard activeWindowCount == 0 else { return }
             ClipboardHistoryModel.shared.trimWhenIdle()
+            // In the Dec 13 memory tests these relief calls returned 0 bytes: the cache
+            // clears above are what free memory. Kept as a cheap no-harm nudge.
             await Task.detached(priority: .utility) {
                 Darwin.malloc_zone_pressure_relief(nil, 0)
             }.value
