@@ -6,11 +6,16 @@ import SwiftUI
 @MainActor
 @Observable
 final class ClipboardPopupState {
+    var isPresented = false
     var query = ""
     var mode: ClipboardPopupMode = .clipboard
     var filter: ClipboardFilter = .all
     var selection: ClipboardEntry.ID?
     var launcherSelection: LauncherRowID?
+
+    var presentationGate: ClipboardPopupPresentationGate {
+        ClipboardPopupPresentationGate(isPresented: isPresented)
+    }
 
     var sections: [ClipboardList.Section] {
         ClipboardHistoryModel.shared.popupSections(filter: filter, query: query)
@@ -129,14 +134,20 @@ final class ClipboardPopupPresenter {
     private func present(capturedWindow: CapturedWindowTarget?) {
         let panel = panel ?? makePanel()
         self.panel = panel
-        // The panel is kept between opens; what it shows is built for each one (`close`).
-        if !panel.isVisible { installContent(in: panel) }
+        // Keep the panel and its NSHostingView warm across opens so SwiftUI reuses its AttributeGraph;
+        // pixel-heavy content (backdrop Hold, row thumbnails, preview image) is gated on `state.isPresented`.
+        if panel.contentView == nil { installContent(in: panel) }
+        panel.onResign = { [weak self] in
+            guard let self, !confirmingDeletion else { return }
+            close()
+        }
         capturedWindowTarget = capturedWindow
         let initialMode = ClipboardPopupMode.initial(
             clipboardHistoryEnabled: ScreendropPreferences.clipboardHistoryEnabled,
             launcherEnabled: ScreendropPreferences.clipboardLauncherEnabled
         )
         state.reset(mode: initialMode)
+        state.isPresented = true
         ClipboardHistoryModel.shared.popupWillOpen()
         if initialMode == .apps {
             ClipboardLauncherModel.shared.modeDidActivate(.apps)
@@ -182,12 +193,15 @@ final class ClipboardPopupPresenter {
         if let panel, let sheet = panel.attachedSheet {
             panel.endSheet(sheet, returnCode: .alertFirstButtonReturn)
         }
-        // Only the empty panel is kept for the next open. Its content goes, and with it the backdrop's hold on
-        // its picture, the rows' thumbnails and the view's state: a hidden popup must not keep those in memory.
-        panel?.contentView = nil
-        panel?.orderOut(nil)
-        ClipboardLauncherModel.shared.popupClosed()
+        // Keep the NSHostingView attached so reopening avoids rebuilding SwiftUI's AttributeGraph,
+        // while clearing `state.isPresented` and flushing layout after `orderOut` so the wallpaper
+        // backdrop Hold, row thumbnails, detail preview, and launcher icons drop immediately.
+        state.isPresented = false
         state.reset()
+        panel?.makeFirstResponder(nil)
+        panel?.orderOut(nil)
+        panel?.contentView?.layoutSubtreeIfNeeded()
+        ClipboardLauncherModel.shared.popupClosed()
         if AppActivationPolicy.isIdle {
             AppActivationPolicy.scheduleIdleTrim()
         }
@@ -272,10 +286,6 @@ final class ClipboardPopupPresenter {
         let hostingView = NSHostingView(rootView: ClipboardPopupView(state: state, presenter: self).windowAppearance(.app))
         hostingView.sizingOptions = []
         panel.contentView = hostingView
-        panel.onResign = { [weak self] in
-            guard let self, !confirmingDeletion else { return }
-            close()
-        }
     }
 
     private func currentFocus() -> ClipboardPopupFocus {
@@ -491,23 +501,29 @@ struct ClipboardPopupView: View {
     }
 
     var body: some View {
-        let sections = activeMode == .clipboard ? state.sections : []
-        let selected = activeMode == .clipboard ? state.selected : nil
+        let gate = state.presentationGate
+        let showClipboard = gate.showsClipboardContent(activeModeIsClipboard: activeMode == .clipboard)
+        let showApps = gate.showsLauncherContent(activeModeIsApps: activeMode == .apps)
+        let sections = showClipboard ? state.sections : []
+        let selected = showClipboard ? state.selected : nil
         let transparent = floatingChrome && WindowAppearanceStore.shared.background(for: .app).style == .transparent
         VStack(spacing: 0) {
             header
             Divider()
-            if activeMode == .apps {
+            if showApps {
                 launcherList
-            } else {
+            } else if showClipboard {
                 HStack(spacing: 0) {
                     list(sections, selected: selected).frame(width: 300)
                     Divider()
                     detail(selected)
                 }
+            } else {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
-            if activeMode == .apps {
+            if showApps {
                 launcherFooter
             } else {
                 footer(selected)
@@ -532,11 +548,17 @@ struct ClipboardPopupView: View {
             }
         }
         // Glass frosts its own picture, as the Library window does, not whatever lies behind the popup.
-        .background { AnnotationEditorWorkspaceBackground(compactPointSize: ClipboardPopupPresenter.size) }
+        // Gated on `isPresented` so closing the popup immediately drops its backdrop Hold.
+        .background {
+            if gate.showsBackdrop {
+                AnnotationEditorWorkspaceBackground(compactPointSize: ClipboardPopupPresenter.size)
+            }
+        }
         .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
         .clipShape(RoundedRectangle(cornerRadius: 22))
-        .onAppear { searchFocused = true }
-        .onChange(of: model.popupOpenings) { _, _ in searchFocused = true }
+        .onAppear { if state.isPresented { searchFocused = true } }
+        .onChange(of: state.isPresented) { _, presented in searchFocused = presented }
+        .onChange(of: model.popupOpenings) { _, _ in if state.isPresented { searchFocused = true } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(activeMode == .apps ? "Applications and folders" : "Clipboard history")
     }

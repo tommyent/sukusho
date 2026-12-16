@@ -546,3 +546,77 @@ extension ClipboardEntry {
         return row
     }
 }
+
+/// Caches grouped clipboard sections keyed by revision, filter, query, text-reading flag, and calendar day.
+/// Clears automatically whenever entries, saved captures, text-reading preference, or calendar day change
+/// so old entry slices are never retained after invalidation.
+nonisolated struct ClipboardSectionsCache {
+    struct Generation: Equatable, Sendable {
+        let contentRevision: Int
+        let savedCapturesRevision: Int
+        let readsText: Bool
+        let dayStart: Date
+    }
+
+    struct QueryKey: Hashable, Sendable {
+        let filter: ClipboardFilter
+        let query: String
+        let includesSnippets: Bool
+        let includesSaved: Bool
+        let isPopup: Bool
+    }
+
+    private static let maxEntries = 8
+    private var generation: Generation?
+    private var entries: [QueryKey: [ClipboardList.Section]] = [:]
+    private var order: [QueryKey] = []
+
+    mutating func sections(
+        generation: Generation,
+        key: QueryKey,
+        compute: () -> [ClipboardList.Section]
+    ) -> [ClipboardList.Section] {
+        if self.generation != generation {
+            self.generation = generation
+            entries.removeAll(keepingCapacity: true)
+            order.removeAll(keepingCapacity: true)
+        }
+        if let cached = entries[key] {
+            return cached
+        }
+        let computed = compute()
+        if order.count >= Self.maxEntries, let evicted = order.first {
+            order.removeFirst()
+            entries.removeValue(forKey: evicted)
+        }
+        entries[key] = computed
+        order.append(key)
+        return computed
+    }
+
+    mutating func clear() {
+        generation = nil
+        entries.removeAll()
+        order.removeAll()
+    }
+
+    var cachedQueryCount: Int { entries.count }
+}
+
+/// Presentation gate for the warm `ClipboardPopupView` hosting hierarchy: when `isPresented` is false,
+/// pixel-heavy subviews (wallpaper backdrop, row thumbnails, detail preview, launcher rows/icons) are
+/// unmounted while the panel and SwiftUI AttributeGraph shell stay warm for fast reopens.
+nonisolated struct ClipboardPopupPresentationGate: Equatable, Sendable {
+    var isPresented: Bool
+
+    var showsBackdrop: Bool { isPresented }
+    var showsContent: Bool { isPresented }
+
+    func showsClipboardContent(activeModeIsClipboard: Bool) -> Bool {
+        isPresented && activeModeIsClipboard
+    }
+
+    func showsLauncherContent(activeModeIsApps: Bool) -> Bool {
+        isPresented && activeModeIsApps
+    }
+}

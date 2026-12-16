@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import FoundationModels
 import ImageIO
+import os
 
 /// Asks Apple's on-device model for a short title, a category and a few
 /// keywords for one capture whose text has been read. It runs on this Mac;
@@ -14,8 +15,127 @@ nonisolated enum CaptureIntelligence {
         case later
     }
 
+    /// Lock-guarded cache for `SystemLanguageModel.default.availability` so repeated main-thread
+    /// reads (⌃⌘V popup opens, Library refreshes) return in O(1) without synchronous IPC.
+    /// Once seeded or warmed, stale reads return the cached value immediately and coalesce a single
+    /// off-main refresh; reads while an async `warm()` is in flight also return without blocking.
+    final class ModelAvailabilityCache: Sendable {
+        private struct State {
+            var value: Bool?
+            var refreshedAt: ContinuousClock.Instant?
+            var refreshInFlight = false
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
+        private let ttl: Duration
+        private let probe: @Sendable () -> Bool
+        private let now: @Sendable () -> ContinuousClock.Instant
+        private let scheduleRefresh: @Sendable (@escaping @Sendable () -> Void) -> Void
+
+        init(
+            ttl: Duration = .seconds(60),
+            probe: @escaping @Sendable () -> Bool = { SystemLanguageModel.default.availability == .available },
+            now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+            scheduleRefresh: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { work in
+                Task.detached(priority: .utility) { work() }
+            }
+        ) {
+            self.ttl = ttl
+            self.probe = probe
+            self.now = now
+            self.scheduleRefresh = scheduleRefresh
+        }
+
+        /// Starts a background refresh if unseeded or stale and no refresh is already running.
+        func warm() {
+            let current = now()
+            let shouldRefresh = state.withLock { state -> Bool in
+                if state.refreshInFlight { return false }
+                if let refreshedAt = state.refreshedAt, state.value != nil, refreshedAt.duration(to: current) < ttl {
+                    return false
+                }
+                state.refreshInFlight = true
+                return true
+            }
+            if shouldRefresh {
+                launchRefresh()
+            }
+        }
+
+        /// Returns the cached availability synchronously.
+        /// - If warm and fresh: returns cached value with zero IPC.
+        /// - If warm and stale: returns cached value immediately and triggers a coalesced background refresh.
+        /// - If cold while `warm()` is in flight: returns `false` without blocking.
+        /// - If cold and never warmed: probes once to seed accurately (preserving launch/harness first-check truth),
+        ///   then every subsequent read is non-blocking.
+        var isAvailable: Bool {
+            let current = now()
+            enum Action {
+                case hit(Bool)
+                case stale(Bool)
+                case warming
+                case coldSeed
+            }
+            let action = state.withLock { state -> Action in
+                if let value = state.value {
+                    if let refreshedAt = state.refreshedAt, refreshedAt.duration(to: current) < ttl {
+                        return .hit(value)
+                    }
+                    if !state.refreshInFlight {
+                        state.refreshInFlight = true
+                        return .stale(value)
+                    }
+                    return .hit(value)
+                }
+                if state.refreshInFlight {
+                    return .warming
+                }
+                state.refreshInFlight = true
+                return .coldSeed
+            }
+            switch action {
+            case .hit(let value):
+                return value
+            case .stale(let value):
+                launchRefresh()
+                return value
+            case .warming:
+                return false
+            case .coldSeed:
+                let probed = probe()
+                let completed = now()
+                state.withLock { state in
+                    state.value = probed
+                    state.refreshedAt = completed
+                    state.refreshInFlight = false
+                }
+                return probed
+            }
+        }
+
+        private func launchRefresh() {
+            let probe = self.probe
+            let now = self.now
+            scheduleRefresh { [weak self] in
+                let probed = probe()
+                let completed = now()
+                self?.state.withLock { state in
+                    state.value = probed
+                    state.refreshedAt = completed
+                    state.refreshInFlight = false
+                }
+            }
+        }
+    }
+
+    private static let availabilityCache = ModelAvailabilityCache()
+
+    static func warmModelAvailability() {
+        availabilityCache.warm()
+    }
+
     static var isModelAvailable: Bool {
-        SystemLanguageModel.default.availability == .available
+        availabilityCache.isAvailable
     }
 
     private static let textLimit = 1800

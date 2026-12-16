@@ -226,7 +226,14 @@ final class RecordingAreaSelectionPresenter {
         if !panels.isEmpty {
             for panel in panels { panel.alphaValue = 0 }
             CATransaction.flush()
-            for panel in panels { panel.orderOut(nil) }
+            for panel in panels {
+                if let view = panel.contentView as? RecordingAreaSelectionView {
+                    view.teardown()
+                }
+                panel.orderOut(nil)
+                panel.contentView = nil
+                panel.close()
+            }
             NSCursor.pop()
             panels.removeAll()
         }
@@ -312,9 +319,28 @@ private final class RecordingAreaSelectionView: NSView {
     var onCancel: (() -> Void)?
 
     /// The display as it was when the picker opened: what the loupe magnifies.
-    var frozenImage: CGImage? { didSet { needsDisplay = true } }
+    var frozenImage: CGImage? {
+        didSet {
+            guard !isTornDown else { return }
+            needsDisplay = true
+        }
+    }
     /// The boxes Shift snaps to, once they've been found.
-    var candidates: SmartAreaCandidates? { didSet { needsDisplay = true } }
+    var candidates: SmartAreaCandidates? {
+        didSet {
+            guard !isTornDown else { return }
+            needsDisplay = true
+        }
+    }
+
+    private var isTornDown = false
+    private let overlayLayers = RecordingAreaOverlayLayers()
+    private let handleLayers: [CALayer]
+    private let guideLayers: [CALayer]
+    private let sizeBadgeView = AreaPickerBadgeView()
+    private let outsideWindowHintView = AreaPickerBadgeView()
+    private let hintBadgeView = AreaPickerBadgeView()
+    private let loupeView = AreaPickerLoupeView()
 
     private var startPoint: CGPoint?
     private var currentPoint: CGPoint?
@@ -357,6 +383,10 @@ private final class RecordingAreaSelectionView: NSView {
         true
     }
 
+    override var wantsUpdateLayer: Bool {
+        true
+    }
+
     init(frame frameRect: NSRect, pixelScale: CGSize, backingScale: CGFloat, isScreenshot: Bool, hintInset: CGFloat?,
          confirmTitle: String? = nil, windowSelection: ScrollingCaptureWindowSelection? = nil) {
         self.pixelScale = pixelScale
@@ -366,12 +396,91 @@ private final class RecordingAreaSelectionView: NSView {
         self.confirmTitle = confirmTitle
         self.windowSelection = windowSelection
         heldSinceOpen = NSEvent.modifierFlags
+        let handleBorderColor = NSColor.black.withAlphaComponent(0.35).cgColor
+        handleLayers = AreaHandle.allCases.map { _ in
+            let layer = CALayer()
+            layer.backgroundColor = NSColor.white.cgColor
+            layer.borderColor = handleBorderColor
+            layer.borderWidth = 1
+            layer.cornerRadius = (AreaHandle.size + 1) / 2
+            layer.isHidden = true
+            layer.actions = RecordingAreaOverlayLayers.disabledActions
+            return layer
+        }
+        let outlineColor = NSColor.black.withAlphaComponent(0.45).cgColor
+        let hairlineColor = NSColor.white.withAlphaComponent(0.85).cgColor
+        guideLayers = [outlineColor, outlineColor, hairlineColor, hairlineColor].map { color in
+            let layer = CALayer()
+            layer.backgroundColor = color
+            layer.isHidden = true
+            layer.actions = RecordingAreaOverlayLayers.disabledActions
+            return layer
+        }
         super.init(frame: frameRect)
         wantsLayer = true
+        for view in [sizeBadgeView, outsideWindowHintView, hintBadgeView, loupeView] {
+            view.isHidden = true
+            addSubview(view)
+        }
+        if let rootLayer = layer {
+            attachLayers(to: rootLayer)
+            syncVisuals()
+        }
     }
 
     required init?(coder: NSCoder) {
         nil
+    }
+
+    override func makeBackingLayer() -> CALayer {
+        let rootLayer = CALayer()
+        rootLayer.actions = RecordingAreaOverlayLayers.disabledActions
+        return rootLayer
+    }
+
+    override func updateLayer() {
+        syncVisuals()
+    }
+
+    override func layout() {
+        super.layout()
+        syncVisuals()
+    }
+
+    func teardown() {
+        isTornDown = true
+        frozenImage = nil
+        candidates = nil
+        hideConfirmBar()
+        overlayLayers.detach()
+        for layer in handleLayers { layer.removeFromSuperlayer() }
+        for layer in guideLayers { layer.removeFromSuperlayer() }
+        sizeBadgeView.clear()
+        outsideWindowHintView.clear()
+        hintBadgeView.clear()
+        loupeView.clear()
+        for view in [sizeBadgeView, outsideWindowHintView, hintBadgeView, loupeView] {
+            view.removeFromSuperview()
+        }
+        layer?.contents = nil
+    }
+
+    private func attachLayers(to rootLayer: CALayer) {
+        overlayLayers.attach(to: rootLayer)
+        for layer in overlayLayers.dimLayers { layer.zPosition = 0 }
+        overlayLayers.borderLayer.zPosition = 1
+        for layer in handleLayers {
+            layer.zPosition = 2
+            if layer.superlayer !== rootLayer { rootLayer.addSublayer(layer) }
+        }
+        sizeBadgeView.layer?.zPosition = 3
+        for (index, layer) in guideLayers.enumerated() {
+            layer.zPosition = index < 2 ? 4 : 5
+            if layer.superlayer !== rootLayer { rootLayer.addSublayer(layer) }
+        }
+        loupeView.layer?.zPosition = 6
+        outsideWindowHintView.layer?.zPosition = 7
+        hintBadgeView.layer?.zPosition = 8
     }
 
     private static let hintText = "Hold Shift to snap to a box  ·  Hold Option to zoom in"
@@ -404,98 +513,132 @@ private final class RecordingAreaSelectionView: NSView {
         return pointer.map(reach.contains) != true
     }
 
-    // MARK: - Drawing
+    // MARK: - Layer & Subview Presentation
 
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.black.withAlphaComponent(0.28).setFill()
-        var count = 0
-        var rects: UnsafePointer<NSRect>?
-        getRectsBeingDrawn(&rects, count: &count)
-        if let rects, count > 0 {
-            for index in 0..<count {
-                rects[index].fill(using: .copy)
-            }
-        } else {
-            dirtyRect.fill(using: .copy)
-        }
+    private func syncVisuals() {
+        guard !isTornDown, let rootLayer = layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
 
+        rootLayer.backgroundColor = nil
+        rootLayer.contents = nil
+        attachLayers(to: rootLayer)
+
+        let cornerRadius = RecordingAreaOverlayLayout.selectionBorderCornerRadius(isScreenshot: isScreenshot)
         let activeSnap = pressedSnap ?? snapRect
+
         if let adjusting {
-            drawHole(adjusting, color: .white)
-            for handle in AreaHandle.allCases {
-                let dot = handle.rect(in: adjusting)
-                NSColor.white.setFill()
-                NSBezierPath(ovalIn: dot).fill()
-                NSColor.black.withAlphaComponent(0.35).setStroke()
-                NSBezierPath(ovalIn: dot).stroke()
+            let borderColor = resolvedCGColor(NSColor.white.withAlphaComponent(RecordingAreaOverlayLayout.borderAlpha))
+            overlayLayers.update(
+                bounds: bounds,
+                holeRect: adjusting,
+                borderFrame: RecordingAreaOverlayLayout.selectionBorderFrame(for: adjusting),
+                borderColor: borderColor,
+                cornerRadius: cornerRadius
+            )
+            for (handle, layer) in zip(AreaHandle.allCases, handleLayers) {
+                layer.isHidden = false
+                layer.frame = handle.rect(in: adjusting).insetBy(dx: -0.5, dy: -0.5)
             }
-            drawBadge(sizeLabel(for: adjusting)) { self.badgeOrigin(for: adjusting, size: $0, clearOf: self.confirmBar?.frame) }
+            updateBadge(sizeBadgeView, label: sizeLabel(for: adjusting)) {
+                self.badgeOrigin(for: adjusting, size: $0, clearOf: self.confirmBar?.frame)
+            }
         } else if let drag = currentDrag {
             let selectionRect = drag.rect
-            drawHole(selectionRect, color: .white)
+            let borderColor = resolvedCGColor(NSColor.white.withAlphaComponent(RecordingAreaOverlayLayout.borderAlpha))
+            overlayLayers.update(
+                bounds: bounds,
+                holeRect: selectionRect,
+                borderFrame: RecordingAreaOverlayLayout.selectionBorderFrame(for: selectionRect),
+                borderColor: borderColor,
+                cornerRadius: cornerRadius
+            )
+            for layer in handleLayers { layer.isHidden = true }
             let label = drag.snappedToBottom ? "\(sizeLabel(for: selectionRect))  ·  to window bottom" : sizeLabel(for: selectionRect)
             if isScreenshot, let currentPoint {
-                drawBadge(label) { self.badgeOrigin(besidePointer: currentPoint, size: $0) }
+                updateBadge(sizeBadgeView, label: label) { self.badgeOrigin(besidePointer: currentPoint, size: $0) }
             } else {
-                drawBadge(label) { self.badgeOrigin(for: selectionRect, size: $0) }
+                updateBadge(sizeBadgeView, label: label) { self.badgeOrigin(for: selectionRect, size: $0) }
             }
         } else if let activeSnap {
-            drawHole(activeSnap, color: .controlAccentColor)
-            drawBadge(sizeLabel(for: activeSnap)) { self.badgeOrigin(for: activeSnap, size: $0) }
+            let borderColor = resolvedCGColor(NSColor.controlAccentColor.withAlphaComponent(RecordingAreaOverlayLayout.borderAlpha))
+            overlayLayers.update(
+                bounds: bounds,
+                holeRect: activeSnap,
+                borderFrame: RecordingAreaOverlayLayout.selectionBorderFrame(for: activeSnap),
+                borderColor: borderColor,
+                cornerRadius: cornerRadius
+            )
+            for layer in handleLayers { layer.isHidden = true }
+            updateBadge(sizeBadgeView, label: sizeLabel(for: activeSnap)) {
+                self.badgeOrigin(for: activeSnap, size: $0)
+            }
+        } else {
+            overlayLayers.update(bounds: bounds, holeRect: nil, borderFrame: nil)
+            for layer in handleLayers { layer.isHidden = true }
+            sizeBadgeView.clear()
         }
 
-        if let guides = currentGuides {
-            drawGuides(guides)
-        }
+        applyGuideLayers()
 
         if showsLoupe, let pointer, let frozenImage {
-            drawLoupe(of: frozenImage, at: pointer)
+            let loupe = SmartAreaLoupe(
+                pointer: pointer,
+                viewSize: bounds.size,
+                scale: pixelScale.width,
+                imageSize: CGSize(width: frozenImage.width, height: frozenImage.height)
+            )
+            loupeView.update(image: frozenImage, loupe: loupe)
+        } else {
+            loupeView.clear()
         }
 
         if showsOutsideWindowHint, selectionRect == nil {
-            drawBadge("Drag inside an app window to scroll capture  ·  Esc to cancel") { size in
+            updateBadge(outsideWindowHintView, label: "Drag inside an app window to scroll capture  ·  Esc to cancel") { size in
                 CGPoint(x: self.bounds.midX - size.width / 2, y: self.bounds.midY - size.height / 2)
             }
+        } else {
+            outsideWindowHintView.clear()
         }
 
         // Only while nothing else is drawn, and not under the pointer: it
         // never meets the size label, the loupe or an area being placed.
         if let hintInset, showsHintBadge {
-            drawBadge(Self.hintText) { size in
+            updateBadge(hintBadgeView, label: Self.hintText) { size in
                 CGPoint(x: self.bounds.midX - size.width / 2, y: hintInset)
             }
+        } else {
+            hintBadgeView.clear()
         }
     }
 
-    private func drawGuides(_ guides: AreaPickerGuides) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        context.saveGState()
-        defer { context.restoreGState() }
-
-        func stroke(color: NSColor, width: CGFloat) {
-            context.beginPath()
-            context.move(to: CGPoint(x: guides.x, y: bounds.minY))
-            context.addLine(to: CGPoint(x: guides.x, y: bounds.maxY))
-            context.move(to: CGPoint(x: bounds.minX, y: guides.y))
-            context.addLine(to: CGPoint(x: bounds.maxX, y: guides.y))
-            context.setStrokeColor(color.cgColor)
-            context.setLineWidth(width)
-            context.strokePath()
+    private func resolvedCGColor(_ color: NSColor) -> CGColor {
+        var cgColor = color.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            cgColor = color.cgColor
         }
-
-        // White over black, matching the loupe's crosshair so the lines read on light and dark content.
-        stroke(color: .black.withAlphaComponent(0.45), width: AreaPickerGuides.outlineWidth)
-        stroke(color: .white.withAlphaComponent(0.85), width: AreaPickerGuides.hairlineWidth)
+        return cgColor
     }
 
-    private func drawHole(_ rect: CGRect, color: NSColor) {
-        NSColor.clear.setFill()
-        rect.fill(using: .clear)
+    private func updateGuideLayers() {
+        guard !isTornDown else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        applyGuideLayers()
+        CATransaction.commit()
+    }
 
-        color.withAlphaComponent(0.96).setStroke()
-        let border = NSBezierPath(roundedRect: rect, xRadius: isScreenshot ? 0 : 4, yRadius: isScreenshot ? 0 : 4)
-        border.lineWidth = 2
-        border.stroke()
+    private func applyGuideLayers() {
+        guard let guides = currentGuides else {
+            for layer in guideLayers { layer.isHidden = true }
+            return
+        }
+        let frames = RecordingAreaOverlayLayout.guideFrames(for: guides, in: bounds)
+        for (layer, frame) in zip(guideLayers, frames) {
+            layer.isHidden = false
+            layer.frame = frame
+        }
     }
 
     private func sizeLabel(for rect: CGRect) -> String {
@@ -504,38 +647,17 @@ private final class RecordingAreaSelectionView: NSView {
         return "\(pixelWidth) × \(pixelHeight)"
     }
 
-    private static let badgePadding = CGSize(width: 10, height: 6)
-
-    private func attributedBadgeLabel(_ label: String) -> NSAttributedString {
-        NSAttributedString(string: label, attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
-            .foregroundColor: NSColor.white
-        ])
-    }
-
     private func badgeSize(for label: String) -> CGSize {
-        let textSize = attributedBadgeLabel(label).size()
-        return CGSize(width: textSize.width + Self.badgePadding.width * 2, height: textSize.height + Self.badgePadding.height * 2)
+        AreaPickerBadgeView.badgeSize(for: label)
     }
 
-    /// `origin` places the badge given its size, or returns nil to leave it out.
-    private func drawBadge(_ label: String, at origin: (CGSize) -> CGPoint?) {
-        let attributedLabel = attributedBadgeLabel(label)
-        let textSize = attributedLabel.size()
-        let padding = Self.badgePadding
-        let badgeSize = CGSize(width: textSize.width + padding.width * 2, height: textSize.height + padding.height * 2)
-        guard let badgeOrigin = origin(badgeSize) else { return }
-        let badgeRect = CGRect(origin: badgeOrigin, size: badgeSize)
-
-        NSColor.black.withAlphaComponent(0.72).setFill()
-        NSBezierPath(roundedRect: badgeRect, xRadius: 7, yRadius: 7).fill()
-
-        attributedLabel.draw(
-            at: CGPoint(
-                x: badgeRect.minX + padding.width,
-                y: badgeRect.minY + padding.height
-            )
-        )
+    private func updateBadge(_ badgeView: AreaPickerBadgeView, label: String, at origin: (CGSize) -> CGPoint?) {
+        let size = AreaPickerBadgeView.badgeSize(for: label)
+        guard let badgeOrigin = origin(size) else {
+            badgeView.clear()
+            return
+        }
+        badgeView.update(label: label, frame: CGRect(origin: badgeOrigin, size: size))
     }
 
     /// The size badge on the other side of the area from the Record bar, which used to cover it (VM check, 2026-11-17).
@@ -568,46 +690,6 @@ private final class RecordingAreaSelectionView: NSView {
         let x = point.x + gap + size.width <= bounds.maxX ? point.x + gap : point.x - gap - size.width
         let y = point.y - gap - size.height >= bounds.minY ? point.y - gap - size.height : point.y + gap
         return CGPoint(x: x, y: y)
-    }
-
-    /// The frozen frame's pixels around the pointer, each drawn as a square,
-    /// with lines between them and a crosshair where an edge would land.
-    private func drawLoupe(of image: CGImage, at point: CGPoint) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        let loupe = SmartAreaLoupe(pointer: point, viewSize: bounds.size, scale: pixelScale.width,
-                                   imageSize: CGSize(width: image.width, height: image.height))
-        let frame = loupe.frame
-        context.saveGState()
-        context.addPath(CGPath(roundedRect: frame, cornerWidth: 10, cornerHeight: 10, transform: nil))
-        context.clip()
-        context.setFillColor(NSColor.black.cgColor)
-        context.fill(frame)
-        if let pixels = image.cropping(to: loupe.source) {
-            context.interpolationQuality = .none
-            context.draw(pixels, in: loupe.destination)
-        }
-        /// A line across the loupe at `x` and one at `y`.
-        func cross(x: CGFloat, y: CGFloat, color: NSColor, width: CGFloat) {
-            context.setStrokeColor(color.cgColor)
-            context.setLineWidth(width)
-            context.strokeLineSegments(between: [
-                CGPoint(x: x, y: frame.minY), CGPoint(x: x, y: frame.maxY),
-                CGPoint(x: frame.minX, y: y), CGPoint(x: frame.maxX, y: y),
-            ])
-        }
-        for step in 1..<SmartAreaLoupe.pixels {
-            let offset = CGFloat(step) * SmartAreaLoupe.cell
-            cross(x: frame.minX + offset, y: frame.minY + offset, color: .black.withAlphaComponent(0.18), width: 0.5)
-        }
-        // White over black, so the crosshair shows on any pixels.
-        cross(x: loupe.crosshair.x, y: loupe.crosshair.y, color: .black.withAlphaComponent(0.55), width: 2)
-        cross(x: loupe.crosshair.x, y: loupe.crosshair.y, color: .white, width: 1)
-        context.restoreGState()
-
-        NSColor.white.withAlphaComponent(0.9).setStroke()
-        let border = NSBezierPath(roundedRect: frame, xRadius: 10, yRadius: 10)
-        border.lineWidth = 1.5
-        border.stroke()
     }
 
     // MARK: - Cursor
@@ -803,6 +885,7 @@ private final class RecordingAreaSelectionView: NSView {
             stack.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
         ])
         addSubview(bar)
+        bar.layer?.zPosition = 10
         confirmBar = bar
         placeConfirmBar()
     }
@@ -885,8 +968,8 @@ private final class RecordingAreaSelectionView: NSView {
         )
     }
 
-    /// Invalidates only the narrow old/new guide strips for pointer movement; falls back to full-view
-    /// invalidation whenever a snap box, loupe, or hint badge changes.
+    /// Updates only the four guide `CALayer` frames on plain pointer movement; refreshes the full overlay
+    /// whenever a snap box, loupe, or hint badge changes.
     private func invalidatePointerChange(
         previousGuides: AreaPickerGuides?,
         previousSnap: CGRect?,
@@ -898,8 +981,8 @@ private final class RecordingAreaSelectionView: NSView {
             needsDisplay = true
             return
         }
-        for rect in AreaPickerGuides.dirtyRects(from: previousGuides, to: currentGuides, in: bounds) {
-            setNeedsDisplay(rect)
+        if previousGuides != currentGuides {
+            updateGuideLayers()
         }
     }
 
@@ -979,6 +1062,143 @@ private final class RecordingAreaSelectionView: NSView {
 
     private var selectionRect: CGRect? {
         currentDrag?.rect
+    }
+}
+
+/// Small click-through pill badge drawn at its exact content rect so the full-screen picker allocates no display-sized bitmap.
+private final class AreaPickerBadgeView: NSView {
+    private static let padding = CGSize(width: 10, height: 6)
+    private var label = ""
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    static func attributedLabel(_ label: String) -> NSAttributedString {
+        NSAttributedString(string: label, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: NSColor.white,
+        ])
+    }
+
+    static func badgeSize(for label: String) -> CGSize {
+        let textSize = attributedLabel(label).size()
+        return CGSize(width: textSize.width + padding.width * 2, height: textSize.height + padding.height * 2)
+    }
+
+    func update(label: String, frame: CGRect) {
+        let labelChanged = self.label != label
+        self.label = label
+        if self.frame != frame {
+            self.frame = frame
+        }
+        if isHidden {
+            isHidden = false
+            needsDisplay = true
+        } else if labelChanged {
+            needsDisplay = true
+        }
+    }
+
+    func clear() {
+        label = ""
+        isHidden = true
+        layer?.contents = nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !label.isEmpty else { return }
+        NSColor.black.withAlphaComponent(0.72).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+        Self.attributedLabel(label).draw(at: CGPoint(x: Self.padding.width, y: Self.padding.height))
+    }
+}
+
+/// Small click-through Option loupe view sized strictly to the loupe frame (+1 pt stroke margin).
+private final class AreaPickerLoupeView: NSView {
+    private static let strokeMargin: CGFloat = 1
+    private var image: CGImage?
+    private var loupe: SmartAreaLoupe?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    func update(image: CGImage, loupe: SmartAreaLoupe) {
+        self.image = image
+        self.loupe = loupe
+        let targetFrame = loupe.frame.insetBy(dx: -Self.strokeMargin, dy: -Self.strokeMargin)
+        if frame != targetFrame {
+            frame = targetFrame
+        }
+        isHidden = false
+        needsDisplay = true
+    }
+
+    func clear() {
+        image = nil
+        loupe = nil
+        isHidden = true
+        layer?.contents = nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext, let image, let loupe else { return }
+        let originOffset = CGPoint(x: Self.strokeMargin - loupe.frame.minX, y: Self.strokeMargin - loupe.frame.minY)
+        context.saveGState()
+        context.translateBy(x: originOffset.x, y: originOffset.y)
+
+        let frame = loupe.frame
+        context.saveGState()
+        context.addPath(CGPath(roundedRect: frame, cornerWidth: 10, cornerHeight: 10, transform: nil))
+        context.clip()
+        context.setFillColor(NSColor.black.cgColor)
+        context.fill(frame)
+        if let pixels = image.cropping(to: loupe.source) {
+            context.interpolationQuality = .none
+            context.draw(pixels, in: loupe.destination)
+        }
+        /// A line across the loupe at `x` and one at `y`.
+        func cross(x: CGFloat, y: CGFloat, color: NSColor, width: CGFloat) {
+            context.setStrokeColor(color.cgColor)
+            context.setLineWidth(width)
+            context.strokeLineSegments(between: [
+                CGPoint(x: x, y: frame.minY), CGPoint(x: x, y: frame.maxY),
+                CGPoint(x: frame.minX, y: y), CGPoint(x: frame.maxX, y: y),
+            ])
+        }
+        for step in 1..<SmartAreaLoupe.pixels {
+            let offset = CGFloat(step) * SmartAreaLoupe.cell
+            cross(x: frame.minX + offset, y: frame.minY + offset, color: .black.withAlphaComponent(0.18), width: 0.5)
+        }
+        // White over black, so the crosshair shows on any pixels.
+        cross(x: loupe.crosshair.x, y: loupe.crosshair.y, color: .black.withAlphaComponent(0.55), width: 2)
+        cross(x: loupe.crosshair.x, y: loupe.crosshair.y, color: .white, width: 1)
+        context.restoreGState()
+
+        NSColor.white.withAlphaComponent(0.9).setStroke()
+        let border = NSBezierPath(roundedRect: frame, xRadius: 10, yRadius: 10)
+        border.lineWidth = 1.5
+        border.stroke()
+        context.restoreGState()
     }
 }
 

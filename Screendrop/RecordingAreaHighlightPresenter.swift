@@ -58,38 +58,13 @@ final class RecordingAreaHighlightPresenter {
     }
 
     func hide() {
-        panel?.orderOut(nil)
-        panel = nil
-    }
-}
-
-private final class RecordingAreaHighlightView: NSView {
-    private let highlightRect: CGRect
-
-    init(frame frameRect: NSRect, highlightRect: CGRect) {
-        self.highlightRect = highlightRect
-        super.init(frame: frameRect)
-        wantsLayer = true
-    }
-
-    required init?(coder: NSCoder) {
-        nil
-    }
-
-    // The same dim as the area selection, so the region looks the same while
-    // capturing as while drawing it. A light tint in dark mode was invisible
-    // over light content. Leave a one-point gap so the centered two-point
-    // stroke's antialiasing stays clear of fractional selection edges.
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.black.withAlphaComponent(0.28).setFill()
-        bounds.fill()
-
-        NSColor.clear.setFill()
-        highlightRect.fill(using: .clear)
-
-        NSColor.white.withAlphaComponent(0.96).setStroke()
-        let border = NSBezierPath(rect: highlightRect.insetBy(dx: -2, dy: -2))
-        border.lineWidth = 2
-        border.stroke()
+        guard let panel else { return }
+        if let highlightView = panel.contentView as? RecordingAreaHighlightView {
+            highlightView.teardown()
+        }
+        panel.orderOut(nil)
+        panel.contentView = nil
+        panel.close()
+        self.panel = nil
     }
 }

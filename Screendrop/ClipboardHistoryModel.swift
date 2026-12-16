@@ -27,6 +27,7 @@ final class ClipboardHistoryModel {
         set { librarySelectionIDs = Set(newValue.map { [$0] } ?? []) }
     }
     private(set) var contentRevision = 0
+    private(set) var savedCapturesRevision = 0
     /// A snippet just made with New Snippet, whose editor takes the keyboard so typing goes into it (Astra R3).
     var snippetAwaitingName: String?
     var snippetAwaitingFocus: ClipboardEntry.ID?
@@ -49,6 +50,7 @@ final class ClipboardHistoryModel {
         let usesModel: Bool
     }
     @ObservationIgnored private var loadedFrom: LoadedFrom?
+    @ObservationIgnored private var sectionsCache = ClipboardSectionsCache()
     @ObservationIgnored private var savedChange: Task<Void, Never>?
     @ObservationIgnored private let logger = Logger(subsystem: "com.tommyent.Sukusho", category: "Clipboard")
 
@@ -57,12 +59,16 @@ final class ClipboardHistoryModel {
     private var store: ClipboardHistoryStore? { ClipboardMonitor.shared.store }
 
     func refresh() {
+        CaptureIntelligence.warmModelAvailability()
         if !watchesCaptures {
             watchesCaptures = true
             watchCaptures()
         }
         guard let store else {
-            entries = []
+            if !entries.isEmpty {
+                entries = []
+                contentRevision &+= 1
+            }
             loadedFrom = nil
             hasLoaded = true
             return
@@ -165,7 +171,10 @@ final class ClipboardHistoryModel {
             Task { @MainActor in ClipboardHistoryModel.shared.watchCaptures() }
         }
         captures = links
-        if saved != savedCaptures { savedCaptures = saved }
+        if saved != savedCaptures {
+            savedCaptures = saved
+            savedCapturesRevision &+= 1
+        }
         relink()
     }
 
@@ -188,14 +197,46 @@ final class ClipboardHistoryModel {
 
     func sections(filter: ClipboardFilter, query: String, includesSnippets: Bool = false,
                   includesSaved: Bool = false) -> [ClipboardList.Section] {
-        ClipboardList.sections(entries, filter: filter, query: CaptureLibraryQuery(query), includesSnippets: includesSnippets,
-                               includesSaved: includesSaved, readsText: CaptureLibraryIndex.shared.readsText, appName: appName)
+        let readsText = CaptureLibraryIndex.shared.readsText
+        let generation = ClipboardSectionsCache.Generation(
+            contentRevision: contentRevision,
+            savedCapturesRevision: savedCapturesRevision,
+            readsText: readsText,
+            dayStart: Calendar.current.startOfDay(for: Date())
+        )
+        let key = ClipboardSectionsCache.QueryKey(
+            filter: filter,
+            query: query,
+            includesSnippets: includesSnippets,
+            includesSaved: includesSaved,
+            isPopup: false
+        )
+        return sectionsCache.sections(generation: generation, key: key) {
+            ClipboardList.sections(entries, filter: filter, query: CaptureLibraryQuery(query), includesSnippets: includesSnippets,
+                                   includesSaved: includesSaved, readsText: readsText, appName: appName)
+        }
     }
 
     /// The ⌃⌘V popup's list (`ClipboardList.popupSections`).
     func popupSections(filter: ClipboardFilter, query: String) -> [ClipboardList.Section] {
-        ClipboardList.popupSections(entries, filter: filter, query: CaptureLibraryQuery(query), savedCaptures: savedCaptures,
-                                    readsText: CaptureLibraryIndex.shared.readsText, appName: appName)
+        let readsText = CaptureLibraryIndex.shared.readsText
+        let generation = ClipboardSectionsCache.Generation(
+            contentRevision: contentRevision,
+            savedCapturesRevision: savedCapturesRevision,
+            readsText: readsText,
+            dayStart: Calendar.current.startOfDay(for: Date())
+        )
+        let key = ClipboardSectionsCache.QueryKey(
+            filter: filter,
+            query: query,
+            includesSnippets: !query.isEmpty,
+            includesSaved: query.isEmpty,
+            isPopup: true
+        )
+        return sectionsCache.sections(generation: generation, key: key) {
+            ClipboardList.popupSections(entries, filter: filter, query: CaptureLibraryQuery(query), savedCaptures: savedCaptures,
+                                        readsText: readsText, appName: appName)
+        }
     }
 
     /// What the Library's Clipboard page shows, saved clips included; the status bar counts the same.
