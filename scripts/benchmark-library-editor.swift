@@ -16,6 +16,17 @@ import SwiftUI
         print(String(format: "%@ median %.3f ms, p95 %.3f ms", name, ms[ms.count / 2], ms[Int(ceil(0.95 * Double(ms.count))) - 1]))
     }
 
+    static func measure<T>(_ name: String, _ run: () async -> T, check: (T) -> Void) async {
+        var ns: [UInt64] = []
+        for _ in 0...samples {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let result = await run()
+            ns.append(DispatchTime.now().uptimeNanoseconds - start)
+            check(result)
+        }
+        report(name, ns)
+    }
+
     static func measure<T>(_ name: String, _ run: () -> T, check: (T) -> Void) {
         var ns: [UInt64] = []
         for _ in 0...samples {
@@ -202,25 +213,29 @@ import SwiftUI
             }
             let file = home.appendingPathComponent("editor-\(w).png")
             try png(context.makeImage()!).write(to: file)
-            func load() -> AnnotationEditorModel {
+            func load() async -> AnnotationEditorModel {
                 let editor = AnnotationEditorModel()
-                editor.load(url: file, dismiss: EnvironmentValues().dismiss)
+                await editor.load(url: file, dismiss: EnvironmentValues().dismiss)
                 return editor
             }
-            measure("\(w) PNG → editor model ready", load) { model in
-                precondition(model.previewCGImage?.width == 2880 && model.previewCGImage?.height == 1620)
+            // Up to about 32 MP the editor shows full resolution, sharing its pixels with the probe.
+            await measure("\(w) PNG → editor model ready", load) { model in
+                precondition(model.previewCGImage?.width == w && model.previewCGImage?.height == h
+                             && model.pixelBuffer?.image === model.previewCGImage)
                 model.releaseEditorResources()
             }
-            func digest() -> String {
-                let editor = load()
+            func digest() async -> String {
+                let editor = await load()
                 defer { editor.releaseEditorResources() }
                 return SHA256.hash(data: png(editor.previewCGImage!)).map { String(format: "%02x", $0) }.joined()
             }
-            print("Opaque \(w) preview PNG SHA256 \(digest())")
+            let opaqueDigest = await digest()
+            print("Opaque \(w) preview PNG SHA256 \(opaqueDigest)")
             // A single translucent pixel near the end must still select straight-colour scaling.
             context.clear(CGRect(x: w - 2, y: 0, width: 1, height: 1))
             try png(context.makeImage()!).write(to: file)
-            print("Late alpha \(w) preview PNG SHA256 \(digest())")
+            let alphaDigest = await digest()
+            print("Late alpha \(w) preview PNG SHA256 \(alphaDigest)")
             let export = home.appendingPathComponent("export.png")
             let box = AnnoShape(id: AnnoShapeID("benchmark-box"), x: 100, y: 40, kind: .geo(GeoProps()))
             try AnnotationRenderer.render(sourceURL: file, shapes: [box], bindings: [], destinationURL: export, contentType: .png)

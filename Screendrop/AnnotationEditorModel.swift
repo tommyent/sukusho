@@ -41,13 +41,7 @@ final class AnnotationEditorModel {
     /// The untouched image the annotations are rendered on top of. When
     /// re-editing an existing document this is the preserved base image;
     /// otherwise it is the same as `sourceURL`.
-    var baseImageURL: URL? {
-        didSet {
-            imagePixelsPerPoint = baseImageURL
-                .flatMap { CGImageSourceCreateWithURL($0 as CFURL, nil) }
-                .map(AnnotationCanvasExpansion.pixelsPerPoint(of:)) ?? 1
-        }
-    }
+    var baseImageURL: URL?
     /// The sidecar predates v2. Its marks exist only in the display image the
     /// editor loaded as its base, so restoring `.base.png` would erase them.
     private var isLegacyDocument = false
@@ -57,13 +51,21 @@ final class AnnotationEditorModel {
     @ObservationIgnored private(set) var previewCGImage: CGImage? {
         didSet { cachedGrowthFill = nil }
     }
+    /// `previewCGImage` at full resolution, the same bytes, which the window's
+    /// `PixelProbe` reads; nil for a downscaled preview, whose probe decodes its own.
+    @ObservationIgnored private(set) var pixelBuffer: PixelBuffer?
+    /// The Library's thumbnail of the capture, shown while `load` decodes it.
+    private(set) var openingPlaceholder: CGImage?
+    @ObservationIgnored private var loadGeneration = 0
+    /// Between `load` starting and its image landing; `sourceURL` is still nil then.
+    @ObservationIgnored private(set) var isLoading = false
 
     /// How far annotations past the screenshot's edge grow the canvas, in
     /// image pixels, worked out as the export does. It only changes while
     /// nothing is being drawn, dragged or typed, so the canvas doesn't
     /// rescale under the pointer.
     private(set) var canvasExpansion = AnnotationCanvasExpansion()
-    @ObservationIgnored private var imagePixelsPerPoint: CGFloat = 1
+    @ObservationIgnored private(set) var imagePixelsPerPoint: CGFloat = 1
     /// Set for a whole press, from before mouse-down can commit a text
     /// edit (the engine is still idle then) until mouse-up.
     @ObservationIgnored private var isPointerDown = false
@@ -173,8 +175,6 @@ final class AnnotationEditorModel {
     private var croppedInSession = false
     private var ownedCropURLs: Set<URL> = []
 
-    /// Longest-edge cap (in pixels) for the downscaled editing preview.
-    private let previewImageMaxPixelSize: CGFloat = 2880
     @ObservationIgnored private var wallpaperCacheLease: BoundedCGImageCache.Lease?
     @ObservationIgnored private var smartRedactionTask: Task<Void, Never>?
     private var smartRedactionGeneration = UUID()
@@ -272,14 +272,51 @@ final class AnnotationEditorModel {
 
     // MARK: - Loading
 
-    func load(url: URL?, dismiss: DismissAction) {
+    /// Opens `url`. The image is decoded off the main thread; nothing else
+    /// changes until it lands, so a save can't run on a half-loaded editor.
+    func load(url: URL?, dismiss: DismissAction) async {
         idleSaveTask?.cancel()
         cancelSmartRedaction()
         cameraSwitch = AnnotationCameraSwitch()
+        loadGeneration &+= 1
+        let generation = loadGeneration
         guard let url else {
             dismiss()
             return
         }
+        isLoading = true
+
+        let document: AnnotationDocument?
+        let unreadableDocument: Bool
+        do {
+            document = try ScreenshotHistoryStore.shared.loadEditDocument(for: url)
+            unreadableDocument = false
+        } catch {
+            document = nil
+            unreadableDocument = true
+        }
+        let candidateBaseURL = ScreenshotHistoryStore.baseImageURL(for: url)
+        // Background-only and crop-only edits still have a preserved base.
+        // Reopening their composite would bake the previous styling into the
+        // image and apply it again. Legacy v1 shapes remain raster-only.
+        let usesStoredBase = document.map { $0.version >= 2 } ?? false
+            && FileManager.default.fileExists(atPath: candidateBaseURL.path)
+        let renderSourceURL = usesStoredBase ? candidateBaseURL : url
+
+        let placeholder = Task { [weak self] in
+            guard let thumbnail = await CaptureLibraryThumbnails.shared.image(at: url), !Task.isCancelled,
+                  let self, loadGeneration == generation, previewImage == nil else { return }
+            openingPlaceholder = thumbnail
+        }
+        defer { placeholder.cancel() }
+        let downscales = ScreendropPreferences.lowResolutionEditorPreview
+        let image = await Task.detached(priority: .userInitiated) {
+            ScreenshotImageLoader.editorImage(at: renderSourceURL, downscalesLarge: downscales)
+        }.value
+        // Closed, or opened again, while it decoded.
+        guard !Task.isCancelled, loadGeneration == generation else { return }
+        openingPlaceholder = nil
+        isLoading = false
 
         isRestoringHistory = true
         defer { isRestoringHistory = false }
@@ -293,6 +330,8 @@ final class AnnotationEditorModel {
         inspectorEditingDepth = 0
         croppedInSession = false
         lastSaveSucceeded = nil
+        unreadableEditDocument = unreadableDocument
+        isLegacyDocument = document.map { $0.version < 2 } ?? false
 
         wallpaperCacheLease = AnnotationBackgroundRenderer.beginWallpaperUse()
         removeOwnedCropFiles()
@@ -300,27 +339,10 @@ final class AnnotationEditorModel {
         resetZoom()
         sourceURL = url
 
-        let document: AnnotationDocument?
-        do {
-            document = try ScreenshotHistoryStore.shared.loadEditDocument(for: url)
-            unreadableEditDocument = false
-        } catch {
-            document = nil
-            unreadableEditDocument = true
-        }
-        isLegacyDocument = document.map { $0.version < 2 } ?? false
-        let candidateBaseURL = ScreenshotHistoryStore.baseImageURL(for: url)
-        let renderSourceURL: URL
-        // Background-only and crop-only edits still have a preserved base.
-        // Reopening their composite would bake the previous styling into the
-        // image and apply it again. Legacy v1 shapes remain raster-only.
-        if let document, document.version >= 2,
-           FileManager.default.fileExists(atPath: candidateBaseURL.path) {
-            renderSourceURL = candidateBaseURL
+        if usesStoredBase, let document {
             backgroundSettings = document.backgroundSettings
             appliedBackgroundPresetID = nil
         } else {
-            renderSourceURL = url
             let presetStore = AnnotationBackgroundPresetStore.shared
             let activePreset = presetStore.activePreset
             backgroundSettings = document?.backgroundSettings ?? activePreset?.settings ?? AnnotationBackgroundSettings()
@@ -328,9 +350,7 @@ final class AnnotationEditorModel {
         }
 
         baseImageURL = renderSourceURL
-        imageSize = ScreenshotImageLoader.imageSize(at: renderSourceURL) ?? .zero
-        previewImage = makePreviewImage(from: renderSourceURL)
-        previewCGImage = previewImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        showImage(image)
 
         engine.viewport = AnnoViewport(imageFrame: .zero, imageSize: imageSize)
         // Pasted pictures' pixels, before the shapes that show them (sd-eec).
@@ -339,8 +359,7 @@ final class AnnotationEditorModel {
         // Before version 3, shapes were placed on the raw pixel grid, while the page is now the
         // upright image. Move them so a mask still covers what it covered in the saved export.
         if let document, document.version < 3 {
-            let orientation = ScreenshotImageLoader.orientation(at: renderSourceURL)
-            snapshot = snapshot.uprighted(exifOrientation: orientation, uprightSize: imageSize)
+            snapshot = snapshot.uprighted(exifOrientation: image?.orientation ?? 1, uprightSize: imageSize)
         }
         engine.replaceDocument(
             shapes: snapshot.shapes,
@@ -352,7 +371,6 @@ final class AnnotationEditorModel {
         cropPixelRect = cropBounds
         cropDrag = nil
         cropAspect = .freeform
-        RedactionImageProcessor.removeAllCachedPreviewImages()
         errorMessage = unreadableEditDocument ? AnnotationDocumentReadError.unreadable.localizedDescription : nil
         smartRedactionMessage = nil
 
@@ -363,21 +381,27 @@ final class AnnotationEditorModel {
         markSaved()
     }
 
-    private func makePreviewImage(from url: URL) -> NSImage? {
-        if ScreendropPreferences.lowResolutionEditorPreview {
-            // Cap the width, not the longest side, so a tall scrolling capture keeps its detail.
-            let maxPixelSize = previewImageMaxPixelSize * max(1, imageSize.height / max(imageSize.width, 1))
-            isPreviewDownscaled = max(imageSize.width, imageSize.height) > maxPixelSize
-            return ScreenshotImageLoader.downsampledImage(at: url, maxPixelSize: maxPixelSize)
-        } else {
-            isPreviewDownscaled = false
-            return ScreenshotImageLoader.fullResolutionImage(at: url)
-        }
+    /// Shows a decoded base image; nil clears it. Crop and Undo decode theirs
+    /// here, on the main thread, as they always have.
+    private func showImage(_ image: ScreenshotImageLoader.EditorImage?) {
+        imageSize = image?.size ?? .zero
+        imagePixelsPerPoint = image?.pixelsPerPoint ?? 1
+        isPreviewDownscaled = image?.isDownscaled ?? false
+        pixelBuffer = image?.pixels
+        previewCGImage = image?.preview
+        previewImage = image.map { NSImage(cgImage: $0.preview, size: CGSize(width: $0.preview.width, height: $0.preview.height)) }
+    }
+
+    private func decodeImage(at url: URL) -> ScreenshotImageLoader.EditorImage? {
+        ScreenshotImageLoader.editorImage(at: url, downscalesLarge: ScreendropPreferences.lowResolutionEditorPreview)
     }
 
     func releaseEditorResources() {
         idleSaveTask?.cancel()
         idleSaveTask = nil
+        loadGeneration &+= 1
+        openingPlaceholder = nil
+        isLoading = false
         isRestoringHistory = true
         defer { isRestoringHistory = false }
         cancelSmartRedaction()
@@ -387,10 +411,7 @@ final class AnnotationEditorModel {
         savedSnapshot = nil
         sourceURL = nil
         baseImageURL = nil
-        previewImage = nil
-        previewCGImage = nil
-        imageSize = .zero
-        isPreviewDownscaled = false
+        showImage(nil)
         isCropping = false
         cropPixelRect = .zero
         cropDrag = nil
@@ -406,7 +427,6 @@ final class AnnotationEditorModel {
         croppedInSession = false
         engine.release()
         removeOwnedCropFiles()
-        RedactionImageProcessor.removeAllCachedPreviewImages()
     }
 
     private(set) var isCommitting = false
@@ -1339,9 +1359,8 @@ extension AnnotationEditorModel {
         croppedInSession = true
         baseImageURL = result.url
         ownedCropURLs.insert(result.url)
+        showImage(decodeImage(at: result.url))
         imageSize = newImageSize
-        previewImage = makePreviewImage(from: result.url)
-        previewCGImage = previewImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
         engine.viewport = AnnoViewport(imageFrame: engine.viewport.imageFrame, imageSize: imageSize)
         engine.replaceDocument(shapes: cropped.shapes, bindings: cropped.bindings)
 
@@ -1548,9 +1567,8 @@ extension AnnotationEditorModel {
         let imageChanged = baseImageURL != snapshot.baseImageURL || imageSize != snapshot.imageSize
         if imageChanged {
             baseImageURL = snapshot.baseImageURL
+            showImage(snapshot.baseImageURL.flatMap(decodeImage(at:)))
             imageSize = snapshot.imageSize
-            previewImage = snapshot.baseImageURL.flatMap(makePreviewImage(from:))
-            previewCGImage = previewImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
             engine.viewport = AnnoViewport(imageFrame: engine.viewport.imageFrame, imageSize: imageSize)
             cropPixelRect = cropBounds
             resetZoom()

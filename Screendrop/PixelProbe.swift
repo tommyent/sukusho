@@ -32,7 +32,12 @@ final class PixelProbe {
     /// The dock's eyedropper is armed: the next click on the canvas copies
     /// the colour under it instead of drawing.
     var isPicking = false {
-        didSet { if isPicking { isMeasuringTool = false } }
+        didSet {
+            if isPicking {
+                isMeasuringTool = false
+                decodeIfNeeded()
+            }
+        }
     }
     /// The dock's ruler is armed: the pointer shows the distance between edges
     /// under it, and clicks measure between two points, until Escape or another tool.
@@ -40,6 +45,7 @@ final class PixelProbe {
         didSet {
             if isMeasuringTool {
                 isPicking = false
+                decodeIfNeeded()
                 updateMeasureModifiers(NSEvent.modifierFlags, announce: false)
             } else if twoPoint.start != nil {
                 twoPoint = PixelTwoPoint()
@@ -56,25 +62,40 @@ final class PixelProbe {
 
     @ObservationIgnored private var previewID: ObjectIdentifier?
     @ObservationIgnored private var generation = UUID()
+    /// A downscaled preview's file, decoded at full resolution the first time it's needed.
+    @ObservationIgnored private var lazySource: URL?
     @ObservationIgnored private var decodeTask: Task<PixelBuffer?, Never>?
+    /// The last decode, cancelled or not: ImageIO can't stop mid-draw, so the next waits for it.
+    @ObservationIgnored private var previousDecode: Task<PixelBuffer?, Never>?
     @ObservationIgnored private var clearCopied: Task<Void, Never>?
 
     func image(for preview: CGImage?) -> CGImage? {
         previewID == preview.map(ObjectIdentifier.init) ? buffer?.image : nil
     }
 
-    /// Reads the base image at full resolution, off the main thread. Run
-    /// whenever the base image changes: on open, and after a crop or its undo.
-    func load(_ url: URL?, preview: CGImage?) async {
-        let previous = decodeTask
+    /// Follows the editor's base image: on open, and after a crop or its undo.
+    /// `pixels` is the editor's own full-resolution copy of `preview`, shared;
+    /// without one (a giant capture shown downscaled) the probe reads `url`
+    /// itself, off the main thread, only once the pointer is over the image or
+    /// the eyedropper or ruler is armed, so that copy isn't held for nothing.
+    func load(_ url: URL?, preview: CGImage?, pixels: PixelBuffer?, pixelsPerPoint: CGFloat) {
         release()
         previewID = preview.map(ObjectIdentifier.init)
+        self.pixelsPerPoint = pixelsPerPoint
+        guard preview != nil else { return }
+        if let pixels {
+            buffer = pixels
+        } else {
+            lazySource = url
+            if isPicking || isMeasuringTool { decodeIfNeeded() }
+        }
+    }
+
+    private func decodeIfNeeded() {
+        guard buffer == nil, decodeTask == nil, let url = lazySource else { return }
+        let previous = previousDecode
         let expectedGeneration = generation
-        guard let url, preview != nil else { return }
-        pixelsPerPoint = CGImageSourceCreateWithURL(url as CFURL, nil)
-            .map(AnnotationCanvasExpansion.pixelsPerPoint(of:)) ?? 1
         let task = Task.detached(priority: .userInitiated) {
-            // ImageIO cannot interrupt a draw. Don't overlap it with a crop/undo reload.
             _ = await previous?.value
             guard !Task.isCancelled else { return nil as PixelBuffer? }
             return autoreleasepool {
@@ -82,18 +103,21 @@ final class PixelProbe {
             }
         }
         decodeTask = task
-        let decoded = await withTaskCancellationHandler {
-            await task.value
-        } onCancel: { task.cancel() }
-        guard !Task.isCancelled, generation == expectedGeneration else { return }
-        decodeTask = nil
-        buffer = decoded
+        previousDecode = task
+        Task { [weak self] in
+            let decoded = await task.value
+            guard let self, generation == expectedGeneration else { return }
+            decodeTask = nil
+            lazySource = nil // once, even when it fails
+            buffer = decoded
+        }
     }
 
     func release() {
         generation = UUID()
         decodeTask?.cancel()
         decodeTask = nil
+        lazySource = nil
         clearCopied?.cancel()
         clearCopied = nil
         copiedHex = nil
@@ -110,6 +134,7 @@ final class PixelProbe {
     /// Follows the pointer, in canvas points after the camera's unproject;
     /// nil once it leaves the canvas.
     func hover(_ location: CGPoint?, imageFrame: CGRect) {
+        if location.map(imageFrame.contains) == true { decodeIfNeeded() }
         let color = location
             .flatMap { buffer?.pixel(at: $0, imageFrame: imageFrame) }
             .flatMap { buffer?.color(x: $0.x, y: $0.y) }

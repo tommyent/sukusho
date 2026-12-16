@@ -52,22 +52,34 @@ enum AnnotationCanvasExpansion {
         let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)!
         CGImageDestinationAddImage(destination, source, [kCGImagePropertyDPIWidth: 144, kCGImagePropertyDPIHeight: 144] as CFDictionary)
         precondition(CGImageDestinationFinalize(destination))
+        // A full-resolution preview: the probe shares the editor's buffer and decodes nothing.
         let probe = PixelProbe()
-        await probe.load(url, preview: source)
-        precondition(abs(probe.pixelsPerPoint - 2) < 0.01 && probe.buffer != nil)
-        precondition(probe.image(for: source) === probe.buffer?.image)
-        precondition(probe.image(for: sharedImage) == nil)
+        let shared = PixelBuffer(image: source)!
+        probe.load(url, preview: shared.image, pixels: shared, pixelsPerPoint: 2)
+        precondition(probe.pixelsPerPoint == 2 && probe.buffer?.image === shared.image)
+        precondition(probe.image(for: shared.image) === shared.image && probe.image(for: source) == nil)
         probe.release()
-        precondition(probe.buffer == nil && probe.image(for: source) == nil)
+        precondition(probe.buffer == nil && probe.image(for: shared.image) == nil)
 
-        let reload = Task { await probe.load(url, preview: source) }
-        await Task.yield()
-        reload.cancel()
+        // A downscaled preview: the probe reads the file only once the pointer is over the image.
+        let frame = CGRect(x: 0, y: 0, width: 2, height: 2)
+        probe.load(url, preview: source, pixels: nil, pixelsPerPoint: 2)
+        probe.hover(CGPoint(x: 5, y: 5), imageFrame: frame)
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(probe.buffer == nil)
+        probe.hover(CGPoint(x: 1.5, y: 1.5), imageFrame: frame)
+        for _ in 0..<200 where probe.buffer == nil { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(probe.image(for: source) === probe.buffer?.image && probe.buffer?.width == 2)
+
+        // Arming the eyedropper starts it too; a release mid-decode drops the result.
+        probe.load(url, preview: source, pixels: nil, pixelsPerPoint: 2)
+        probe.isPicking = true
         probe.release()
-        await reload.value
+        probe.isPicking = false
+        try await Task.sleep(for: .milliseconds(200))
         precondition(probe.buffer == nil)
         try checkPreviewOrientation()
-        print("PASS: sRGB/P3 readout and profile; image lifetime, rows, stride and ruler; probe load/release/cancellation; preview EXIF 1–8")
+        print("PASS: sRGB/P3 readout and profile; image lifetime, rows, stride and ruler; probe sharing, lazy load and release; preview EXIF 1–8")
     }
 
     static func checkPreviewOrientation() throws {

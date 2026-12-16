@@ -114,11 +114,11 @@ struct HighlighterChecks {
         print("PASS: straight and legacy PNG exports over synthetic text; normal 35% alpha, overlap, 0%/100%, shared canvas-drawing parity")
     }
 
-    static func modelStyles(_ source: URL) throws {
+    static func modelStyles(_ source: URL) async throws {
         AnnotationPresetStore.reset()
         let dismiss = Environment(\.dismiss).wrappedValue
         let model = AnnotationEditorModel()
-        model.load(url: source, dismiss: dismiss)
+        await model.load(url: source, dismiss: dismiss)
         model.selectTool(.freehand); model.setSwatch(.blue); model.setStrokeWidth(6)
         model.setHandDrawn(true)
         model.selectTool(.highlighter)
@@ -135,7 +135,7 @@ struct HighlighterChecks {
         try check(preset.swatch == .green && preset.strokeWidth == 8 && preset.highlighterSwatch?.annotationSwatch == custom
                   && preset.highlighterStrokeWidth == 24, "Separate preset styles did not persist")
 
-        let reopened = AnnotationEditorModel(); reopened.load(url: source, dismiss: dismiss)
+        let reopened = AnnotationEditorModel(); await reopened.load(url: source, dismiss: dismiss)
         reopened.selectTool(.highlighter)
         try check(reopened.selectedSwatch == custom && reopened.strokeWidth == 24, "Reopened marker style was lost")
         reopened.selectTool(.freehand)
@@ -174,7 +174,7 @@ struct HighlighterChecks {
         print("PASS: actual model defaults, independent pen/marker styles, preset reload, selection, next stroke, alpha Undo, Escape and mixed hand-drawn styles")
     }
 
-    static func main() throws {
+    static func main() async throws {
         guard let root = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] else {
             throw Failure(description: "Run through check-highlighter.py with an isolated home")
         }
@@ -186,6 +186,6 @@ struct HighlighterChecks {
         let source = URL(fileURLWithPath: root).appendingPathComponent("synthetic-text.png")
         let image = try fixture(source)
         try exports(source, image: image)
-        try modelStyles(source)
+        try await modelStyles(source)
     }
 }

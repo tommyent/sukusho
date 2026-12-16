@@ -166,14 +166,14 @@ struct IdleSaveChecks {
         try png().write(to: source)
         let sessions = ScreenshotHistoryStore.sessionSnapshotsURL(for: source)
         let unreadable = try unreadableSnapshotFolders(in: sessions)
-        let model = try openImage(source)
+        let model = try await openImage(source)
         model.engine.replaceDocument(shapes: [rect()])
         _ = try await model.commitEdits()
         try check(model.saveStatus == "Saved" && model.sessionSnapshots.count == 1
                   && unreadable.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, "Unreadable snapshots blocked image saving")
         model.releaseEditorResources()
 
-        let failed = try openImage(source), savedBytes = try Data(contentsOf: source)
+        let failed = try await openImage(source), savedBytes = try Data(contentsOf: source)
         let backup = sessions.appendingPathExtension("backup")
         try FileManager.default.moveItem(at: sessions, to: backup)
         try Data([0]).write(to: sessions)
@@ -197,9 +197,9 @@ struct IdleSaveChecks {
         print("PASS image saving ignores unreadable snapshots; actual storage failure reports once across edits, preserves pixels and recovers")
     }
 
-    @MainActor static func openImage(_ url: URL) throws -> AnnotationEditorModel {
+    @MainActor static func openImage(_ url: URL) async throws -> AnnotationEditorModel {
         let model = AnnotationEditorModel()
-        model.load(url: url, dismiss: EnvironmentValues().dismiss)
+        await model.load(url: url, dismiss: EnvironmentValues().dismiss)
         try check(model.errorMessage == nil && model.imageSize.width > 0, "Image fixture didn't load: \(model.errorMessage ?? "empty image")")
         model.updateViewport(imageFrame: CGRect(origin: .zero, size: model.imageSize))
         return model
@@ -212,11 +212,11 @@ struct IdleSaveChecks {
         let captured = try png()
         try captured.write(to: source)
         let store = CaptureSessionSnapshots(directory: ScreenshotHistoryStore.sessionSnapshotsURL(for: source))
-        let untouched = try openImage(source)
+        let untouched = try await openImage(source)
         untouched.releaseEditorResources()
         try check(!FileManager.default.fileExists(atPath: store.directory.path), "Open/close without an edit kept a session")
 
-        let first = try openImage(source)
+        let first = try await openImage(source)
         first.engine.replaceDocument(shapes: [rect()])
         try check(first.sessionSnapshots.count == 1 && first.previousSessionSnapshots.isEmpty, "Image menu repeated this session's Last Opened state")
         _ = try await first.commitEdits()
@@ -224,7 +224,7 @@ struct IdleSaveChecks {
         try check(try store.entries().count == 1, "Edit/close didn't keep exactly one opening state")
         let originalEntry = try store.entries()[0]
 
-        let second = try openImage(source)
+        let second = try await openImage(source)
         try check(second.previousSessionSnapshots == [originalEntry], "Reopening didn't expose the earlier image session")
         second.isCropping = true
         second.cropPixelRect = CGRect(x: 0, y: 0, width: second.imageSize.width / 2, height: second.imageSize.height)
@@ -235,7 +235,7 @@ struct IdleSaveChecks {
         let croppedPixels = try Data(contentsOf: source)
         second.releaseEditorResources()
 
-        let third = try openImage(source)
+        let third = try await openImage(source)
         try check(third.imageSize.width == 100 && third.shapes == croppedShapes, "Cropped opening state was wrong")
         var moved = third.shapes
         moved[0].x += 10
@@ -244,7 +244,7 @@ struct IdleSaveChecks {
         third.releaseEditorResources()
         let croppedEntry = try store.entries()[0]
 
-        let restored = try openImage(source)
+        let restored = try await openImage(source)
         restored.revertToSession(croppedEntry)
         try check(restored.errorMessage == nil && restored.shapes == croppedShapes && restored.imageSize.width == 100,
                   "Session restore lost cropped pixels/marks")
@@ -260,7 +260,7 @@ struct IdleSaveChecks {
         _ = try await restored.commitEdits()
         restored.releaseEditorResources()
         let beforeDedupe = try store.entries()
-        let reopened = try openImage(source)
+        let reopened = try await openImage(source)
         try check(reopened.previousSessionSnapshots == beforeDedupe, "Reopening hid an earlier kept session")
         reopened.engine.replaceDocument(shapes: croppedShapes)
         _ = try await reopened.commitEdits()
@@ -283,7 +283,7 @@ struct IdleSaveChecks {
         let imageID = model.engine.insertImage(asset, assetID: "session-picture")
         _ = try await model.commitEdits()
         model.releaseEditorResources()
-        let withPicture = try openImage(source)
+        let withPicture = try await openImage(source)
         let pictureShapes = withPicture.shapes
         withPicture.engine.replaceDocument(shapes: [rect(x: 30)])
         _ = try await withPicture.commitEdits()
@@ -296,7 +296,7 @@ struct IdleSaveChecks {
             _ = try store.keep(document: Data("filler-\(index)".utf8), baseImage: source,
                                openedAt: pictureEntry.openedAt.addingTimeInterval(Double(index + 1)))
         }
-        let current = try openImage(source)
+        let current = try await openImage(source)
         try check(current.engine.imageAssets["session-picture"] == nil, "Picture fixture already had the missing asset")
         current.revertToSession(pictureEntry)
         try check(current.errorMessage == nil && current.shapes == pictureShapes && current.shapes.contains(where: { $0.id == imageID })
@@ -309,7 +309,7 @@ struct IdleSaveChecks {
         let document = try ScreenshotHistoryStore.shared.loadEditDocument(for: source)
         try check(document?.images["session-picture"] == asset.data, "Save dropped restored picture bytes")
         current.releaseEditorResources()
-        let reopened = try openImage(source)
+        let reopened = try await openImage(source)
         try check(reopened.shapes == pictureShapes && reopened.engine.imageAssets["session-picture"] != nil, "Saved picture restore didn't reopen")
         reopened.releaseEditorResources()
         print("PASS restoring an entry pruned by the same edit: owned crop pixels, Undo/Redo, missing pasted picture assets, save/reopen")

@@ -31,14 +31,49 @@ enum ScreenshotImageLoader {
         return NSImage(cgImage: image, size: CGSize(width: image.width, height: image.height))
     }
 
-    /// Decodes the image at its native pixel resolution. Used when the
-    /// low-resolution editing preview preference is disabled.
-    static func fullResolutionImage(at url: URL) -> NSImage? {
-        guard let cgImage = uprightImage(at: url) else {
-            return nil
-        }
+    /// Captures up to this many pixels open at full resolution in the editor, whose
+    /// eyedropper, ruler and loupes then read the same bytes the canvas shows. About
+    /// 32 MP: a 5K or 3420 px Retina screenshot fits; tall scrolling captures don't.
+    nonisolated static let editorFullResolutionPixelLimit = 32_000_000
+    /// The width a larger capture's editing preview is cut to, when the
+    /// low-resolution preview preference is on.
+    nonisolated static let editorPreviewMaxWidth: CGFloat = 2880
 
-        return NSImage(cgImage: cgImage, size: CGSize(width: cgImage.width, height: cgImage.height))
+    /// A screenshot decoded once for the editor, off the main thread.
+    nonisolated struct EditorImage: Sendable {
+        /// Upright, in pixels.
+        let size: CGSize
+        let pixelsPerPoint: CGFloat
+        let orientation: Int
+        /// What the canvas draws.
+        let preview: CGImage
+        /// Full resolution, sharing `preview`'s bytes; nil when `preview` is downscaled.
+        let pixels: PixelBuffer?
+        var isDownscaled: Bool { pixels == nil }
+    }
+
+    /// Decodes `url` once, upright. A capture over `pixelLimit` is cut to
+    /// `editorPreviewMaxWidth` wide when `downscalesLarge` is on and that makes it
+    /// smaller; everything else is shown at full resolution.
+    nonisolated static func editorImage(at url: URL, downscalesLarge: Bool,
+                                        pixelLimit: Int = editorFullResolutionPixelLimit) -> EditorImage? {
+        autoreleasepool {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
+                  let upright = UprightImageDecoder.decode(source),
+                  let pixels = PixelBuffer(image: upright) else { return nil }
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, sourceOptions) as? [CFString: Any]
+            let orientation = properties?[kCGImagePropertyOrientation] as? Int ?? 1
+            let size = CGSize(width: pixels.width, height: pixels.height)
+            var preview = pixels.image
+            if downscalesLarge, pixels.width * pixels.height > pixelLimit {
+                // Cap the width, not the longest side, so a tall scrolling capture keeps its detail.
+                let maxPixelSize = editorPreviewMaxWidth * max(1, size.height / max(size.width, 1))
+                preview = pixels.resized(maxPixelSize: maxPixelSize) ?? preview
+            }
+            return EditorImage(size: size, pixelsPerPoint: AnnotationCanvasExpansion.pixelsPerPoint(of: source),
+                               orientation: orientation, preview: preview,
+                               pixels: preview === pixels.image ? pixels : nil)
+        }
     }
 
     /// Decodes the image at its native pixel resolution with its EXIF
@@ -50,15 +85,6 @@ enum ScreenshotImageLoader {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
         else { return nil }
         return UprightImageDecoder.decode(source)
-    }
-
-    /// The image's EXIF orientation, 1 when it has none.
-    static func orientation(at url: URL) -> Int {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, sourceOptions) as? [CFString: Any] else {
-            return 1
-        }
-        return properties[kCGImagePropertyOrientation] as? Int ?? 1
     }
 
     /// Renders an app icon into a single 2× bitmap (`pointSize * 2` px) so raw `.icns` containers don't stay in RAM.
@@ -90,7 +116,7 @@ enum ScreenshotImageLoader {
         return NSImage(cgImage: cgImage, size: NSSize(width: pointSize, height: pointSize))
     }
 
-    private static var sourceOptions: CFDictionary {
+    nonisolated private static var sourceOptions: CFDictionary {
         [kCGImageSourceShouldCache: false] as CFDictionary
     }
 }

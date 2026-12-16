@@ -314,8 +314,8 @@ enum ScreendropPreferences {
         return UserDefaults.standard.bool(forKey: previewCloseAfterDraggingKey)
     }
 
-    /// Whether the annotation editor displays a downscaled preview of the
-    /// screenshot to reduce memory usage. This only affects the on-screen
+    /// Whether the annotation editor displays a downscaled preview of a
+    /// capture over about 32 MP to reduce memory usage. This only affects the on-screen
     /// editing preview - exported images are always rendered at full
     /// resolution. Defaults to on.
     static var lowResolutionEditorPreview: Bool {

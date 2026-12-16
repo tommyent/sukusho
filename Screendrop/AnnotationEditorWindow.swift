@@ -148,7 +148,7 @@ private struct AnnotationEditorContent: View {
             .task(id: url) {
                 historyID = url.flatMap { ScreenshotHistoryStore.shared.item(for: $0)?.id }
                 clearInspectorFocus()
-                model.load(url: url, dismiss: dismissWindow)
+                await model.load(url: url, dismiss: dismissWindow)
             }
             .onAppear {
                 Task { await wallpaperStore.reload() }
@@ -223,9 +223,10 @@ private struct AnnotationEditorContent: View {
             .onChange(of: model.saveAsRequest) { _, _ in saveAs() }
             .onChange(of: model.saveRequest) { _, _ in saveEdits() }
             // The pixels under the pointer come from the base image, so they
-            // are read again whenever a crop or its undo replaces it.
+            // follow it whenever a crop or its undo replaces it.
             .task(id: model.previewCGImage.map(ObjectIdentifier.init)) {
-                await probe.load(model.baseImageURL, preview: model.previewCGImage)
+                probe.load(model.baseImageURL, preview: model.previewCGImage,
+                           pixels: model.pixelBuffer, pixelsPerPoint: model.imagePixelsPerPoint)
             }
             .background(AnnotationKeyCommandHandler(
                 isEnabled: { !model.isBlockingCommit },
@@ -484,6 +485,15 @@ private struct AnnotationEditorContent: View {
                 // URL replayed by macOS window restoration) should never sit
                 // behind an unexplained spinner with no way out.
                 AnnotationLoadFailureView(message: errorMessage, onClose: closeAfterLoadFailure)
+            } else if let placeholder = model.openingPlaceholder {
+                // The Library's thumbnail, stretched, until the decode lands.
+                Image(decorative: placeholder, scale: 1)
+                    .resizable()
+                    .interpolation(.medium)
+                    .aspectRatio(contentMode: .fit)
+                    // The canvas's own fit insets, so the image lands where the thumbnail was.
+                    .padding(.horizontal, 34)
+                    .padding(.vertical, 28)
             } else {
                 ProgressView()
                     .controlSize(.large)
@@ -754,6 +764,8 @@ private struct AnnotationEditorContent: View {
     /// it is saved, and the optimized copy takes its place in the background.
     private func copyAndFinishEditing(original: Bool = false) {
         clearInspectorFocus()
+        // Still decoding: there's nothing to copy yet, and the window stays.
+        guard !model.isLoading else { return }
         guard let sourceURL = model.sourceURL else {
             model.releaseEditorResources()
             dismissWindow()
