@@ -54,6 +54,9 @@ final class AnnotationEditorModel {
     /// `previewCGImage` at full resolution, the same bytes, which the window's
     /// `PixelProbe` reads; nil for a downscaled preview, whose probe decodes its own.
     @ObservationIgnored private(set) var pixelBuffer: PixelBuffer?
+    /// Where `previewCGImage`'s bytes live. The canvas shows it as its layer's contents, so Core
+    /// Animation keeps no copy, and it is volatile while no window showing it is on screen.
+    @ObservationIgnored private(set) var previewSurface: PurgeableIOSurface?
     /// The Library's thumbnail of the capture, shown while `load` decodes it.
     private(set) var openingPlaceholder: CGImage?
     @ObservationIgnored private var loadGeneration = 0
@@ -383,6 +386,7 @@ final class AnnotationEditorModel {
         imagePixelsPerPoint = image?.pixelsPerPoint ?? 1
         isPreviewDownscaled = image?.isDownscaled ?? false
         pixelBuffer = image?.pixels
+        previewSurface = image?.surface
         previewCGImage = image?.preview
         previewImage = image.map { NSImage(cgImage: $0.preview, size: CGSize(width: $0.preview.width, height: $0.preview.height)) }
     }

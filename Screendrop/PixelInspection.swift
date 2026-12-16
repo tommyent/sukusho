@@ -1,7 +1,9 @@
 import Accelerate
 import CoreGraphics
+import CoreVideo
 import Darwin
 import Foundation
+import IOSurface
 
 /// One pixel's colour in sRGB, 0–255 per channel, alpha straight (not
 /// premultiplied). The editor shows and copies the one under the pointer.
@@ -15,14 +17,172 @@ nonisolated struct PixelColor: Hashable, Sendable {
     var hex: String { String(format: "#%02X%02X%02X", red, green, blue) }
 }
 
+/// Pixels in an IOSurface, 8-bit BGRA with premultiplied alpha, tagged with their colour space. Core Animation shows
+/// one as a layer's contents (`IOSurfaceLayerView`) without a copy of its own, and while no window showing it is on
+/// screen it is volatile, so the kernel may take its pages back (REPORT-perf-diag 2.3: 47.0 MB as a `CGImage`
+/// against 30.3 MB as a surface, 15.0 MB hidden and volatile).
+nonisolated final class PurgeableIOSurface: @unchecked Sendable {
+    static let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
+        | CGBitmapInfo.byteOrder32Little.rawValue)
+    /// Metal's texture limit: a larger surface can't be a layer's contents, so it is shown as a `CGImage`.
+    static let maxDisplayableSide = 16384
+
+    let surface: IOSurfaceRef
+    let width: Int
+    let height: Int
+    /// IOSurface pads rows (to 64 or 128 bytes), so never assume `width * 4`.
+    let bytesPerRow: Int
+    let colorSpace: CGColorSpace
+    /// The surface's own bytes as a `CGImage`, for code that reads pixels (redaction, loupe, eyedropper). Give it
+    /// to a layer and Core Animation copies it, which is what this type is for avoiding.
+    let image: CGImage
+    var isDisplayable: Bool { max(width, height) <= Self.maxDisplayableSide }
+
+    private let lock = NSLock()
+    private var visibleHolders = 0
+    private var refillPixels: (@Sendable (PurgeableIOSurface) -> Bool)?
+
+    init?(width: Int, height: Int, colorSpace: CGColorSpace) {
+        guard width > 0, height > 0, let surface = IOSurfaceCreate([
+            kIOSurfaceWidth: width, kIOSurfaceHeight: height, kIOSurfaceBytesPerElement: 4,
+            kIOSurfacePixelFormat: kCVPixelFormatType_32BGRA
+        ] as CFDictionary) else { return nil }
+        // Core Animation reads the space from here: without it a Display P3 capture would be shown as sRGB.
+        if let list = colorSpace.copyPropertyList() { IOSurfaceSetValue(surface, kIOSurfaceColorSpace, list) }
+        if let icc = colorSpace.copyICCData() { IOSurfaceSetValue(surface, kIOSurfaceICCProfile, icc) }
+        let bytesPerRow = IOSurfaceGetBytesPerRow(surface)
+        guard let image = Self.directImage(of: surface, width: width, height: height, bytesPerRow: bytesPerRow,
+                                           colorSpace: colorSpace) else { return nil }
+        self.surface = surface
+        self.width = width
+        self.height = height
+        self.bytesPerRow = bytesPerRow
+        self.colorSpace = colorSpace
+        self.image = image
+    }
+
+    /// `image`'s pixels in a surface of its size and colour space (sRGB for one that isn't RGB).
+    convenience init?(copying image: CGImage) {
+        self.init(width: image.width, height: image.height,
+                  colorSpace: image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!)
+        guard fill(with: image) else { return nil }
+    }
+
+    /// Puts the pixels back after the kernel purged them, into this same surface; false when it can't.
+    var refill: (@Sendable (PurgeableIOSurface) -> Bool)? {
+        get { lock.withLock { refillPixels } }
+        set { lock.withLock { refillPixels = newValue } }
+    }
+
+    /// The base address, locked for the call. Rows are `bytesPerRow` apart.
+    func withBytes<R>(readOnly: Bool = true, _ body: (UnsafeMutableRawPointer) throws -> R) rethrows -> R {
+        let options: IOSurfaceLockOptions = readOnly ? .readOnly : []
+        IOSurfaceLock(surface, options, nil)
+        defer { IOSurfaceUnlock(surface, options, nil) }
+        return try body(IOSurfaceGetBaseAddress(surface))
+    }
+
+    /// Writes `image` into the surface in the surface's colour space: vImage at the same size (no CoreGraphics
+    /// colour-conversion cache), else a scaled draw.
+    @discardableResult
+    func fill(with image: CGImage) -> Bool {
+        withBytes(readOnly: false) { base in
+            if image.width == width, image.height == height {
+                guard var format = vImage_CGImageFormat(bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: colorSpace,
+                    bitmapInfo: Self.bitmapInfo, renderingIntent: .defaultIntent) else { return false }
+                var destination = vImage_Buffer(data: base, height: vImagePixelCount(height),
+                    width: vImagePixelCount(width), rowBytes: bytesPerRow)
+                return vImageBuffer_InitWithCGImage(&destination, &format, nil, image,
+                    vImage_Flags(kvImageNoAllocate)) == kvImageNoError
+            }
+            guard let context = CGContext(data: base, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: Self.bitmapInfo.rawValue) else { return false }
+            context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+    }
+
+    /// `IOSurfaceSetPurgeable`'s states, as IOSurfaceTypes.h numbers them.
+    static let nonVolatile: UInt32 = 0, volatile: UInt32 = 1, empty: UInt32 = 2, keepCurrent: UInt32 = 3
+
+    /// The kernel may take the pages back; `makeNonVolatile()` says whether it did.
+    func makeVolatile() { setPurgeable(Self.volatile) }
+
+    /// True when the pixels are intact, false when the kernel purged them (they must be decoded again).
+    @discardableResult
+    func makeNonVolatile() -> Bool { setPurgeable(Self.nonVolatile) != Self.empty }
+
+    /// Sets a state and returns the one before it.
+    @discardableResult
+    func setPurgeable(_ state: UInt32) -> UInt32 {
+        var old: UInt32 = 0
+        IOSurfaceSetPurgeable(surface, state, &old)
+        return old
+    }
+
+    /// A window showing the surface came on screen. The first makes it non-volatile and, when the kernel purged it
+    /// meanwhile, refills it in place. True when the pixels changed, so a layer showing them must take them again.
+    @discardableResult
+    func holderBecameVisible() -> Bool {
+        lock.withLock {
+            visibleHolders += 1
+            guard visibleHolders == 1, !makeNonVolatile() else { return false }
+            _ = refillPixels?(self)
+            return true
+        }
+    }
+
+    /// A window showing the surface left the screen or was covered; the last one makes it volatile.
+    func holderBecameHidden() {
+        lock.withLock {
+            guard visibleHolders > 0 else { return }
+            visibleHolders -= 1
+            if visibleHolders == 0 { makeVolatile() }
+        }
+    }
+
+    var visibleHolderCount: Int { lock.withLock { visibleHolders } }
+
+    /// A `CGImage` that reads the surface's memory in place, locked while CoreGraphics reads it. It retains the
+    /// IOSurface, not this object, so `image` makes no cycle.
+    private static func directImage(of surface: IOSurfaceRef, width: Int, height: Int, bytesPerRow: Int,
+                                    colorSpace: CGColorSpace) -> CGImage? {
+        var callbacks = CGDataProviderDirectCallbacks(
+            version: 0,
+            getBytePointer: { info in
+                let surface = Unmanaged<IOSurfaceRef>.fromOpaque(info!).takeUnretainedValue()
+                IOSurfaceLock(surface, .readOnly, nil)
+                return UnsafeRawPointer(IOSurfaceGetBaseAddress(surface))
+            },
+            releaseBytePointer: { info, _ in
+                IOSurfaceUnlock(Unmanaged<IOSurfaceRef>.fromOpaque(info!).takeUnretainedValue(), .readOnly, nil)
+            },
+            getBytesAtPosition: nil,
+            releaseInfo: { info in Unmanaged<IOSurfaceRef>.fromOpaque(info!).release() }
+        )
+        let info = Unmanaged.passRetained(surface).toOpaque()
+        guard let provider = CGDataProvider(directInfo: info, size: off_t(bytesPerRow * height),
+                                            callbacks: &callbacks) else {
+            Unmanaged<IOSurfaceRef>.fromOpaque(info).release()
+            return nil
+        }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: bitmapInfo, provider: provider,
+            decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+}
+
 /// A screenshot's pixels at full resolution, read once per base image: the
 /// editor's preview may be downscaled, so it can't give exact colours.
-/// The loupe and readout share one immutable bitmap, row 0 at the top.
+/// The canvas, loupe and readout share one immutable surface, row 0 at the top.
 nonisolated struct PixelBuffer: Sendable {
     let width: Int
     let height: Int
-    let image: CGImage
-    private let bytes: Data
+    /// The pixels, which the editor's canvas shows as they are (`IOSurfaceLayerView`).
+    let surface: PurgeableIOSurface
+    var image: CGImage { surface.image }
     private let colorSpace: CGColorSpace
     private let isSRGB: Bool
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -53,30 +213,18 @@ nonisolated struct PixelBuffer: Sendable {
     }
 
     private init?(image: CGImage, space: CGColorSpace) {
-        let width = image.width, height = image.height
-        guard width > 0, height > 0 else { return nil }
-        var bytes = Self.storage(count: width * height * 4)
-        guard var format = vImage_CGImageFormat(bitsPerComponent: 8, bitsPerPixel: 32,
-            colorSpace: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-            renderingIntent: .defaultIntent) else { return nil }
-        // CGContextDrawImage keeps full-resolution RIP buffers in its colour-conversion cache.
-        let drawn = bytes.withUnsafeMutableBytes { raw -> Bool in
-            var destination = vImage_Buffer(data: raw.baseAddress, height: vImagePixelCount(height),
-                width: vImagePixelCount(width), rowBytes: width * 4)
-            return vImageBuffer_InitWithCGImage(&destination, &format, nil, image,
-                vImage_Flags(kvImageNoAllocate)) == kvImageNoError
-        }
-        guard drawn, let provider = CGDataProvider(data: bytes as CFData),
-              let sharedImage = CGImage(width: width, height: height, bitsPerComponent: 8,
-                bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
-        self.width = width
-        self.height = height
-        self.bytes = bytes
-        self.image = sharedImage
-        self.colorSpace = space
-        self.isSRGB = CFEqual(space, Self.sRGB)
+        guard let surface = PurgeableIOSurface(width: image.width, height: image.height, colorSpace: space),
+              surface.fill(with: image) else { return nil }
+        self.init(surface: surface)
+    }
+
+    /// Pixels already in a surface, read in its colour space.
+    init(surface: PurgeableIOSurface) {
+        width = surface.width
+        height = surface.height
+        self.surface = surface
+        colorSpace = surface.colorSpace
+        isSRGB = CFEqual(surface.colorSpace, Self.sRGB)
     }
 
     /// Resize in the source profile without populating CoreGraphics' RIP cache.
@@ -85,48 +233,56 @@ nonisolated struct PixelBuffer: Sendable {
         let w = max(1, Int((CGFloat(width) * scale).rounded()))
         let h = max(1, Int((CGFloat(height) * scale).rounded()))
         if w == width && h == height { return image }
-        let hasTransparency = stride(from: 3, to: bytes.count, by: 4).contains { bytes[$0] != 255 }
-        var sourceBytes = bytes
-        if hasTransparency {
-            // Lanczos can overshoot premultiplied channels; scale straight colour, then premultiply.
-            sourceBytes = Self.storage(count: bytes.count)
-            let error = sourceBytes.withUnsafeMutableBytes { raw in
-                bytes.copyBytes(to: raw)
-                var buffer = vImage_Buffer(data: raw.baseAddress!, height: vImagePixelCount(height),
-                    width: vImagePixelCount(width), rowBytes: width * 4)
-                return vImageUnpremultiplyData_RGBA8888(&buffer, &buffer, vImage_Flags(kvImageNoFlags))
-            }
-            guard error == kvImageNoError else { return nil }
-        }
+        let rowBytes = surface.bytesPerRow
         var output = Self.storage(count: w * h * 4)
-        let error = sourceBytes.withUnsafeBytes { source in
-            output.withUnsafeMutableBytes { destination in
-                var input = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: source.baseAddress!),
-                    height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width * 4)
-                var result = vImage_Buffer(data: destination.baseAddress!, height: vImagePixelCount(h),
-                    width: vImagePixelCount(w), rowBytes: w * 4)
-                let error = vImageScale_ARGB8888(&input, &result, nil, vImage_Flags(kvImageHighQualityResampling))
-                guard error == kvImageNoError, hasTransparency else { return error }
-                return vImagePremultiplyData_RGBA8888(&result, &result, vImage_Flags(kvImageNoFlags))
+        let error = surface.withBytes { base -> vImage_Error in
+            let hasTransparency = (0..<height).contains { y in
+                let row = base.advanced(by: y * rowBytes).assumingMemoryBound(to: UInt8.self)
+                return stride(from: 3, to: width * 4, by: 4).contains { row[$0] != 255 }
+            }
+            var straight = hasTransparency ? Self.storage(count: rowBytes * height) : Data()
+            return straight.withUnsafeMutableBytes { (copy: UnsafeMutableRawBufferPointer) -> vImage_Error in
+                var input = vImage_Buffer(data: base, height: vImagePixelCount(height),
+                    width: vImagePixelCount(width), rowBytes: rowBytes)
+                if hasTransparency {
+                    // Lanczos can overshoot premultiplied channels; scale straight colour, then premultiply.
+                    // The RGBA8888 calls take alpha last and the colour channels in any order, BGRA's included.
+                    copy.copyMemory(from: UnsafeRawBufferPointer(start: base, count: rowBytes * height))
+                    input.data = copy.baseAddress
+                    let error = vImageUnpremultiplyData_RGBA8888(&input, &input, vImage_Flags(kvImageNoFlags))
+                    guard error == kvImageNoError else { return error }
+                }
+                return output.withUnsafeMutableBytes { destination in
+                    var result = vImage_Buffer(data: destination.baseAddress!, height: vImagePixelCount(h),
+                        width: vImagePixelCount(w), rowBytes: w * 4)
+                    let error = vImageScale_ARGB8888(&input, &result, nil, vImage_Flags(kvImageHighQualityResampling))
+                    guard error == kvImageNoError, hasTransparency else { return error }
+                    return vImagePremultiplyData_RGBA8888(&result, &result, vImage_Flags(kvImageNoFlags))
+                }
             }
         }
         guard error == kvImageNoError, let provider = CGDataProvider(data: output as CFData) else { return nil }
         return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
-            bytesPerRow: w * 4, space: colorSpace,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            bytesPerRow: w * 4, space: colorSpace, bitmapInfo: PurgeableIOSurface.bitmapInfo,
             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     /// The pixel at `x`, `y` (0,0 top left), nil outside the image.
     func color(x: Int, y: Int) -> PixelColor? {
         guard (0..<width).contains(x), (0..<height).contains(y) else { return nil }
-        let i = (y * width + x) * 4
-        let alpha = bytes[i + 3]
+        return surface.withBytes { color(x: x, y: y, base: $0) }
+    }
+
+    /// `color(x:y:)` inside a lock the caller holds, for walks that read many pixels.
+    private func color(x: Int, y: Int, base: UnsafeMutableRawPointer) -> PixelColor {
+        // BGRA in memory: blue, green, red, alpha.
+        let pixel = base.advanced(by: y * surface.bytesPerRow + x * 4).assumingMemoryBound(to: UInt8.self)
+        let alpha = pixel[3]
         func straight(_ value: UInt8) -> UInt8 {
             guard alpha > 0, alpha < 255 else { return alpha == 0 ? 0 : value }
             return UInt8(min(255, (Double(value) * 255 / Double(alpha)).rounded()))
         }
-        let native = PixelColor(red: straight(bytes[i]), green: straight(bytes[i + 1]), blue: straight(bytes[i + 2]), alpha: alpha)
+        let native = PixelColor(red: straight(pixel[2]), green: straight(pixel[1]), blue: straight(pixel[0]), alpha: alpha)
         guard !isSRGB, let converted = CGColor(colorSpace: colorSpace, components: [
             CGFloat(native.red) / 255, CGFloat(native.green) / 255,
             CGFloat(native.blue) / 255, CGFloat(alpha) / 255
@@ -166,11 +322,12 @@ nonisolated struct PixelBuffer: Sendable {
                       .span(x: 0, y: y, includingBorder: includingBorder, sensitivity: sensitivity) else { return nil }
             return (horizontal.horizontal, vertical.vertical)
         }
+        return surface.withBytes { base in
         func run(_ step: (Int) -> (x: Int, y: Int), limit: Int, from start: Int) -> ClosedRange<Int> {
             func pixel(_ i: Int) -> PixelColor? {
                 guard (0..<limit).contains(i) else { return nil }
                 let p = step(i)
-                return color(x: p.x, y: p.y)
+                return color(x: p.x, y: p.y, base: base)
             }
             func end(_ direction: Int) -> Int {
                 var position = start
@@ -189,6 +346,7 @@ nonisolated struct PixelBuffer: Sendable {
             run({ ($0, y) }, limit: width, from: x),
             run({ (x, $0) }, limit: height, from: y)
         )
+        }
     }
 
     /// Whether an edge follows `pixel(0)`, the last pixel walked; `pixel(n)`

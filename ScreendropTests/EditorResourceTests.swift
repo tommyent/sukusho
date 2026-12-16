@@ -80,7 +80,7 @@ struct EditorResourceTests {
         let lease = cache.beginUse()
         let generation = cache.generation
         let big = image(64)
-        var first: (image: CGImage, hold: BoundedCGImageCache.Hold)? = cache.insertHeld(big, for: "first", generation: generation)
+        var first: (image: CGImage, surface: PurgeableIOSurface?, hold: BoundedCGImageCache.Hold)? = cache.insertHeld(big, for: "first", generation: generation)
         let second = cache.insertHeld(image(64), for: "second", generation: generation)
         #expect(first?.image === big && cache.image(for: "first") === big, "a held image over the byte limit is cached")
         #expect(cache.image(for: "second") === second.image, "a second held image doesn't evict the first")
@@ -103,7 +103,7 @@ struct EditorResourceTests {
         let stale = cache.insertHeld(sample, for: "stale", generation: generation &+ 1)
         #expect(stale.image === sample && cache.image(for: "stale") == nil,
                 "a decode from before a release is shown but not cached")
-        var fresh: (image: CGImage, hold: BoundedCGImageCache.Hold)? = cache.insertHeld(big, for: "stale", generation: generation)
+        var fresh: (image: CGImage, surface: PurgeableIOSurface?, hold: BoundedCGImageCache.Hold)? = cache.insertHeld(big, for: "stale", generation: generation)
         #expect(cache.image(for: "stale") === big)
         fresh = nil
         #expect(cache.image(for: "stale") == nil,

@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import CoreGraphics
 import ImageIO
 
 enum ScreenshotImageLoader {
@@ -49,17 +50,21 @@ enum ScreenshotImageLoader {
         let size: CGSize
         let pixelsPerPoint: CGFloat
         let orientation: Int
-        /// What the canvas draws.
-        let preview: CGImage
-        /// Full resolution, sharing `preview`'s bytes; nil when `preview` is downscaled.
+        /// What the canvas shows, as its layer's contents.
+        let surface: PurgeableIOSurface
+        /// Full resolution, sharing `surface`; nil when the preview is downscaled.
         let pixels: PixelBuffer?
+        /// `surface`'s bytes, for code that reads pixels.
+        var preview: CGImage { surface.image }
         var isDownscaled: Bool { pixels == nil }
     }
 
     /// Decodes `url` once, upright. A capture wider than `maxFullResolutionWidth` OR over
     /// `pixelLimit` pixels (and wider than `editorPreviewMaxWidth`) is cut to `editorPreviewMaxWidth`
     /// wide when `downscalesLarge` is on; everything else is shown at full resolution and shares
-    /// one `PixelBuffer` between the canvas and `PixelProbe`.
+    /// one `PixelBuffer` between the canvas and `PixelProbe`. Either way the pixels land in one
+    /// purgeable surface, which the kernel may take back while no window shows them and which is
+    /// decoded again in place when it did.
     nonisolated static func editorImage(
         at url: URL,
         downscalesLarge: Bool,
@@ -67,24 +72,67 @@ enum ScreenshotImageLoader {
         pixelLimit: Int = editorFullResolutionPixelLimit
     ) -> EditorImage? {
         autoreleasepool {
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
-                  let upright = UprightImageDecoder.decode(source),
-                  let pixels = PixelBuffer(image: upright) else { return nil }
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, sourceOptions) as? [CFString: Any]
             let orientation = properties?[kCGImagePropertyOrientation] as? Int ?? 1
-            let size = CGSize(width: pixels.width, height: pixels.height)
-            var preview = pixels.image
-            let exceedsThreshold = CGFloat(pixels.width) > maxFullResolutionWidth
-                || pixels.width * pixels.height > pixelLimit
-            if downscalesLarge, exceedsThreshold, CGFloat(pixels.width) > editorPreviewMaxWidth {
+            let pixelsPerPoint = AnnotationCanvasExpansion.pixelsPerPoint(of: source)
+            // The header first: a giant capture is drawn straight to the preview's size and never
+            // held at full resolution by the app (ImageIO's own decode is freed as it returns).
+            if downscalesLarge, let size = uprightSize(properties, orientation: orientation),
+               size.width > maxFullResolutionWidth || Int(size.width) * Int(size.height) > pixelLimit,
+               size.width > editorPreviewMaxWidth {
                 // Cap the width, not the longest side, so a tall capture keeps its vertical detail.
-                let maxPixelSize = editorPreviewMaxWidth * max(1, size.height / max(size.width, 1))
-                preview = pixels.resized(maxPixelSize: maxPixelSize) ?? preview
+                let preview = CGSize(width: editorPreviewMaxWidth,
+                                     height: max(1, (size.height * editorPreviewMaxWidth / size.width).rounded()))
+                guard let surface = previewSurface(source, size: preview, orientation: orientation) else { return nil }
+                surface.refill = { surface in
+                    guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return false }
+                    return drawPreview(source, orientation: orientation, into: surface)
+                }
+                return EditorImage(size: size, pixelsPerPoint: pixelsPerPoint, orientation: orientation,
+                                   surface: surface, pixels: nil)
             }
-            return EditorImage(size: size, pixelsPerPoint: AnnotationCanvasExpansion.pixelsPerPoint(of: source),
-                               orientation: orientation, preview: preview,
-                               pixels: preview === pixels.image ? pixels : nil)
+            guard let upright = UprightImageDecoder.decode(source),
+                  let pixels = PixelBuffer(image: upright) else { return nil }
+            pixels.surface.refill = { surface in uprightImage(at: url).map(surface.fill(with:)) ?? false }
+            return EditorImage(size: CGSize(width: pixels.width, height: pixels.height), pixelsPerPoint: pixelsPerPoint,
+                               orientation: orientation, surface: pixels.surface, pixels: pixels)
         }
+    }
+
+    /// Width and height upright, from the header; nil without them.
+    nonisolated private static func uprightSize(_ properties: [CFString: Any]?, orientation: Int) -> CGSize? {
+        guard let width = properties?[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties?[kCGImagePropertyPixelHeight] as? Int, width > 0, height > 0 else { return nil }
+        // Orientations 5-8 turn the image a quarter turn, so upright it's transposed.
+        return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+    }
+
+    nonisolated private static func previewSurface(_ source: CGImageSource, size: CGSize,
+                                                   orientation: Int) -> PurgeableIOSurface? {
+        guard let lazy = CGImageSourceCreateImageAtIndex(source, 0, sourceOptions),
+              let surface = PurgeableIOSurface(width: Int(size.width), height: Int(size.height),
+                  colorSpace: lazy.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
+                      ?? CGColorSpace(name: CGColorSpace.sRGB)!),
+              drawPreview(source, orientation: orientation, into: surface) else { return nil }
+        return surface
+    }
+
+    /// One scaled draw of the lazy, uncached image into the surface, in the image's own colour
+    /// space, so there's no conversion for CoreGraphics to cache (measured: 272–309 MB peak and
+    /// nothing left after, against 383 MB for ImageIO's thumbnail copied in). A turned image
+    /// goes through ImageIO's thumbnail, which is how it applies the orientation.
+    nonisolated private static func drawPreview(_ source: CGImageSource, orientation: Int,
+                                                into surface: PurgeableIOSurface) -> Bool {
+        let image = orientation == 1
+            ? CGImageSourceCreateImageAtIndex(source, 0, sourceOptions)
+            : CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceShouldCache: false,
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(surface.width, surface.height)
+            ] as CFDictionary)
+        return image.map(surface.fill(with:)) ?? false
     }
 
     /// Decodes the image at its native pixel resolution with its EXIF

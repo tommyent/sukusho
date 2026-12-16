@@ -22,7 +22,8 @@ struct PixelMathTests {
                     }
                 }
             }
-            #expect(buffer.image.dataProvider?.data as Data? == bytes)
+            // The surface is BGRA with padded rows; drawn back as RGBA it is the same picture.
+            #expect(rgbaPixels(buffer.image) == rgbaPixels(source))
         }
     }
 
@@ -101,7 +102,7 @@ struct PixelMathTests {
                 shouldInterpolate: false, intent: .defaultIntent))
             let buffer = try #require(PixelBuffer(image: source))
             #expect(CFEqual(buffer.image.colorSpace, space))
-            #expect(buffer.image.bytesPerRow == 12)
+            #expect(buffer.image.bytesPerRow >= 12 && buffer.image.bytesPerRow == buffer.surface.bytesPerRow)
             #expect(buffer.color(x: 0, y: 0)?.alpha == 128)
             #expect(buffer.color(x: 2, y: 1) == PixelColor(red: 0, green: 0, blue: 0, alpha: 0))
             let reference = try #require(CGContext(data: nil, width: 3, height: 2,

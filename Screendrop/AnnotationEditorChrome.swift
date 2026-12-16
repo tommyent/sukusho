@@ -4,6 +4,7 @@
 //
 
 import AppKit
+import QuartzCore
 import SwiftUI
 
 struct AnnotationZoomControl: View {
@@ -634,6 +635,8 @@ private struct WorkspaceWallpaper: View {
     @Environment(\.displayScale) private var displayScale
     @State private var cap = WorkspaceBackground.currentBackdropCap()
     @State private var image: CGImage?
+    /// Where `image`'s bytes live: a sharp backdrop is shown straight from it, so Core Animation keeps no copy.
+    @State private var surface: PurgeableIOSurface?
     /// Another window's lease keeps the shared cache alive, so this view holds the one decode it shows:
     /// one it has left stays decoded only for as long as another view still shows it.
     @State private var hold: BoundedCGImageCache.Hold?
@@ -646,7 +649,13 @@ private struct WorkspaceWallpaper: View {
         let compactTag = compactBounds.map { "\(Int($0.width.rounded()))x\(Int($0.height.rounded()))" } ?? ""
         GeometryReader { proxy in
             Group {
-                if let image {
+                if blur == 0, let surface, surface.isDisplayable {
+                    IOSurfaceLayerView(surface: surface, gravity: .resizeAspectFill)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                        .overlay(dimming)
+                } else if let image {
+                    // SwiftUI's blur needs its own rendering of the image; a blurred decode is a quarter the size.
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .scaledToFill()
@@ -677,6 +686,7 @@ private struct WorkspaceWallpaper: View {
             hold = nil
             cacheLease = nil
             image = nil
+            surface = nil
         }
     }
 
@@ -690,6 +700,7 @@ private struct WorkspaceWallpaper: View {
         guard let size else {
             hold = nil
             image = nil
+            surface = nil
             return
         }
         let decodeSize = WorkspaceBackground.decodeSize(image: size, cap: cap, blurred: blurred)
@@ -708,6 +719,7 @@ private struct WorkspaceWallpaper: View {
         // keep the last good image rather than latching blank, since nothing retries until the url or cap changes.
         guard let loaded else { return }
         image = loaded.image
+        surface = loaded.surface
         hold = loaded.hold
     }
 }
