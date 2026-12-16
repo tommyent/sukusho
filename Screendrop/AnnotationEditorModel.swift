@@ -599,6 +599,7 @@ final class AnnotationEditorModel {
             rebaseHistoryImage(from: baseURL, to: storedBase)
             baseImageURL = storedBase
             committedSnapshot.baseImageURL = storedBase
+            syncPreviewSurfaceRefillURL()
         }
         isLegacyDocument = false
         savedSnapshot = committedSnapshot
@@ -1527,7 +1528,13 @@ extension AnnotationEditorModel {
         guard let stableURL = stableCropSnapshotURL(for: baseImageURL) else { return false }
         rebaseHistoryImage(from: baseImageURL, to: stableURL)
         self.baseImageURL = stableURL
+        syncPreviewSurfaceRefillURL()
         return true
+    }
+
+    private func syncPreviewSurfaceRefillURL() {
+        guard let previewSurface, let baseImageURL else { return }
+        ScreenshotImageLoader.installEditorRefill(on: previewSurface, url: baseImageURL, downscaled: isPreviewDownscaled)
     }
 
     private func rebaseHistoryImage(from oldURL: URL?, to newURL: URL?) {

@@ -40,7 +40,15 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
 
     private let lock = NSLock()
     private var visibleHolders = 0
+    private var readPins = 0
+    private var refillGeneration: UInt64 = 0
     private var refillPixels: (@Sendable (PurgeableIOSurface) -> Bool)?
+
+    private final class DirectBridge: @unchecked Sendable {
+        let surface: IOSurfaceRef
+        weak var owner: PurgeableIOSurface?
+        init(surface: IOSurfaceRef) { self.surface = surface }
+    }
 
     init?(width: Int, height: Int, colorSpace: CGColorSpace) {
         guard width > 0, height > 0, let surface = IOSurfaceCreate([
@@ -51,7 +59,8 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
         if let list = colorSpace.copyPropertyList() { IOSurfaceSetValue(surface, kIOSurfaceColorSpace, list) }
         if let icc = colorSpace.copyICCData() { IOSurfaceSetValue(surface, kIOSurfaceICCProfile, icc) }
         let bytesPerRow = IOSurfaceGetBytesPerRow(surface)
-        guard let image = Self.directImage(of: surface, width: width, height: height, bytesPerRow: bytesPerRow,
+        let bridge = DirectBridge(surface: surface)
+        guard let image = Self.directImage(of: bridge, width: width, height: height, bytesPerRow: bytesPerRow,
                                            colorSpace: colorSpace) else { return nil }
         self.surface = surface
         self.width = width
@@ -59,6 +68,7 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
         self.bytesPerRow = bytesPerRow
         self.colorSpace = colorSpace
         self.image = image
+        bridge.owner = self
     }
 
     /// `image`'s pixels in a surface of its size and colour space (sRGB for one that isn't RGB).
@@ -75,7 +85,10 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
     }
 
     /// The base address, locked for the call. Rows are `bytesPerRow` apart.
+    /// Read-only callers pin the surface non-volatile and refill it if the kernel purged it while hidden.
     func withBytes<R>(readOnly: Bool = true, _ body: (UnsafeMutableRawPointer) throws -> R) rethrows -> R {
+        if readOnly { beginReadPin() }
+        defer { if readOnly { endReadPin() } }
         let options: IOSurfaceLockOptions = readOnly ? .readOnly : []
         IOSurfaceLock(surface, options, nil)
         defer { IOSurfaceUnlock(surface, options, nil) }
@@ -122,50 +135,75 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
         return old
     }
 
+    /// Increments each time purged pixels are refilled in place so every layer sharing this surface knows to re-read.
+    var currentRefillGeneration: UInt64 { lock.withLock { refillGeneration } }
+
     /// A window showing the surface came on screen. The first makes it non-volatile and, when the kernel purged it
     /// meanwhile, refills it in place. True when the pixels changed, so a layer showing them must take them again.
     @discardableResult
     func holderBecameVisible() -> Bool {
         lock.withLock {
             visibleHolders += 1
-            guard visibleHolders == 1, !makeNonVolatile() else { return false }
+            guard visibleHolders == 1, readPins == 0, !makeNonVolatile() else { return false }
             _ = refillPixels?(self)
+            refillGeneration &+= 1
             return true
         }
     }
 
-    /// A window showing the surface left the screen or was covered; the last one makes it volatile.
+    /// A window showing the surface left the screen or was covered; the last one makes it volatile once no CPU read is active.
     func holderBecameHidden() {
         lock.withLock {
             guard visibleHolders > 0 else { return }
             visibleHolders -= 1
-            if visibleHolders == 0 { makeVolatile() }
+            if visibleHolders == 0, readPins == 0 { makeVolatile() }
+        }
+    }
+
+    private func beginReadPin() {
+        lock.withLock {
+            readPins += 1
+            if visibleHolders == 0, readPins == 1, !makeNonVolatile() {
+                _ = refillPixels?(self)
+                refillGeneration &+= 1
+            }
+        }
+    }
+
+    private func endReadPin() {
+        lock.withLock {
+            guard readPins > 0 else { return }
+            readPins -= 1
+            if visibleHolders == 0, readPins == 0 { makeVolatile() }
         }
     }
 
     var visibleHolderCount: Int { lock.withLock { visibleHolders } }
 
-    /// A `CGImage` that reads the surface's memory in place, locked while CoreGraphics reads it. It retains the
-    /// IOSurface, not this object, so `image` makes no cycle.
-    private static func directImage(of surface: IOSurfaceRef, width: Int, height: Int, bytesPerRow: Int,
+    /// A `CGImage` that reads the surface's memory in place, pinned non-volatile and locked while CoreGraphics reads it.
+    /// `DirectBridge` retains only the `IOSurfaceRef` and holds `owner` weakly so `image` makes no retain cycle.
+    private static func directImage(of bridge: DirectBridge, width: Int, height: Int, bytesPerRow: Int,
                                     colorSpace: CGColorSpace) -> CGImage? {
         var callbacks = CGDataProviderDirectCallbacks(
             version: 0,
             getBytePointer: { info in
-                let surface = Unmanaged<IOSurfaceRef>.fromOpaque(info!).takeUnretainedValue()
-                IOSurfaceLock(surface, .readOnly, nil)
-                return UnsafeRawPointer(IOSurfaceGetBaseAddress(surface))
+                let bridge = Unmanaged<DirectBridge>.fromOpaque(info!).takeUnretainedValue()
+                bridge.owner?.beginReadPin()
+                IOSurfaceLock(bridge.surface, .readOnly, nil)
+                return UnsafeRawPointer(IOSurfaceGetBaseAddress(bridge.surface))
             },
             releaseBytePointer: { info, _ in
-                IOSurfaceUnlock(Unmanaged<IOSurfaceRef>.fromOpaque(info!).takeUnretainedValue(), .readOnly, nil)
+                let bridge = Unmanaged<DirectBridge>.fromOpaque(info!).takeUnretainedValue()
+                IOSurfaceUnlock(bridge.surface, .readOnly, nil)
+                bridge.owner?.endReadPin()
             },
             getBytesAtPosition: nil,
-            releaseInfo: { info in Unmanaged<IOSurfaceRef>.fromOpaque(info!).release() }
+            releaseInfo: { info in Unmanaged<DirectBridge>.fromOpaque(info!).release() }
         )
-        let info = Unmanaged.passRetained(surface).toOpaque()
+        let info = Unmanaged.passRetained(bridge).toOpaque()
         guard let provider = CGDataProvider(directInfo: info, size: off_t(bytesPerRow * height),
                                             callbacks: &callbacks) else {
-            Unmanaged<IOSurfaceRef>.fromOpaque(info).release()
+            Unmanaged<DirectBridge>.fromOpaque(info).release()
             return nil
         }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
@@ -179,15 +217,17 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
 nonisolated final class SurfaceHolder: @unchecked Sendable {
     private(set) var surface: PurgeableIOSurface?
     private(set) var isCounted = false
+    private var seenRefillGeneration: UInt64 = 0
 
     /// Shows another surface; the old one loses this holder. Call `setShowing` after.
     func hold(_ newSurface: PurgeableIOSurface?) {
         guard newSurface !== surface else { return }
         setShowing(false)
         surface = newSurface
+        seenRefillGeneration = newSurface?.currentRefillGeneration ?? 0
     }
 
-    /// True when the pixels were refilled after a purge, so a layer showing them must take them again.
+    /// True when the surface was refilled after a purge since this holder last saw it, so its layer must re-read.
     @discardableResult
     func setShowing(_ showing: Bool) -> Bool {
         guard let surface, showing != isCounted else { return false }
@@ -196,7 +236,11 @@ nonisolated final class SurfaceHolder: @unchecked Sendable {
             surface.holderBecameHidden()
             return false
         }
-        return surface.holderBecameVisible()
+        let refilledNow = surface.holderBecameVisible()
+        let generation = surface.currentRefillGeneration
+        let changed = refilledNow || generation != seenRefillGeneration
+        seenRefillGeneration = generation
+        return changed
     }
 
     deinit { if isCounted { surface?.holderBecameHidden() } }

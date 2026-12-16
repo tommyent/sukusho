@@ -287,6 +287,73 @@ struct PurgeableIOSurfaceTests {
         #expect(second.visibleHolderCount == 0, "a view that goes lets its count go")
         #expect(second.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.volatile)
     }
+
+    @Test func allHoldersSeeARefillAfterAPurge() throws {
+        let pixels: [[UInt8]] = [[12, 34, 56, 255]]
+        let source = image(pixels, width: 1)
+        let surface = try #require(PurgeableIOSurface(copying: source))
+        let refills = Counter()
+        surface.refill = { target in refills.add(); return target.fill(with: source) }
+
+        let first = SurfaceHolder()
+        let second = SurfaceHolder()
+        first.hold(surface)
+        second.hold(surface)
+        #expect(!first.setShowing(true))
+        #expect(!second.setShowing(true))
+        #expect(!first.setShowing(false))
+        #expect(!second.setShowing(false))
+        #expect(surface.visibleHolderCount == 0)
+
+        surface.setPurgeable(PurgeableIOSurface.empty)
+        #expect(first.setShowing(true), "first holder triggers refill and invalidates its layer")
+        #expect(second.setShowing(true), "second holder also invalidates its layer after the shared refill")
+        #expect(refills.count == 1)
+        #expect(!second.setShowing(false))
+        #expect(!second.setShowing(true), "no extra invalidation when no new refill happened")
+    }
+
+    @Test func cpuReadersRefillAPurgedVolatileSurface() throws {
+        let pixels: [[UInt8]] = [[200, 100, 50, 255]]
+        let source = image(pixels, width: 1)
+        let surface = try #require(PurgeableIOSurface(copying: source))
+        let refills = Counter()
+        surface.refill = { target in refills.add(); return target.fill(with: source) }
+
+        surface.makeVolatile()
+        surface.setPurgeable(PurgeableIOSurface.empty)
+        // `directImage` read via CGContext must pin non-volatile and refill before locking.
+        let drawn = rgba(surface.image, space: Self.sRGB)
+        #expect(drawn == [200, 100, 50, 255])
+        #expect(refills.count == 1)
+        #expect(surface.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.volatile,
+                "unheld surface returns to volatile once CPU read ends")
+
+        // `withBytes(readOnly: true)` also refills a purged surface.
+        surface.setPurgeable(PurgeableIOSurface.empty)
+        let byte0 = surface.withBytes(readOnly: true) { $0.load(as: UInt8.self) }
+        #expect(byte0 == 50) // BGRA little-endian: B = 50
+        #expect(refills.count == 2)
+    }
+
+    @Test func editorRefillTracksRebasedBaseURL() throws {
+        let initial = try writePNG(pixels: [[255, 0, 0, 255]], width: 1, space: Self.sRGB)
+        let rebased = try writePNG(pixels: [[0, 255, 0, 255]], width: 1, space: Self.sRGB)
+        defer {
+            try? FileManager.default.removeItem(at: initial)
+            try? FileManager.default.removeItem(at: rebased)
+        }
+        let loaded = try #require(ScreenshotImageLoader.editorImage(at: initial, downscalesLarge: false))
+        // Simulate save() rebasing baseImageURL to `*.base.png` and deleting the temp file.
+        try FileManager.default.removeItem(at: initial)
+        ScreenshotImageLoader.installEditorRefill(on: loaded.surface, url: rebased, downscaled: false)
+
+        loaded.surface.makeVolatile()
+        loaded.surface.setPurgeable(PurgeableIOSurface.empty)
+        _ = loaded.surface.holderBecameVisible()
+        #expect(rgba(loaded.surface.image, space: Self.sRGB) == [0, 255, 0, 255])
+        loaded.surface.holderBecameHidden()
+    }
 }
 
 nonisolated private final class Counter: @unchecked Sendable {

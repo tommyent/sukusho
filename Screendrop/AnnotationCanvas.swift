@@ -576,7 +576,16 @@ struct AnnotationCanvas: View {
         if displayedImage === image, let surface = model.previewSurface, surface.isDisplayable {
             IOSurfaceLayerView(surface: surface)
         } else {
-            Image(nsImage: displayedImage).resizable()
+            Image(nsImage: displayedImage)
+                .resizable()
+                .background {
+                    // Keep `model.previewSurface` counted as visible while Clipped Progressive Blur
+                    // renders a derived image, so CPU readers (blur worker, redactions, PixelProbe)
+                    // don't see the live surface go volatile on screen.
+                    if let surface = model.previewSurface {
+                        IOSurfaceLayerView(surface: surface, drawsContents: false)
+                    }
+                }
         }
     }
 
@@ -1024,19 +1033,27 @@ private struct AnimatedAnnoCanvasLayer: View, Animatable {
 struct IOSurfaceLayerView: NSViewRepresentable {
     let surface: PurgeableIOSurface
     var gravity: CALayerContentsGravity = .resize
+    /// When false, participates in window visibility/occlusion tracking without assigning `layer.contents`
+    /// (used when SwiftUI `Image` renders a blurred or derived view backed by `surface`).
+    var drawsContents = true
 
     func makeNSView(context: Context) -> SurfaceView {
         let view = SurfaceView()
-        view.show(surface, gravity: gravity)
+        view.show(surface, gravity: gravity, drawsContents: drawsContents)
         return view
     }
 
-    func updateNSView(_ view: SurfaceView, context: Context) { view.show(surface, gravity: gravity) }
+    func updateNSView(_ view: SurfaceView, context: Context) {
+        view.show(surface, gravity: gravity, drawsContents: drawsContents)
+    }
 
-    static func dismantleNSView(_ view: SurfaceView, coordinator: ()) { view.show(nil, gravity: .resize) }
+    static func dismantleNSView(_ view: SurfaceView, coordinator: ()) {
+        view.show(nil, gravity: .resize, drawsContents: false)
+    }
 
     final class SurfaceView: NSView {
         private let holder = SurfaceHolder()
+        private var drawsContents = true
         private var observers: [NSObjectProtocol] = []
         /// Runs only while AppKit calls the window visible but other windows cover all of it (`WindowCoverage`):
         /// nothing tells the app when they move away, so it looks again each second.
@@ -1057,6 +1074,10 @@ struct IOSurfaceLayerView: NSViewRepresentable {
 
         override func updateLayer() {
             guard let layer else { return }
+            guard drawsContents else {
+                layer.contents = nil
+                return
+            }
             // Smooth when zoomed in and mipmapped when shrunk, as SwiftUI's resizable image is. The `.resize`
             // gravities scale the surface to the layer's bounds, so `contentsScale` plays no part in sharpness.
             layer.magnificationFilter = .linear
@@ -1064,9 +1085,11 @@ struct IOSurfaceLayerView: NSViewRepresentable {
             layer.contents = holder.surface?.surface
         }
 
-        func show(_ newSurface: PurgeableIOSurface?, gravity: CALayerContentsGravity) {
+        func show(_ newSurface: PurgeableIOSurface?, gravity: CALayerContentsGravity, drawsContents: Bool = true) {
             if layer?.contentsGravity != gravity { layer?.contentsGravity = gravity }
-            guard newSurface !== holder.surface else { return }
+            let drawChanged = self.drawsContents != drawsContents
+            self.drawsContents = drawsContents
+            guard newSurface !== holder.surface || drawChanged else { return }
             holder.hold(newSurface)
             needsDisplay = true
             updateVisibility()
@@ -1108,7 +1131,7 @@ struct IOSurfaceLayerView: NSViewRepresentable {
                 return covered
             }
             setCoverCheck(covered && holder.surface != nil)
-            if holder.setShowing(showing), let layer {
+            if holder.setShowing(showing), drawsContents, let layer {
                 // Refilled in place: the same surface object, so Core Animation must be told to read it again.
                 layer.contents = nil
                 layer.contents = holder.surface?.surface
