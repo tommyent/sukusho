@@ -67,6 +67,7 @@ final class PixelProbe {
     @ObservationIgnored private var generation = UUID()
     /// A downscaled preview's file, decoded at full resolution the first time a tool or shortcut needs it.
     @ObservationIgnored private var lazySource: URL?
+    @ObservationIgnored private var lazySourceResolver: (() -> URL?)?
     @ObservationIgnored private var decodeTask: Task<PixelBuffer?, Never>?
     /// The last decode, cancelled or not: ImageIO can't stop mid-draw, so the next waits for it.
     @ObservationIgnored private var previousDecode: Task<PixelBuffer?, Never>?
@@ -74,8 +75,9 @@ final class PixelProbe {
     @ObservationIgnored private var lastHover: (location: CGPoint, imageFrame: CGRect)?
     @ObservationIgnored private var pendingCopy: (location: CGPoint, imageFrame: CGRect)?
     @ObservationIgnored private var pendingMeasurePoints: [(location: CGPoint, imageFrame: CGRect)] = []
+    @ObservationIgnored private var pendingAction: (@MainActor (PixelBuffer) -> Void)?
 
-    var needsFullResolution: Bool { buffer == nil && (lazySource != nil || decodeTask != nil) }
+    var needsFullResolution: Bool { buffer == nil && ((lazySourceResolver?() ?? lazySource) != nil || decodeTask != nil) }
 
     func image(for preview: CGImage?) -> CGImage? {
         previewID == preview.map(ObjectIdentifier.init) ? buffer?.image : nil
@@ -84,6 +86,15 @@ final class PixelProbe {
     /// Triggers the lazy full-resolution decode for a downscaled capture (e.g. when a Magnifier is used).
     func requestFullResolution() {
         decodeIfNeeded()
+    }
+
+    /// Queues an action (such as ⌘-click region crop) to run once the lazy full-resolution decode finishes.
+    /// Returns `true` when queued; callers should use `buffer` directly when already decoded.
+    func queueFullResolutionAction(_ action: @escaping @MainActor (PixelBuffer) -> Void) -> Bool {
+        guard buffer == nil, needsFullResolution else { return false }
+        pendingAction = action
+        decodeIfNeeded()
+        return true
     }
 
     /// Updates the file URL used for a lazy full-resolution decode when saving rewrites or removes `*.base.png`
@@ -97,15 +108,18 @@ final class PixelProbe {
             decodeTask = nil
         }
         lazySource = url
-        if wasDecoding || isPicking || isMeasuringTool { decodeIfNeeded() }
+        if wasDecoding || isPicking || isMeasuringTool || pendingAction != nil || pendingCopy != nil || !pendingMeasurePoints.isEmpty {
+            decodeIfNeeded()
+        }
     }
 
     /// Follows the editor's base image: on open, and after a crop or its undo.
     /// `pixels` is the editor's own full-resolution copy of `preview`, shared;
     /// without one (a wide capture shown downscaled) the probe reads `url`
     /// itself, off the main thread, only when the eyedropper, Tab, arrow-key
-    /// ruler or Magnifier actually needs it, so casual hover never allocates it.
-    func load(_ url: URL?, preview: CGImage?, pixels: PixelBuffer?, pixelsPerPoint: CGFloat) {
+    /// ruler, ⌘-click region crop or Magnifier actually needs it, so casual hover never allocates it.
+    func load(_ url: URL?, preview: CGImage?, pixels: PixelBuffer?, pixelsPerPoint: CGFloat,
+              resolveSource: (() -> URL?)? = nil) {
         release()
         previewID = preview.map(ObjectIdentifier.init)
         self.pixelsPerPoint = pixelsPerPoint
@@ -114,12 +128,13 @@ final class PixelProbe {
             buffer = pixels
         } else {
             lazySource = url
+            lazySourceResolver = resolveSource
             if isPicking || isMeasuringTool { decodeIfNeeded() }
         }
     }
 
     private func decodeIfNeeded() {
-        guard buffer == nil, decodeTask == nil, let url = lazySource else { return }
+        guard buffer == nil, decodeTask == nil, let url = lazySourceResolver?() ?? lazySource else { return }
         let previous = previousDecode
         let expectedGeneration = generation
         let task = Task.detached(priority: .userInitiated) {
@@ -136,6 +151,7 @@ final class PixelProbe {
             guard let self, generation == expectedGeneration else { return }
             decodeTask = nil
             lazySource = nil // once, even when it fails
+            lazySourceResolver = nil
             buffer = decoded
             if let hover = lastHover {
                 let color = self.buffer?.pixel(at: hover.location, imageFrame: hover.imageFrame)
@@ -156,6 +172,12 @@ final class PixelProbe {
                     placeMeasurePoint(at: point.location, imageFrame: point.imageFrame)
                 }
             }
+            if let action = pendingAction {
+                pendingAction = nil
+                if let decoded = self.buffer {
+                    action(decoded)
+                }
+            }
         }
     }
 
@@ -164,9 +186,11 @@ final class PixelProbe {
         decodeTask?.cancel()
         decodeTask = nil
         lazySource = nil
+        lazySourceResolver = nil
         lastHover = nil
         pendingCopy = nil
         pendingMeasurePoints.removeAll()
+        pendingAction = nil
         clearCopied?.cancel()
         clearCopied = nil
         copiedHex = nil

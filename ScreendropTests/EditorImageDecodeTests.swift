@@ -91,4 +91,33 @@ struct EditorImageDecodeTests {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("missing-\(UUID()).png")
         #expect(ScreenshotImageLoader.editorImage(at: url, downscalesLarge: true) == nil)
     }
+
+    @MainActor
+    @Test func lazyProbeRunsQueuedActionAndResolvesLiveSourceURL() async throws {
+        let staleURL = FileManager.default.temporaryDirectory.appendingPathComponent("removed-crop-\(UUID()).png")
+        let liveURL = try writePNG(width: 120, height: 80)
+        defer { try? FileManager.default.removeItem(at: liveURL) }
+        let preview = try #require(ScreenshotImageLoader.uprightImage(at: liveURL))
+
+        var currentURL: URL? = staleURL
+        let probe = PixelProbe()
+        probe.load(staleURL, preview: preview, pixels: nil, pixelsPerPoint: 2, resolveSource: { currentURL })
+        #expect(probe.buffer == nil && probe.needsFullResolution)
+
+        // Simulate persistEdits switching baseImageURL before SwiftUI's next .onChange tick.
+        currentURL = liveURL
+        var decodedSize: CGSize?
+        let queued = probe.queueFullResolutionAction { buffer in
+            decodedSize = CGSize(width: buffer.width, height: buffer.height)
+        }
+        #expect(queued)
+
+        for _ in 0..<200 where decodedSize == nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(decodedSize == CGSize(width: 120, height: 80))
+        #expect(probe.buffer?.width == 120 && probe.buffer?.height == 80)
+        // Once decoded, queueFullResolutionAction returns false so callers use probe.buffer synchronously.
+        #expect(!probe.queueFullResolutionAction { _ in })
+    }
 }

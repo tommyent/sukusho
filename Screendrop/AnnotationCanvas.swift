@@ -844,10 +844,55 @@ struct AnnotationCanvas: View {
 
     /// Command-click with Select starts a crop around the box under the
     /// pointer, as in Shottr (sd-qid): uses the sensitive faint-edge walk so
-    /// low-contrast UI boxes keep cropping as before.
+    /// low-contrast UI boxes keep cropping as before. On a downscaled capture
+    /// not yet decoded, starts the decode and crops once ready.
     private func cropToRegion(at location: CGPoint, imageFrame: CGRect) -> Bool {
         guard !model.isCropping, model.selectedTool == .select, NSEvent.modifierFlags.contains(.command),
-              let buffer = probe?.buffer, buffer.width > 0, buffer.height > 0,
+              let probe else { return false }
+        let window = NSApp.currentEvent?.window
+        if let buffer = probe.buffer {
+            return applyRegionCrop(buffer: buffer, at: location, imageFrame: imageFrame, window: window)
+        }
+        guard imageFrame.contains(location) else { return false }
+        let onEditorInteraction = self.onEditorInteraction
+        return probe.queueFullResolutionAction { [weak model, weak window] buffer in
+            guard let model, !model.isCropping, model.selectedTool == .select else { return }
+            _ = Self.applyRegionCrop(
+                model: model,
+                buffer: buffer,
+                at: location,
+                imageFrame: imageFrame,
+                window: window,
+                onEditorInteraction: onEditorInteraction
+            )
+        }
+    }
+
+    private func applyRegionCrop(
+        buffer: PixelBuffer,
+        at location: CGPoint,
+        imageFrame: CGRect,
+        window: NSWindow?
+    ) -> Bool {
+        Self.applyRegionCrop(
+            model: model,
+            buffer: buffer,
+            at: location,
+            imageFrame: imageFrame,
+            window: window,
+            onEditorInteraction: onEditorInteraction
+        )
+    }
+
+    private static func applyRegionCrop(
+        model: AnnotationEditorModel,
+        buffer: PixelBuffer,
+        at location: CGPoint,
+        imageFrame: CGRect,
+        window: NSWindow?,
+        onEditorInteraction: () -> Void
+    ) -> Bool {
+        guard buffer.width > 0, buffer.height > 0,
               let pixel = buffer.pixel(at: location, imageFrame: imageFrame),
               let span = buffer.span(x: pixel.x, y: pixel.y, sensitivity: .sensitive) else { return false }
         let scaleX = model.imageSize.width / CGFloat(buffer.width)
@@ -860,7 +905,9 @@ struct AnnotationCanvas: View {
         )
         onEditorInteraction()
         // Return and Escape must reach the crop, not a number field.
-        takeKeyboardFocusFromInspector()
+        if let window, !(window.firstResponder is AnnoTextEditorOverlay) {
+            window.makeFirstResponder(nil)
+        }
         withAnimation(.canvasMoveIfAllowed) {
             model.beginCropping()
             model.cropPixelRect = CropGeometry.snapped(region, in: model.cropBounds)

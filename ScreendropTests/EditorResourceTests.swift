@@ -100,9 +100,15 @@ struct EditorResourceTests {
 
         first = nil
         #expect(cache.image(for: "first") == nil, "the last hold's end releases the image")
-        #expect(cache.insertHeld(sample, for: "stale", generation: generation &+ 1).image === sample
-                && cache.image(for: "stale") == nil, "a decode from before a release is shown but not cached")
-        withExtendedLifetime((lease, second)) {}
+        let stale = cache.insertHeld(sample, for: "stale", generation: generation &+ 1)
+        #expect(stale.image === sample && cache.image(for: "stale") == nil,
+                "a decode from before a release is shown but not cached")
+        var fresh: (image: CGImage, hold: BoundedCGImageCache.Hold)? = cache.insertHeld(big, for: "stale", generation: generation)
+        #expect(cache.image(for: "stale") === big)
+        fresh = nil
+        #expect(cache.image(for: "stale") == nil,
+                "a stale uncached hold must not pin a later consumer's entry for the same key")
+        withExtendedLifetime((lease, second, stale)) {}
     }
 
     @Test static func checkRedactions() {

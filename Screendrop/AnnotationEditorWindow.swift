@@ -226,7 +226,8 @@ private struct AnnotationEditorContent: View {
             // follow it whenever a crop or its undo replaces it.
             .task(id: model.previewCGImage.map(ObjectIdentifier.init)) {
                 probe.load(model.baseImageURL, preview: model.previewCGImage,
-                           pixels: model.pixelBuffer, pixelsPerPoint: model.imagePixelsPerPoint)
+                           pixels: model.pixelBuffer, pixelsPerPoint: model.imagePixelsPerPoint,
+                           resolveSource: { [weak model] in model?.baseImageURL })
                 requestFullResolutionIfMagnifierPresent()
             }
             .onChange(of: model.baseImageURL) { _, url in
@@ -501,9 +502,10 @@ private struct AnnotationEditorContent: View {
                     .resizable()
                     .interpolation(.medium)
                     .aspectRatio(contentMode: .fit)
-                    // The canvas's own fit insets, so the image lands where the thumbnail was.
+                    // The canvas's own fit insets and dock reserve, so the image lands where the thumbnail was.
                     .padding(.horizontal, 34)
-                    .padding(.vertical, 28)
+                    .padding(.top, 28 + AnnotationToolDock.canvasReserve)
+                    .padding(.bottom, 28)
             } else {
                 ProgressView()
                     .controlSize(.large)

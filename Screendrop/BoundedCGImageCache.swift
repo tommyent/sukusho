@@ -15,13 +15,13 @@ nonisolated final class BoundedCGImageCache: @unchecked Sendable {
 
     /// Keeps one image shareable for as long as a consumer shows it.
     nonisolated final class Hold: Sendable {
-        private let cache: BoundedCGImageCache
+        private let cache: BoundedCGImageCache?
         private let key: String
-        fileprivate init(cache: BoundedCGImageCache, key: String) {
+        fileprivate init(cache: BoundedCGImageCache?, key: String) {
             self.cache = cache
             self.key = key
         }
-        deinit { cache.endHold(key) }
+        deinit { cache?.endHold(key) }
     }
 
     private struct Entry {
@@ -80,15 +80,21 @@ nonisolated final class BoundedCGImageCache: @unchecked Sendable {
     }
 
     /// Caches `image` for a consumer that shows it, held from the start. When another consumer cached `key` first,
-    /// that image comes back instead, so they share one decode. A stale `generation` is held but not cached.
+    /// that image comes back instead, so they share one decode. A stale `generation` is returned uncached and untracked.
     func insertHeld(_ image: CGImage, for key: String, generation: UInt64) -> (image: CGImage, hold: Hold) {
-        let shared: CGImage = lock.withLock {
-            holds[key, default: 0] += 1
-            if let cached = touchLocked(key) { return cached }
-            if users > 0, epoch == generation { storeLocked(image, for: key) }
-            return image
+        let (shared, tracked): (CGImage, Bool) = lock.withLock {
+            if let cached = touchLocked(key) {
+                holds[key, default: 0] += 1
+                return (cached, true)
+            }
+            if users > 0, epoch == generation {
+                storeLocked(image, for: key)
+                holds[key, default: 0] += 1
+                return (image, true)
+            }
+            return (image, false)
         }
-        return (shared, Hold(cache: self, key: key))
+        return (shared, Hold(cache: tracked ? self : nil, key: key))
     }
 
     private func endHold(_ key: String) {

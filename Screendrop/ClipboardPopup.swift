@@ -254,8 +254,9 @@ final class ClipboardPopupPresenter {
     private func confirmDelete(_ entry: ClipboardEntry) {
         guard let panel, !confirmingDeletion else { return }
         confirmingDeletion = true
-        CaptureLibraryModel.shared.deleteSelection([.clip(entry)], in: panel) { [weak self, weak panel] in
-            guard let self, let panel, self.panel === panel else { return }
+        let session = openGeneration
+        CaptureLibraryModel.shared.deleteSelection([.clip(entry)], in: panel) { [weak self] in
+            guard let self, self.openGeneration == session else { return }
             self.confirmingDeletion = false
             self.focusSearchField()
         }
