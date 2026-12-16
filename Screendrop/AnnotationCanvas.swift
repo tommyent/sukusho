@@ -4,6 +4,7 @@
 //
 
 import AppKit
+import QuartzCore
 import SwiftUI
 
 private enum AnnotationCanvasCursor: Equatable {
@@ -506,8 +507,7 @@ struct AnnotationCanvas: View {
                 // with the screenshot inside it, the way the export clips it.
                 ZStack(alignment: .topLeading) {
                     Color(cgColor: model.canvasGrowthFill)
-                    Image(nsImage: displayedImage)
-                        .resizable()
+                    screenshotPixels(displayedImage)
                         .frame(width: imageFrame.width, height: imageFrame.height)
                         .offset(x: imageFrame.minX - canvasRect.minX, y: imageFrame.minY - canvasRect.minY)
                 }
@@ -563,11 +563,21 @@ struct AnnotationCanvas: View {
         imageFrame: CGRect,
         clipCorners: RectangleCornerRadii
     ) -> some View {
-        Image(nsImage: displayedImage)
-            .resizable()
+        screenshotPixels(displayedImage)
             .frame(width: imageFrame.width, height: imageFrame.height)
             .clipShape(UnevenRoundedRectangle(cornerRadii: clipCorners, style: .continuous))
             .position(x: imageFrame.midX, y: imageFrame.midY)
+    }
+
+    /// The base image straight from its IOSurface, so Core Animation keeps no copy of it; a derived
+    /// image (the progressive blur's) or one too large for a layer goes through SwiftUI as before.
+    @ViewBuilder
+    private func screenshotPixels(_ displayedImage: NSImage) -> some View {
+        if displayedImage === image, let surface = model.previewSurface, surface.isDisplayable {
+            IOSurfaceLayerView(surface: surface)
+        } else {
+            Image(nsImage: displayedImage).resizable()
+        }
     }
 
     @MainActor
@@ -1006,3 +1016,125 @@ private struct AnimatedAnnoCanvasLayer: View, Animatable {
         )
     }
 }
+
+/// Shows a `PurgeableIOSurface` as its layer's contents: Core Animation draws the surface itself and keeps no copy
+/// (a `CGImage` given to SwiftUI or a layer is copied once more). It counts as one of the surface's visible holders
+/// while its window is on screen and not covered, so a surface nobody can see is volatile and costs nothing until
+/// the kernel needs the memory; coming back, an untouched surface shows at once and a purged one is refilled first.
+struct IOSurfaceLayerView: NSViewRepresentable {
+    let surface: PurgeableIOSurface
+    var gravity: CALayerContentsGravity = .resize
+
+    func makeNSView(context: Context) -> SurfaceView {
+        let view = SurfaceView()
+        view.show(surface, gravity: gravity)
+        return view
+    }
+
+    func updateNSView(_ view: SurfaceView, context: Context) { view.show(surface, gravity: gravity) }
+
+    static func dismantleNSView(_ view: SurfaceView, coordinator: ()) { view.show(nil, gravity: .resize) }
+
+    final class SurfaceView: NSView {
+        private let holder = SurfaceHolder()
+        private var observers: [NSObjectProtocol] = []
+        /// Runs only while AppKit calls the window visible but other windows cover all of it (`WindowCoverage`):
+        /// nothing tells the app when they move away, so it looks again each second.
+        private var coverCheck: Timer?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layerContentsRedrawPolicy = .never
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override var wantsUpdateLayer: Bool { true }
+        // Pointer events belong to the canvas's gestures and the workspace beneath.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func updateLayer() {
+            guard let layer else { return }
+            // Smooth when zoomed in and mipmapped when shrunk, as SwiftUI's resizable image is. The `.resize`
+            // gravities scale the surface to the layer's bounds, so `contentsScale` plays no part in sharpness.
+            layer.magnificationFilter = .linear
+            layer.minificationFilter = .trilinear
+            layer.contents = holder.surface?.surface
+        }
+
+        func show(_ newSurface: PurgeableIOSurface?, gravity: CALayerContentsGravity) {
+            if layer?.contentsGravity != gravity { layer?.contentsGravity = gravity }
+            guard newSurface !== holder.surface else { return }
+            holder.hold(newSurface)
+            needsDisplay = true
+            updateVisibility()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            if let window {
+                let center = NotificationCenter.default
+                let update: @Sendable (Notification) -> Void = { [weak self] _ in
+                    MainActor.assumeIsolated { self?.updateVisibility() }
+                }
+                observers = [
+                    center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window,
+                                       queue: .main, using: update),
+                    center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
+                                       queue: .main, using: update),
+                    // Another app's windows come forward as it activates; look once they have.
+                    center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil,
+                                       queue: .main) { [weak self] _ in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.updateVisibility() }
+                    }
+                ]
+            }
+            updateVisibility()
+        }
+
+        private func updateVisibility() {
+            var covered = false
+            let showing = WindowCoverage.isShowing(
+                occlusionVisible: window?.occlusionState.contains(.visible) == true,
+                appIsActive: NSApp.isActive
+            ) {
+                covered = WindowCoverage.isCovered(
+                    windowNumber: window?.windowNumber ?? 0,
+                    ownOpaqueWindows: Set(NSApp.windows.lazy.filter(\.isOpaque).map(\.windowNumber)))
+                return covered
+            }
+            setCoverCheck(covered && holder.surface != nil)
+            if holder.setShowing(showing), let layer {
+                // Refilled in place: the same surface object, so Core Animation must be told to read it again.
+                layer.contents = nil
+                layer.contents = holder.surface?.surface
+            }
+        }
+
+        private func setCoverCheck(_ on: Bool) {
+            guard on != (coverCheck != nil) else { return }
+            coverCheck?.invalidate()
+            coverCheck = nil
+            guard on else { return }
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { return timer.invalidate() }
+                    self.updateVisibility()
+                }
+            }
+            timer.tolerance = 0.5
+            RunLoop.main.add(timer, forMode: .common)
+            coverCheck = timer
+        }
+
+        isolated deinit {
+            observers.forEach(NotificationCenter.default.removeObserver)
+            coverCheck?.invalidate()
+        }
+    }
+}
+

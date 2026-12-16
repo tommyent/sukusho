@@ -36,11 +36,13 @@ actor AnnotationWallpaperPreviewCache {
     /// so a preview at a backdrop's size neither loses its image to a backdrop's last hold nor is taken for one (sd-aoyd).
     /// When `compactMaxPixelSize` is provided (for a small popup), an already-held full decode is shared at zero cost;
     /// otherwise the smaller size is decoded and held so standalone opens stay fast and light.
+    /// A backdrop's pixels are in a purgeable surface (`surface`, whose bytes `image` reads), so a window showing it
+    /// as a layer's contents leaves Core Animation no copy to make, and it costs nothing while no window shows it.
     func heldImage(
         for url: URL,
         maxPixelSize: CGFloat,
         compactMaxPixelSize: CGFloat? = nil
-    ) async -> (image: CGImage, hold: BoundedCGImageCache.Hold)? {
+    ) async -> (image: CGImage, surface: PurgeableIOSurface?, hold: BoundedCGImageCache.Hold)? {
         guard !Task.isCancelled else { return nil }
         let generation = Self.imageCache.generation
         let fullKey = "backdrop:" + Self.cacheID(for: url, maxPixelSize: maxPixelSize)
@@ -58,7 +60,14 @@ actor AnnotationWallpaperPreviewCache {
         }
 
         guard let image = await decoded(targetKey, url: url, maxPixelSize: targetSize, generation: generation) else { return nil }
-        return Self.imageCache.insertHeld(image, for: targetKey, generation: generation)
+        guard let surface = PurgeableIOSurface(copying: image) else {
+            return Self.imageCache.insertHeld(image, for: targetKey, generation: generation)
+        }
+        // A purge while every window was covered: the same decode again, into the same surface.
+        surface.refill = { surface in
+            Self.downsampledCGImage(at: url, maxPixelSize: targetSize).map(surface.fill(with:)) ?? false
+        }
+        return Self.imageCache.insertHeld(surface.image, surface: surface, for: targetKey, generation: generation)
     }
 
     /// One decode per key at a time; nil when it failed or the caller was cancelled.

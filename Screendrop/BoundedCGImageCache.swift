@@ -26,6 +26,8 @@ nonisolated final class BoundedCGImageCache: @unchecked Sendable {
 
     private struct Entry {
         let image: CGImage
+        /// Where `image`'s bytes live, for a consumer that shows them as a layer's contents.
+        let surface: PurgeableIOSurface?
         let cost: Int
         var access: UInt64
     }
@@ -70,31 +72,32 @@ nonisolated final class BoundedCGImageCache: @unchecked Sendable {
     }
 
     /// `key`'s image with a hold on it, taken under one lock, so nothing evicts it in between.
-    func heldImage(for key: String) -> (image: CGImage, hold: Hold)? {
-        let image: CGImage? = lock.withLock {
-            guard let image = touchLocked(key) else { return nil }
+    func heldImage(for key: String) -> (image: CGImage, surface: PurgeableIOSurface?, hold: Hold)? {
+        let entry: Entry? = lock.withLock {
+            guard let entry = touchEntryLocked(key) else { return nil }
             holds[key, default: 0] += 1
-            return image
+            return entry
         }
-        return image.map { ($0, Hold(cache: self, key: key)) }
+        return entry.map { ($0.image, $0.surface, Hold(cache: self, key: key)) }
     }
 
     /// Caches `image` for a consumer that shows it, held from the start. When another consumer cached `key` first,
     /// that image comes back instead, so they share one decode. A stale `generation` is returned uncached and untracked.
-    func insertHeld(_ image: CGImage, for key: String, generation: UInt64) -> (image: CGImage, hold: Hold) {
-        let (shared, tracked): (CGImage, Bool) = lock.withLock {
-            if let cached = touchLocked(key) {
+    func insertHeld(_ image: CGImage, surface: PurgeableIOSurface? = nil, for key: String,
+                    generation: UInt64) -> (image: CGImage, surface: PurgeableIOSurface?, hold: Hold) {
+        let (shared, sharedSurface, tracked): (CGImage, PurgeableIOSurface?, Bool) = lock.withLock {
+            if let cached = touchEntryLocked(key) {
                 holds[key, default: 0] += 1
-                return (cached, true)
+                return (cached.image, cached.surface, true)
             }
             if users > 0, epoch == generation {
                 holds[key, default: 0] += 1
-                storeLocked(image, for: key)
-                return (image, true)
+                storeLocked(image, surface: surface, for: key)
+                return (image, surface, true)
             }
-            return (image, false)
+            return (image, surface, false)
         }
-        return (shared, Hold(cache: tracked ? self : nil, key: key))
+        return (shared, sharedSurface, Hold(cache: tracked ? self : nil, key: key))
     }
 
     private func endHold(_ key: String) {
@@ -120,15 +123,17 @@ nonisolated final class BoundedCGImageCache: @unchecked Sendable {
         }
     }
 
-    private func touchLocked(_ key: String) -> CGImage? {
+    private func touchLocked(_ key: String) -> CGImage? { touchEntryLocked(key)?.image }
+
+    private func touchEntryLocked(_ key: String) -> Entry? {
         guard var entry = entries[key] else { return nil }
         access &+= 1
         entry.access = access
         entries[key] = entry
-        return entry.image
+        return entry
     }
 
-    private func storeLocked(_ image: CGImage, for key: String) {
+    private func storeLocked(_ image: CGImage, surface: PurgeableIOSurface? = nil, for key: String) {
         let cost = image.bytesPerRow * image.height
         if holds[key] == nil {
             guard cost <= byteLimit, countLimit > 0 else { return }
@@ -145,7 +150,7 @@ nonisolated final class BoundedCGImageCache: @unchecked Sendable {
         }
         if let previous = entries.removeValue(forKey: key) { bytes -= previous.cost }
         access &+= 1
-        entries[key] = Entry(image: image, cost: cost, access: access)
+        entries[key] = Entry(image: image, surface: surface, cost: cost, access: access)
         bytes += cost
     }
 }
