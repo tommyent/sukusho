@@ -88,8 +88,8 @@ nonisolated final class BoundedCGImageCache: @unchecked Sendable {
                 return (cached, true)
             }
             if users > 0, epoch == generation {
-                storeLocked(image, for: key)
                 holds[key, default: 0] += 1
+                storeLocked(image, for: key)
                 return (image, true)
             }
             return (image, false)

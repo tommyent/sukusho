@@ -128,6 +128,7 @@
 		C0B000000000000000000003 /* Screendrop/AnnotationImageCropper.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B000000000000000000004 /* Screendrop/AnnotationImageCropper.swift */; };
 		AA610000000000000000008D /* Screendrop/StudioScreenLayerCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000000F1 /* Screendrop/StudioScreenLayerCache.swift */; };
 		AA610000000000000000008F /* Screendrop/PixelInspection.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000000F3 /* Screendrop/PixelInspection.swift */; };
+		AA61000000000000000001F0 /* Screendrop/PixelProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000001F1 /* Screendrop/PixelProbe.swift */; };
 		AA6100000000000000000090 /* Screendrop/CloudCommentList.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000000F4 /* Screendrop/CloudCommentList.swift */; };
 		AA6100000000000000000091 /* Screendrop/CloudUploadList.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000000F5 /* Screendrop/CloudUploadList.swift */; };
 		AA6100000000000000000092 /* Screendrop/CloudPreviewCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000000F6 /* Screendrop/CloudPreviewCache.swift */; };
@@ -394,6 +395,7 @@
 		C0B000000000000000000004 /* Screendrop/AnnotationImageCropper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/AnnotationImageCropper.swift; sourceTree = SOURCE_ROOT; };
 		AA61000000000000000000F1 /* Screendrop/StudioScreenLayerCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/StudioScreenLayerCache.swift; sourceTree = SOURCE_ROOT; };
 		AA61000000000000000000F3 /* Screendrop/PixelInspection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/PixelInspection.swift; sourceTree = SOURCE_ROOT; };
+		AA61000000000000000001F1 /* Screendrop/PixelProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/PixelProbe.swift; sourceTree = SOURCE_ROOT; };
 		AA61000000000000000000F4 /* Screendrop/CloudCommentList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/CloudCommentList.swift; sourceTree = SOURCE_ROOT; };
 		AA61000000000000000000F5 /* Screendrop/CloudUploadList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/CloudUploadList.swift; sourceTree = SOURCE_ROOT; };
 		AA61000000000000000000F6 /* Screendrop/CloudPreviewCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/CloudPreviewCache.swift; sourceTree = SOURCE_ROOT; };
@@ -717,6 +719,7 @@
 				B8D5000000000000000000B4 /* Screendrop/ShortcutClashNoticePanel.swift */,
 				AE7700000000000000000004 /* ScrollingCaptureStream.swift */,
 				AA61000000000000000000F3 /* Screendrop/PixelInspection.swift */,
+				AA61000000000000000001F1 /* Screendrop/PixelProbe.swift */,
 				AA61000000000000000000F4 /* Screendrop/CloudCommentList.swift */,
 				AA61000000000000000000F5 /* Screendrop/CloudUploadList.swift */,
 				AE6200000000000000000002 /* Screendrop/CloudTransport.swift */,
@@ -1071,6 +1074,7 @@
 				B8D5000000000000000000B3 /* Screendrop/ShortcutClashNoticePanel.swift in Sources */,
 				AE7700000000000000000003 /* ScrollingCaptureStream.swift in Sources */,
 				AA610000000000000000008F /* Screendrop/PixelInspection.swift in Sources */,
+				AA61000000000000000001F0 /* Screendrop/PixelProbe.swift in Sources */,
 				AA6100000000000000000090 /* Screendrop/CloudCommentList.swift in Sources */,
 				AA6100000000000000000091 /* Screendrop/CloudUploadList.swift in Sources */,
 				AE6200000000000000000001 /* Screendrop/CloudTransport.swift in Sources */,
