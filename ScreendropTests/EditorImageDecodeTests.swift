@@ -37,7 +37,7 @@ struct EditorImageDecodeTests {
         #expect(image.orientation == 1)
     }
 
-    @Test func wideCaptureOverThresholdIsCutToPreviewWidthWithoutABuffer() throws {
+    @Test func wideOrGiantCaptureIsCutToPreviewWidthWithoutABuffer() throws {
         let wide = try writePNG(width: 4001, height: 200)
         defer { try? FileManager.default.removeItem(at: wide) }
         let image = try #require(ScreenshotImageLoader.editorImage(at: wide, downscalesLarge: true))
@@ -49,11 +49,28 @@ struct EditorImageDecodeTests {
         let full = try #require(ScreenshotImageLoader.editorImage(at: wide, downscalesLarge: false))
         #expect(full.preview === full.pixels?.image && full.preview.width == 4001)
 
-        // Up to 4,000 px wide (including a 3,420 px tall scrolling capture) stays full-res and shared.
+        // Up to 4,000 px wide AND <= 32 MP stays full-res and shared.
         let atLimit = try writePNG(width: 4000, height: 200)
         defer { try? FileManager.default.removeItem(at: atLimit) }
         let shared = try #require(ScreenshotImageLoader.editorImage(at: atLimit, downscalesLarge: true))
         #expect(!shared.isDownscaled && shared.preview === shared.pixels?.image && shared.preview.width == 4000)
+
+        // <= 4,000 px wide but over the pixel limit (e.g. giant 3,420 px scrolling capture) downscales to 2,880 wide.
+        let giant = try writePNG(width: 3000, height: 400)
+        defer { try? FileManager.default.removeItem(at: giant) }
+        let downscaledGiant = try #require(
+            ScreenshotImageLoader.editorImage(at: giant, downscalesLarge: true, pixelLimit: 1_000_000)
+        )
+        #expect(downscaledGiant.isDownscaled && downscaledGiant.pixels == nil)
+        #expect(downscaledGiant.preview.width == Int(ScreenshotImageLoader.editorPreviewMaxWidth))
+
+        // A narrow capture over the pixel limit (<= 2,880 wide) cannot shrink by width and stays shared.
+        let narrowGiant = try writePNG(width: 1000, height: 1200)
+        defer { try? FileManager.default.removeItem(at: narrowGiant) }
+        let keptNarrow = try #require(
+            ScreenshotImageLoader.editorImage(at: narrowGiant, downscalesLarge: true, pixelLimit: 1_000_000)
+        )
+        #expect(!keptNarrow.isDownscaled && keptNarrow.preview === keptNarrow.pixels?.image && keptNarrow.preview.height == 1200)
     }
 
     @Test func rotatedCaptureIsDecodedUpright() throws {

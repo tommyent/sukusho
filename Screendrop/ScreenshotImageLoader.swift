@@ -31,13 +31,15 @@ enum ScreenshotImageLoader {
         return NSImage(cgImage: image, size: CGSize(width: image.width, height: image.height))
     }
 
-    /// Captures up to this width open at full resolution in the editor, whose
-    /// eyedropper, ruler and loupes then read the same bytes the canvas shows.
-    /// Above ~4,073 px (2,880 × √2), a full-resolution preview + Core Animation copy
-    /// uses more memory than a 2,880 px preview + separate full-resolution probe, so
-    /// wider captures (5K, 6K) keep the 2,880 px preview with a lazy probe.
+    /// Captures up to this width AND pixel count open at full resolution in the editor,
+    /// whose eyedropper, ruler and loupes then read the same bytes the canvas shows.
+    /// Above ~4,073 px wide (2,880 × √2), a full-resolution preview + Core Animation copy
+    /// uses more memory than a 2,880 px preview + separate probe (so 5K/6K match `main`);
+    /// above 32 MP, giant tall captures (e.g. 3,420 × 12,000) keep the 2,880-wide preview
+    /// with a lazy probe until a pixel tool is used.
     nonisolated static let editorFullResolutionMaxWidth: CGFloat = 4000
-    /// The width a wider capture's editing preview is cut to, when the
+    nonisolated static let editorFullResolutionPixelLimit = 32_000_000
+    /// The width a wider or giant capture's editing preview is cut to, when the
     /// low-resolution preview preference is on.
     nonisolated static let editorPreviewMaxWidth: CGFloat = 2880
 
@@ -54,13 +56,15 @@ enum ScreenshotImageLoader {
         var isDownscaled: Bool { pixels == nil }
     }
 
-    /// Decodes `url` once, upright. A capture wider than `maxFullResolutionWidth` is cut to
-    /// `editorPreviewMaxWidth` wide when `downscalesLarge` is on; everything else is shown
-    /// at full resolution and shares one `PixelBuffer` between the canvas and `PixelProbe`.
+    /// Decodes `url` once, upright. A capture wider than `maxFullResolutionWidth` OR over
+    /// `pixelLimit` pixels (and wider than `editorPreviewMaxWidth`) is cut to `editorPreviewMaxWidth`
+    /// wide when `downscalesLarge` is on; everything else is shown at full resolution and shares
+    /// one `PixelBuffer` between the canvas and `PixelProbe`.
     nonisolated static func editorImage(
         at url: URL,
         downscalesLarge: Bool,
-        maxFullResolutionWidth: CGFloat = editorFullResolutionMaxWidth
+        maxFullResolutionWidth: CGFloat = editorFullResolutionMaxWidth,
+        pixelLimit: Int = editorFullResolutionPixelLimit
     ) -> EditorImage? {
         autoreleasepool {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
@@ -70,8 +74,10 @@ enum ScreenshotImageLoader {
             let orientation = properties?[kCGImagePropertyOrientation] as? Int ?? 1
             let size = CGSize(width: pixels.width, height: pixels.height)
             var preview = pixels.image
-            if downscalesLarge, CGFloat(pixels.width) > maxFullResolutionWidth {
-                // Cap the width, not the longest side, so a tall wide capture keeps its vertical detail.
+            let exceedsThreshold = CGFloat(pixels.width) > maxFullResolutionWidth
+                || pixels.width * pixels.height > pixelLimit
+            if downscalesLarge, exceedsThreshold, CGFloat(pixels.width) > editorPreviewMaxWidth {
+                // Cap the width, not the longest side, so a tall capture keeps its vertical detail.
                 let maxPixelSize = editorPreviewMaxWidth * max(1, size.height / max(size.width, 1))
                 preview = pixels.resized(maxPixelSize: maxPixelSize) ?? preview
             }

@@ -315,9 +315,10 @@ enum ScreendropPreferences {
     }
 
     /// Whether the annotation editor displays a 2,880 px wide preview for captures
-    /// wider than 4,000 px (such as 5K/6K displays) to reduce memory usage. This only
-    /// affects the on-screen editing preview - exported images are always rendered at
-    /// full resolution. Defaults to on.
+    /// wider than 4,000 px (such as 5K/6K displays) or over 32 MP (and wider than 2,880 px,
+    /// such as long Retina scrolling captures) to reduce memory usage. This only affects
+    /// the on-screen editing preview - exported images are always rendered at full
+    /// resolution. Defaults to on.
     static var lowResolutionEditorPreview: Bool {
         if UserDefaults.standard.object(forKey: lowResolutionEditorPreviewKey) == nil {
             return true
