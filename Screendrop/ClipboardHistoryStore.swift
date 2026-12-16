@@ -493,6 +493,10 @@ actor ClipboardHistoryStore {
 
     // MARK: - Reading
 
+    /// Grows with every row this store inserts, changes or deletes, so a reader can skip `entries` while it hasn't
+    /// moved. SQLite's own count for this connection, the only one that writes the file: no write can forget it.
+    var revision: Int { Int(sqlite3_total_changes64(db)) }
+
     /// Newest first, each with its earlier versions.
     func entries(limit: Int = 500, offset: Int = 0, includeArchive: Bool = false) throws -> [ClipboardEntry] {
         // Versions come newest first, in the order they were set aside (the table's row order), not by their
