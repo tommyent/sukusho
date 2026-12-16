@@ -227,6 +227,14 @@ private struct AnnotationEditorContent: View {
             .task(id: model.previewCGImage.map(ObjectIdentifier.init)) {
                 probe.load(model.baseImageURL, preview: model.previewCGImage,
                            pixels: model.pixelBuffer, pixelsPerPoint: model.imagePixelsPerPoint)
+                if model.selectedTool == .magnifier || model.engine.shapes.contains(where: {
+                    if case .magnifier = $0.kind { return true }; return false
+                }) {
+                    probe.requestFullResolution()
+                }
+            }
+            .onChange(of: model.selectedTool) { _, tool in
+                if tool == .magnifier { probe.requestFullResolution() }
             }
             .background(AnnotationKeyCommandHandler(
                 isEnabled: { !model.isBlockingCommit },

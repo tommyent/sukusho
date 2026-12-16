@@ -61,15 +61,26 @@ enum AnnotationCanvasExpansion {
         probe.release()
         precondition(probe.buffer == nil && probe.image(for: shared.image) == nil)
 
-        // A downscaled preview: the probe reads the file only once the pointer is over the image.
+        // A downscaled preview: casual hover does NOT decode; Tab / arrow-key ruler / eyedropper do,
+        // and the first Tab or ruler click waits for the decode and then acts.
         let frame = CGRect(x: 0, y: 0, width: 2, height: 2)
         probe.load(url, preview: source, pixels: nil, pixelsPerPoint: 2)
-        probe.hover(CGPoint(x: 5, y: 5), imageFrame: frame)
-        try await Task.sleep(for: .milliseconds(100))
-        precondition(probe.buffer == nil)
         probe.hover(CGPoint(x: 1.5, y: 1.5), imageFrame: frame)
-        for _ in 0..<200 where probe.buffer == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(probe.buffer == nil, "casual hover must not trigger lazy full-res decode")
+
+        // Pressing Tab over the image consumes the key, starts the decode, and copies the hex when ready.
+        precondition(probe.copyHovered(), "Tab over a downscaled image must trigger lazy decode and consume Tab")
+        for _ in 0..<200 where probe.copiedHex == nil { try await Task.sleep(for: .milliseconds(5)) }
         precondition(probe.image(for: source) === probe.buffer?.image && probe.buffer?.width == 2)
+        precondition(probe.copiedHex == "#FFFFFF")
+
+        // Arrow-key ruler over a not-yet-decoded downscaled image arms and triggers decode.
+        probe.load(url, preview: source, pixels: nil, pixelsPerPoint: 2)
+        probe.hover(CGPoint(x: 0.5, y: 0.5), imageFrame: frame)
+        precondition(probe.measure(.horizontal), "first arrow key must arm ruler and start lazy decode")
+        for _ in 0..<200 where probe.buffer == nil { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(probe.measuring == .horizontal && probe.hovered == PixelColor(red: 255, green: 0, blue: 0))
 
         // Arming the eyedropper starts it too; a release mid-decode drops the result.
         probe.load(url, preview: source, pixels: nil, pixelsPerPoint: 2)

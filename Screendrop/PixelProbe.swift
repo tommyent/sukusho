@@ -62,22 +62,32 @@ final class PixelProbe {
 
     @ObservationIgnored private var previewID: ObjectIdentifier?
     @ObservationIgnored private var generation = UUID()
-    /// A downscaled preview's file, decoded at full resolution the first time it's needed.
+    /// A downscaled preview's file, decoded at full resolution the first time a tool or shortcut needs it.
     @ObservationIgnored private var lazySource: URL?
     @ObservationIgnored private var decodeTask: Task<PixelBuffer?, Never>?
     /// The last decode, cancelled or not: ImageIO can't stop mid-draw, so the next waits for it.
     @ObservationIgnored private var previousDecode: Task<PixelBuffer?, Never>?
     @ObservationIgnored private var clearCopied: Task<Void, Never>?
+    @ObservationIgnored private var lastHover: (location: CGPoint, imageFrame: CGRect)?
+    @ObservationIgnored private var pendingCopy: (location: CGPoint, imageFrame: CGRect)?
+    @ObservationIgnored private var pendingMeasurePoints: [(location: CGPoint, imageFrame: CGRect)] = []
+
+    private var canDecodeLazily: Bool { buffer == nil && (lazySource != nil || decodeTask != nil) }
 
     func image(for preview: CGImage?) -> CGImage? {
         previewID == preview.map(ObjectIdentifier.init) ? buffer?.image : nil
     }
 
+    /// Triggers the lazy full-resolution decode for a downscaled capture (e.g. when a Magnifier is used).
+    func requestFullResolution() {
+        decodeIfNeeded()
+    }
+
     /// Follows the editor's base image: on open, and after a crop or its undo.
     /// `pixels` is the editor's own full-resolution copy of `preview`, shared;
-    /// without one (a giant capture shown downscaled) the probe reads `url`
-    /// itself, off the main thread, only once the pointer is over the image or
-    /// the eyedropper or ruler is armed, so that copy isn't held for nothing.
+    /// without one (a wide capture shown downscaled) the probe reads `url`
+    /// itself, off the main thread, only when the eyedropper, Tab, arrow-key
+    /// ruler or Magnifier actually needs it, so casual hover never allocates it.
     func load(_ url: URL?, preview: CGImage?, pixels: PixelBuffer?, pixelsPerPoint: CGFloat) {
         release()
         previewID = preview.map(ObjectIdentifier.init)
@@ -110,6 +120,25 @@ final class PixelProbe {
             decodeTask = nil
             lazySource = nil // once, even when it fails
             buffer = decoded
+            if let hover = lastHover {
+                let color = buffer?.pixel(at: hover.location, imageFrame: hover.imageFrame)
+                    .flatMap { buffer?.color(x: $0.x, y: $0.y) }
+                if color != hovered { hovered = color }
+            }
+            if let pending = pendingCopy {
+                pendingCopy = nil
+                if let color = buffer?.pixel(at: pending.location, imageFrame: pending.imageFrame)
+                    .flatMap({ buffer?.color(x: $0.x, y: $0.y) }) {
+                    applyCopy(color.hex)
+                }
+            }
+            if !pendingMeasurePoints.isEmpty {
+                let queued = pendingMeasurePoints
+                pendingMeasurePoints.removeAll()
+                for point in queued {
+                    placeMeasurePoint(at: point.location, imageFrame: point.imageFrame)
+                }
+            }
         }
     }
 
@@ -118,6 +147,9 @@ final class PixelProbe {
         decodeTask?.cancel()
         decodeTask = nil
         lazySource = nil
+        lastHover = nil
+        pendingCopy = nil
+        pendingMeasurePoints.removeAll()
         clearCopied?.cancel()
         clearCopied = nil
         copiedHex = nil
@@ -132,9 +164,9 @@ final class PixelProbe {
     }
 
     /// Follows the pointer, in canvas points after the camera's unproject;
-    /// nil once it leaves the canvas.
+    /// nil once it leaves the canvas. Casual hover never starts a lazy full-res decode.
     func hover(_ location: CGPoint?, imageFrame: CGRect) {
-        if location.map(imageFrame.contains) == true { decodeIfNeeded() }
+        lastHover = location.map { ($0, imageFrame) }
         let color = location
             .flatMap { buffer?.pixel(at: $0, imageFrame: imageFrame) }
             .flatMap { buffer?.color(x: $0.x, y: $0.y) }
@@ -150,7 +182,13 @@ final class PixelProbe {
     /// A click with the ruler armed (sd-855v): the first sets the start pixel,
     /// the second the end, and VoiceOver reads the result once.
     func placeMeasurePoint(at location: CGPoint, imageFrame: CGRect) {
-        guard let buffer else { return }
+        guard let buffer else {
+            if canDecodeLazily, imageFrame.contains(location) {
+                pendingMeasurePoints.append((location, imageFrame))
+                decodeIfNeeded()
+            }
+            return
+        }
         let ended = twoPoint.click(at: location, imageFrame: imageFrame, width: buffer.width, height: buffer.height)
         measureRestPoint = ended ? location : nil
         guard ended, let start = twoPoint.start, let end = twoPoint.end else { return }
@@ -186,7 +224,9 @@ final class PixelProbe {
             measuring = nil
             return false
         }
-        guard hovered != nil || measuring != nil else { return false }
+        let overLazyImage = canDecodeLazily && (lastHover.map { $0.imageFrame.contains($0.location) } ?? false)
+        guard hovered != nil || measuring != nil || overLazyImage else { return false }
+        if overLazyImage { decodeIfNeeded() }
         let starting = measuring == nil && !isMeasuringTool
         if measuring != axis { measuring = axis }
         if starting, isSensitiveMeasuring {
@@ -195,10 +235,23 @@ final class PixelProbe {
         return true
     }
 
-    /// Tab: puts the hovered colour's hex on the pasteboard. Only over the
-    /// image, so elsewhere Tab still moves the keyboard focus.
+    /// Tab or eyedropper click: puts the hovered colour's hex on the pasteboard.
+    /// Only over the image, so elsewhere Tab still moves keyboard focus. On a
+    /// downscaled capture not yet decoded, starts the decode and copies once ready.
     func copyHovered() -> Bool {
-        guard let hex = hovered?.hex else { return false }
+        if let hex = hovered?.hex {
+            applyCopy(hex)
+            return true
+        }
+        if canDecodeLazily, let hover = lastHover, hover.imageFrame.contains(hover.location) {
+            pendingCopy = hover
+            decodeIfNeeded()
+            return true
+        }
+        return false
+    }
+
+    private func applyCopy(_ hex: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(hex, forType: .string)
         copiedHex = hex
@@ -210,6 +263,5 @@ final class PixelProbe {
             guard !Task.isCancelled else { return }
             self?.copiedHex = nil
         }
-        return true
     }
 }
