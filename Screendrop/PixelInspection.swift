@@ -174,6 +174,93 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
     }
 }
 
+/// One view's share of a surface's visible holders: the view says whether its window shows it, and this keeps the
+/// count straight when the surface changes or the view goes. Main thread only, as the views that own one.
+nonisolated final class SurfaceHolder: @unchecked Sendable {
+    private(set) var surface: PurgeableIOSurface?
+    private(set) var isCounted = false
+
+    /// Shows another surface; the old one loses this holder. Call `setShowing` after.
+    func hold(_ newSurface: PurgeableIOSurface?) {
+        guard newSurface !== surface else { return }
+        setShowing(false)
+        surface = newSurface
+    }
+
+    /// True when the pixels were refilled after a purge, so a layer showing them must take them again.
+    @discardableResult
+    func setShowing(_ showing: Bool) -> Bool {
+        guard let surface, showing != isCounted else { return false }
+        isCounted = showing
+        guard showing else {
+            surface.holderBecameHidden()
+            return false
+        }
+        return surface.holderBecameVisible()
+    }
+
+    deinit { if isCounted { surface?.holderBecameHidden() } }
+}
+
+/// Whether a window's content can be seen, beyond AppKit's occlusion state, which counts a window as visible while
+/// any of its shadow shows. Measured on macOS 26.7.3: the Library flush under the menu bar stayed `.visible` (its
+/// backdrop non-volatile) with another app's window over the whole screen below the menu bar, and went occluded
+/// 200 pt lower; a plain titled window 7 pt under the menu bar did the same while its app was active, and went
+/// occluded without its shadow. The shadow shows through the clear menu bar.
+nonisolated enum WindowCoverage {
+    /// Whether a window's surfaces count as on screen. AppKit's answer is trusted while the app is active (its
+    /// windows come forward with it) or when it says hidden; otherwise a window fully under opaque windows is hidden.
+    static func isShowing(occlusionVisible: Bool, appIsActive: Bool, covered: () -> Bool) -> Bool {
+        guard occlusionVisible else { return false }
+        return appIsActive || !covered()
+    }
+
+    /// True when `covers` together hide all of `frame`.
+    static func isHidden(_ frame: CGRect, by covers: [CGRect]) -> Bool {
+        var showing = [frame.standardized]
+        for cover in covers where !showing.isEmpty {
+            showing = showing.flatMap { subtract(cover, from: $0) }
+        }
+        return showing.isEmpty
+    }
+
+    /// What of `rect` is left outside `cover`, in at most four pieces.
+    private static func subtract(_ cover: CGRect, from rect: CGRect) -> [CGRect] {
+        let overlap = rect.intersection(cover)
+        guard !overlap.isNull, !overlap.isEmpty else { return [rect] }
+        return [
+            CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: overlap.minY - rect.minY),
+            CGRect(x: rect.minX, y: overlap.maxY, width: rect.width, height: rect.maxY - overlap.maxY),
+            CGRect(x: rect.minX, y: overlap.minY, width: overlap.minX - rect.minX, height: overlap.height),
+            CGRect(x: overlap.maxX, y: overlap.minY, width: rect.maxX - overlap.maxX, height: overlap.height)
+        ].filter { $0.width > 0 && $0.height > 0 }
+    }
+
+    /// Whether the window server has `windowNumber` fully under other windows at the normal level (other apps'
+    /// documents and ours that are opaque). Levels above it (menu bar, Dock, overlays) and translucent windows let it
+    /// show. shortcut: another app's clear window at the normal level reads as opaque (the list doesn't say); its
+    /// surfaces then go volatile and are refilled when the window is seen again.
+    static func isCovered(windowNumber: Int, ownOpaqueWindows: Set<Int>) -> Bool {
+        guard windowNumber > 0,
+              let own = (CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(windowNumber))
+                as? [[CFString: Any]])?.first, let frame = bounds(own),
+              let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements],
+                CGWindowID(windowNumber)) as? [[CFString: Any]] else { return false }
+        let pid = Int(getpid())
+        let covers = above.compactMap { info -> CGRect? in
+            guard info[kCGWindowLayer] as? Int == 0, (info[kCGWindowAlpha] as? Double ?? 0) >= 1 else { return nil }
+            if info[kCGWindowOwnerPID] as? Int == pid,
+               !ownOpaqueWindows.contains(info[kCGWindowNumber] as? Int ?? 0) { return nil }
+            return bounds(info)
+        }
+        return isHidden(frame, by: covers)
+    }
+
+    private static func bounds(_ info: [CFString: Any]) -> CGRect? {
+        (info[kCGWindowBounds] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
+    }
+}
+
 /// A screenshot's pixels at full resolution, read once per base image: the
 /// editor's preview may be downscaled, so it can't give exact colours.
 /// The canvas, loupe and readout share one immutable surface, row 0 at the top.

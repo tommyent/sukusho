@@ -1036,10 +1036,11 @@ struct IOSurfaceLayerView: NSViewRepresentable {
     static func dismantleNSView(_ view: SurfaceView, coordinator: ()) { view.show(nil, gravity: .resize) }
 
     final class SurfaceView: NSView {
-        private var surface: PurgeableIOSurface?
-        /// Counted among `surface`'s visible holders.
-        private var isCounted = false
-        private var occlusionObserver: NSObjectProtocol?
+        private let holder = SurfaceHolder()
+        private var observers: [NSObjectProtocol] = []
+        /// Runs only while AppKit calls the window visible but other windows cover all of it (`WindowCoverage`):
+        /// nothing tells the app when they move away, so it looks again each second.
+        private var coverCheck: Timer?
 
         override init(frame: NSRect) {
             super.init(frame: frame)
@@ -1056,51 +1057,84 @@ struct IOSurfaceLayerView: NSViewRepresentable {
 
         override func updateLayer() {
             guard let layer else { return }
-            // Smooth when zoomed in and mipmapped when shrunk, as SwiftUI's resizable image is.
+            // Smooth when zoomed in and mipmapped when shrunk, as SwiftUI's resizable image is. The `.resize`
+            // gravities scale the surface to the layer's bounds, so `contentsScale` plays no part in sharpness.
             layer.magnificationFilter = .linear
             layer.minificationFilter = .trilinear
-            layer.contents = surface?.surface
+            layer.contents = holder.surface?.surface
         }
 
         func show(_ newSurface: PurgeableIOSurface?, gravity: CALayerContentsGravity) {
             if layer?.contentsGravity != gravity { layer?.contentsGravity = gravity }
-            guard newSurface !== surface else { return }
-            setCounted(false)
-            surface = newSurface
+            guard newSurface !== holder.surface else { return }
+            holder.hold(newSurface)
             needsDisplay = true
             updateVisibility()
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
-            occlusionObserver = window.map { window in
-                NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification,
-                                                       object: window, queue: .main) { [weak self] _ in
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            if let window {
+                let center = NotificationCenter.default
+                let update: @Sendable (Notification) -> Void = { [weak self] _ in
                     MainActor.assumeIsolated { self?.updateVisibility() }
                 }
+                observers = [
+                    center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window,
+                                       queue: .main, using: update),
+                    center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
+                                       queue: .main, using: update),
+                    // Another app's windows come forward as it activates; look once they have.
+                    center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil,
+                                       queue: .main) { [weak self] _ in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.updateVisibility() }
+                    }
+                ]
             }
             updateVisibility()
         }
 
         private func updateVisibility() {
-            setCounted(window?.occlusionState.contains(.visible) == true)
-        }
-
-        private func setCounted(_ visible: Bool) {
-            guard let surface, visible != isCounted else { return }
-            isCounted = visible
-            guard visible else { return surface.holderBecameHidden() }
-            if surface.holderBecameVisible(), let layer {
+            var covered = false
+            let showing = WindowCoverage.isShowing(
+                occlusionVisible: window?.occlusionState.contains(.visible) == true,
+                appIsActive: NSApp.isActive
+            ) {
+                covered = WindowCoverage.isCovered(
+                    windowNumber: window?.windowNumber ?? 0,
+                    ownOpaqueWindows: Set(NSApp.windows.lazy.filter(\.isOpaque).map(\.windowNumber)))
+                return covered
+            }
+            setCoverCheck(covered && holder.surface != nil)
+            if holder.setShowing(showing), let layer {
                 // Refilled in place: the same surface object, so Core Animation must be told to read it again.
                 layer.contents = nil
-                layer.contents = surface.surface
+                layer.contents = holder.surface?.surface
             }
         }
 
-        deinit {
-            if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
-            if isCounted { surface?.holderBecameHidden() }
+        private func setCoverCheck(_ on: Bool) {
+            guard on != (coverCheck != nil) else { return }
+            coverCheck?.invalidate()
+            coverCheck = nil
+            guard on else { return }
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { return timer.invalidate() }
+                    self.updateVisibility()
+                }
+            }
+            timer.tolerance = 0.5
+            RunLoop.main.add(timer, forMode: .common)
+            coverCheck = timer
+        }
+
+        isolated deinit {
+            observers.forEach(NotificationCenter.default.removeObserver)
+            coverCheck?.invalidate()
         }
     }
 }
+

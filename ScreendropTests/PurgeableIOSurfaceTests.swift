@@ -206,6 +206,87 @@ struct PurgeableIOSurfaceTests {
         #expect(popup.surface === full.surface && full.surface?.width == 64)
         withExtendedLifetime((lease, alone.hold, full.hold, popup.hold)) {}
     }
+
+    // MARK: Windows covering a surface (REPORT-m1-verify 2.6)
+
+    /// m1's Check C, in the window server's coordinates (top left, y down): the Library 7 pt under the menu bar,
+    /// TextEdit's window over the whole screen below the menu bar, then back at its own place on the right.
+    private static let library = CGRect(x: 20, y: 40, width: 1180, height: 640)
+    private static let textEditCovering = CGRect(x: 0, y: 33, width: 1920, height: 957)
+    private static let textEditAside = CGRect(x: 1240, y: 60, width: 640, height: 900)
+
+    /// The Library's backdrop is held only by the Library. AppKit kept the Library `.visible` under TextEdit (its
+    /// shadow shows in the clear menu bar), so the surface stayed non-volatile; it must go volatile while covered,
+    /// come back on uncover, and be refilled in place if the kernel took it meanwhile.
+    @Test func libraryBackdropGoesVolatileWhenCoveredAndComesBack() async throws {
+        let url = try writePNG(width: 64, height: 32)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let lease = AnnotationWallpaperPreviewCache.beginUse()
+        let loaded = try #require(await AnnotationWallpaperPreviewCache.shared.heldImage(for: url, maxPixelSize: 64))
+        let surface = try #require(loaded.surface)
+        let before = rgba(surface.image, space: Self.sRGB)
+        func state() -> UInt32 { surface.setPurgeable(PurgeableIOSurface.keepCurrent) }
+        let holder = SurfaceHolder()
+        holder.hold(surface)
+        // What the Library's layer view does on each occlusion, activation or one-second check.
+        func libraryWindowChanged(active: Bool, textEdit: CGRect) -> Bool {
+            holder.setShowing(WindowCoverage.isShowing(occlusionVisible: true, appIsActive: active) {
+                WindowCoverage.isHidden(Self.library, by: [textEdit])
+            })
+        }
+
+        #expect(!libraryWindowChanged(active: true, textEdit: Self.textEditAside))
+        #expect(state() == PurgeableIOSurface.nonVolatile, "on screen")
+        #expect(!libraryWindowChanged(active: false, textEdit: Self.textEditCovering))
+        #expect(state() == PurgeableIOSurface.volatile, "fully under another app's window")
+        #expect(!libraryWindowChanged(active: false, textEdit: Self.textEditAside), "untouched, nothing to redraw")
+        #expect(state() == PurgeableIOSurface.nonVolatile, "uncovered while Sukusho stays in the background")
+
+        // Covered again, purged under memory pressure, then brought forward: refilled before it shows.
+        #expect(!libraryWindowChanged(active: false, textEdit: Self.textEditCovering))
+        surface.setPurgeable(PurgeableIOSurface.empty)
+        #expect(libraryWindowChanged(active: true, textEdit: Self.textEditCovering), "the layer must read it again")
+        #expect(state() == PurgeableIOSurface.nonVolatile)
+        #expect(rgba(surface.image, space: Self.sRGB) == before)
+        withExtendedLifetime((lease, loaded.hold)) {}
+    }
+
+    @Test func coverageNeedsEveryPointCoveredAndTrustsAppKitWhenItCan() {
+        let frame = CGRect(x: 100, y: 100, width: 400, height: 300)
+        #expect(WindowCoverage.isHidden(frame, by: [CGRect(x: 0, y: 0, width: 1000, height: 1000)]))
+        // Two windows that meet edge to edge cover it together; with one point column between them they don't.
+        let left = CGRect(x: 0, y: 0, width: 300, height: 1000)
+        #expect(WindowCoverage.isHidden(frame, by: [left, CGRect(x: 300, y: 0, width: 700, height: 1000)]))
+        #expect(!WindowCoverage.isHidden(frame, by: [left, CGRect(x: 301, y: 0, width: 700, height: 1000)]))
+        #expect(!WindowCoverage.isHidden(frame, by: [CGRect(x: 100, y: 100, width: 400, height: 299)]))
+        #expect(!WindowCoverage.isHidden(frame, by: []))
+
+        // Hidden by AppKit (minimized, app hidden, another Space) or shown while active: the window list isn't read.
+        var asked = 0
+        #expect(!WindowCoverage.isShowing(occlusionVisible: false, appIsActive: false) { asked += 1; return false })
+        #expect(WindowCoverage.isShowing(occlusionVisible: true, appIsActive: true) { asked += 1; return true })
+        #expect(asked == 0)
+        #expect(WindowCoverage.isShowing(occlusionVisible: true, appIsActive: false) { asked += 1; return false })
+        #expect(asked == 1)
+    }
+
+    @Test func holderMovesItsCountWithTheSurfaceAndLetsGoWhenItEnds() throws {
+        let first = try #require(PurgeableIOSurface(copying: image([[1, 2, 3, 255]], width: 1)))
+        let second = try #require(PurgeableIOSurface(copying: image([[4, 5, 6, 255]], width: 1)))
+        var holder: SurfaceHolder? = SurfaceHolder()
+        holder?.hold(first)
+        holder?.setShowing(true)
+        #expect(first.visibleHolderCount == 1)
+        holder?.hold(second)
+        holder?.setShowing(true)
+        #expect(first.visibleHolderCount == 0 && second.visibleHolderCount == 1)
+        #expect(first.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.volatile)
+        holder?.setShowing(true)
+        #expect(second.visibleHolderCount == 1, "showing twice counts once")
+        holder = nil
+        #expect(second.visibleHolderCount == 0, "a view that goes lets its count go")
+        #expect(second.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.volatile)
+    }
 }
 
 nonisolated private final class Counter: @unchecked Sendable {
