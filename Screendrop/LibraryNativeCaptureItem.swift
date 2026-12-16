@@ -44,8 +44,19 @@ final class LibraryNativeCaptureItem: NSCollectionViewItem, LibraryCellItem {
     private var request: String?
     /// Bumped to drop the observation of an earlier capture.
     private var generation = 0
-    private var agentHost: NSHostingView<AnyView>?
+    /// Notifies the hosting card whenever a small hosted SwiftUI accessory (e.g. Agent Prompt "Copied" pill)
+    /// changes its intrinsic width so the card re-runs caption layout instead of clipping it.
+    private final class IntrinsicSizeHostingView<Content: View>: NSHostingView<Content> {
+        var onIntrinsicSizeChange: (() -> Void)?
+        override func invalidateIntrinsicContentSize() {
+            super.invalidateIntrinsicContentSize()
+            onIntrinsicSizeChange?()
+        }
+    }
+
+    private var agentHost: IntrinsicSizeHostingView<AnyView>?
     private var renameHost: NSHostingView<CaptureNameField>?
+    private var renamingItemID: String?
 
     override func loadView() {
         let card = LibraryCaptureCardView(style: LibraryNativeCardStyle(theme: .classicLight, dark: false),
@@ -187,8 +198,12 @@ final class LibraryNativeCaptureItem: NSCollectionViewItem, LibraryCellItem {
         let mark = AnyView(AgentPromptCardMark(item: capture, size: 16).id(capture.id).fixedSize().libraryRaisedIcon())
         if let agentHost { agentHost.rootView = mark }
         else {
-            let host = NSHostingView(rootView: mark)
+            let host = IntrinsicSizeHostingView(rootView: mark)
             host.sizingOptions = [.intrinsicContentSize]
+            host.onIntrinsicSizeChange = { [weak self] in
+                guard let self, self.isViewLoaded else { return }
+                self.card.needsLayout = true
+            }
             agentHost = host
         }
         card.titleAccessory = agentHost
@@ -197,14 +212,16 @@ final class LibraryNativeCaptureItem: NSCollectionViewItem, LibraryCellItem {
     private func setRenameField(_ capture: CaptureLibraryItem?) {
         guard let capture else {
             renameHost = nil
+            renamingItemID = nil
             card.renameField = nil
             return
         }
-        guard renameHost == nil else { return }
+        guard renameHost == nil || renamingItemID != capture.id else { return }
         let host = NSHostingView(rootView: CaptureNameField(id: capture.id, location: .card, font: DS.TypeScale.cardTitle,
                                                             placeholder: capture.gridTitle))
         host.sizingOptions = []
         renameHost = host
+        renamingItemID = capture.id
         card.renameField = host
     }
 

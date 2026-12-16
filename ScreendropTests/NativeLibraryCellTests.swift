@@ -326,4 +326,44 @@ import Testing
         for card in cards { card.removeFromSuperview() }
         warm.removeFromSuperview()
     }
+
+    @Test func pillsRestyleAcrossThemesAndKeepDropShadowsUnclipped() throws {
+        let card = Self.card(.classicLight)
+        card.configure(Self.content(title: "Recording", video: true), style: Self.style(.classicLight))
+        card.layoutSubtreeIfNeeded()
+
+        let pills = Self.views(in: card).compactMap { $0 as? LibraryCardPillView }
+        let buttons = Self.views(in: card).compactMap { $0 as? LibraryCardIconButton }
+        let pill = try #require(pills.first)
+        let cloud = try #require(buttons.first { $0.drawsMarkGround })
+        #expect(!pill.clipsToBounds && pill.layer?.masksToBounds == false)
+        #expect(!cloud.clipsToBounds && cloud.layer?.masksToBounds == false)
+        #expect(pill.marks == AppTheme.classicLight.marks)
+
+        card.restyle(Self.style(.glassDark))
+        #expect(pill.marks == AppTheme.glassDark.marks)
+        #expect(pill.layer?.backgroundColor == AppTheme.glassDark.marks.fill.nsColor.cgColor)
+    }
+
+    @Test func placeholderGlyphUpdatesAcrossPhotoAndVideoReuse() throws {
+        let card = Self.card(.classicLight)
+        card.configure(Self.content(title: "Photo", video: false), style: Self.style(.classicLight))
+        card.thumbnail = nil
+        card.layoutSubtreeIfNeeded()
+
+        func placeholderContents(in view: NSView) -> AnyObject? {
+            func find(_ layer: CALayer) -> [CALayer] { [layer] + (layer.sublayers ?? []).flatMap(find) }
+            return view.layer.flatMap { root in
+                find(root).first { $0.contentsGravity == .center && !$0.isHidden && $0.contents != nil }?.contents as AnyObject?
+            }
+        }
+        let photoGlyph = try #require(placeholderContents(in: card))
+
+        card.resetForReuse()
+        card.configure(Self.content(title: "Video", video: true), style: Self.style(.classicLight))
+        card.thumbnail = nil
+        card.layoutSubtreeIfNeeded()
+        let videoGlyph = try #require(placeholderContents(in: card))
+        #expect(photoGlyph !== videoGlyph)
+    }
 }
