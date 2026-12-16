@@ -4,7 +4,7 @@ import AppKit
 import ImageIO
 
 // The probe's only unrelated dependency; no app, defaults or Library services.
-enum AnnotationCanvasExpansion {
+nonisolated enum AnnotationCanvasExpansion {
     static func pixelsPerPoint(of source: CGImageSource) -> CGFloat {
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         return max(1, CGFloat((properties?[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue ?? 72) / 72)
@@ -81,6 +81,27 @@ enum AnnotationCanvasExpansion {
         precondition(probe.measure(.horizontal), "first arrow key must arm ruler and start lazy decode")
         for _ in 0..<200 where probe.buffer == nil { try await Task.sleep(for: .milliseconds(5)) }
         precondition(probe.measuring == .horizontal && probe.hovered == PixelColor(red: 255, green: 0, blue: 0))
+
+        // Saving can repoint baseImageURL (e.g. moving the clean base to *.base.png); updateLazySource tracks it.
+        let movedURL = FileManager.default.temporaryDirectory.appendingPathComponent("pixel-check-moved-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: movedURL) }
+        try FileManager.default.copyItem(at: url, to: movedURL)
+        probe.load(FileManager.default.temporaryDirectory.appendingPathComponent("stale-\(UUID()).png"),
+                   preview: source, pixels: nil, pixelsPerPoint: 2)
+        probe.updateLazySource(movedURL)
+        probe.hover(CGPoint(x: 0.5, y: 0.5), imageFrame: frame)
+        precondition(probe.copyHovered())
+        for _ in 0..<200 where probe.copiedHex == nil { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(probe.copiedHex == "#FF0000")
+
+        // Clearing queued ruler points during a lazy decode drops them instead of placing a stray start mark.
+        probe.load(url, preview: source, pixels: nil, pixelsPerPoint: 2)
+        probe.isMeasuringTool = true
+        probe.placeMeasurePoint(at: CGPoint(x: 0.5, y: 0.5), imageFrame: frame)
+        precondition(probe.clearMeasurePoints())
+        for _ in 0..<200 where probe.buffer == nil { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(probe.twoPoint.start == nil)
+        probe.isMeasuringTool = false
 
         // Arming the eyedropper starts it too; a release mid-decode drops the result.
         probe.load(url, preview: source, pixels: nil, pixelsPerPoint: 2)

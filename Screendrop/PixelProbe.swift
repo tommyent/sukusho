@@ -47,9 +47,12 @@ final class PixelProbe {
                 isPicking = false
                 decodeIfNeeded()
                 updateMeasureModifiers(NSEvent.modifierFlags, announce: false)
-            } else if twoPoint.start != nil {
-                twoPoint = PixelTwoPoint()
-                measureRestPoint = nil
+            } else {
+                pendingMeasurePoints.removeAll()
+                if twoPoint.start != nil {
+                    twoPoint = PixelTwoPoint()
+                    measureRestPoint = nil
+                }
             }
         }
     }
@@ -72,7 +75,7 @@ final class PixelProbe {
     @ObservationIgnored private var pendingCopy: (location: CGPoint, imageFrame: CGRect)?
     @ObservationIgnored private var pendingMeasurePoints: [(location: CGPoint, imageFrame: CGRect)] = []
 
-    private var canDecodeLazily: Bool { buffer == nil && (lazySource != nil || decodeTask != nil) }
+    var needsFullResolution: Bool { buffer == nil && (lazySource != nil || decodeTask != nil) }
 
     func image(for preview: CGImage?) -> CGImage? {
         previewID == preview.map(ObjectIdentifier.init) ? buffer?.image : nil
@@ -81,6 +84,20 @@ final class PixelProbe {
     /// Triggers the lazy full-resolution decode for a downscaled capture (e.g. when a Magnifier is used).
     func requestFullResolution() {
         decodeIfNeeded()
+    }
+
+    /// Updates the file URL used for a lazy full-resolution decode when saving rewrites or removes `*.base.png`
+    /// without replacing the editor's `previewCGImage`.
+    func updateLazySource(_ url: URL?) {
+        guard buffer == nil, url != lazySource else { return }
+        let wasDecoding = decodeTask != nil
+        if wasDecoding {
+            generation = UUID()
+            decodeTask?.cancel()
+            decodeTask = nil
+        }
+        lazySource = url
+        if wasDecoding || isPicking || isMeasuringTool { decodeIfNeeded() }
     }
 
     /// Follows the editor's base image: on open, and after a crop or its undo.
@@ -121,14 +138,14 @@ final class PixelProbe {
             lazySource = nil // once, even when it fails
             buffer = decoded
             if let hover = lastHover {
-                let color = buffer?.pixel(at: hover.location, imageFrame: hover.imageFrame)
-                    .flatMap { buffer?.color(x: $0.x, y: $0.y) }
+                let color = self.buffer?.pixel(at: hover.location, imageFrame: hover.imageFrame)
+                    .flatMap { self.buffer?.color(x: $0.x, y: $0.y) }
                 if color != hovered { hovered = color }
             }
             if let pending = pendingCopy {
                 pendingCopy = nil
-                if let color = buffer?.pixel(at: pending.location, imageFrame: pending.imageFrame)
-                    .flatMap({ buffer?.color(x: $0.x, y: $0.y) }) {
+                if let color = self.buffer?.pixel(at: pending.location, imageFrame: pending.imageFrame)
+                    .flatMap({ self.buffer?.color(x: $0.x, y: $0.y) }) {
                     applyCopy(color.hex)
                 }
             }
@@ -183,7 +200,7 @@ final class PixelProbe {
     /// the second the end, and VoiceOver reads the result once.
     func placeMeasurePoint(at location: CGPoint, imageFrame: CGRect) {
         guard let buffer else {
-            if canDecodeLazily, imageFrame.contains(location) {
+            if needsFullResolution, imageFrame.contains(location) {
                 pendingMeasurePoints.append((location, imageFrame))
                 decodeIfNeeded()
             }
@@ -199,7 +216,9 @@ final class PixelProbe {
 
     /// Escape clears a two-point measurement first; false when there's none.
     func clearMeasurePoints() -> Bool {
-        guard twoPoint.start != nil else { return false }
+        let hadPending = !pendingMeasurePoints.isEmpty
+        pendingMeasurePoints.removeAll()
+        guard twoPoint.start != nil else { return hadPending }
         measureRestPoint = nil
         return twoPoint.clear()
     }
@@ -224,7 +243,7 @@ final class PixelProbe {
             measuring = nil
             return false
         }
-        let overLazyImage = canDecodeLazily && (lastHover.map { $0.imageFrame.contains($0.location) } ?? false)
+        let overLazyImage = needsFullResolution && (lastHover.map { $0.imageFrame.contains($0.location) } ?? false)
         guard hovered != nil || measuring != nil || overLazyImage else { return false }
         if overLazyImage { decodeIfNeeded() }
         let starting = measuring == nil && !isMeasuringTool
@@ -243,7 +262,7 @@ final class PixelProbe {
             applyCopy(hex)
             return true
         }
-        if canDecodeLazily, let hover = lastHover, hover.imageFrame.contains(hover.location) {
+        if needsFullResolution, let hover = lastHover, hover.imageFrame.contains(hover.location) {
             pendingCopy = hover
             decodeIfNeeded()
             return true

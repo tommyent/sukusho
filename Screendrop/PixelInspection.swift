@@ -70,7 +70,7 @@ nonisolated struct PixelBuffer: Sendable {
               let sharedImage = CGImage(width: width, height: height, bitsPerComponent: 8,
                 bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
                 bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
+                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
         self.width = width
         self.height = height
         self.bytes = bytes

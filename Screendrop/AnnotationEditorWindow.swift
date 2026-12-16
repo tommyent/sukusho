@@ -227,14 +227,16 @@ private struct AnnotationEditorContent: View {
             .task(id: model.previewCGImage.map(ObjectIdentifier.init)) {
                 probe.load(model.baseImageURL, preview: model.previewCGImage,
                            pixels: model.pixelBuffer, pixelsPerPoint: model.imagePixelsPerPoint)
-                if model.selectedTool == .magnifier || model.engine.shapes.contains(where: {
-                    if case .magnifier = $0.kind { return true }; return false
-                }) {
-                    probe.requestFullResolution()
-                }
+                requestFullResolutionIfMagnifierPresent()
+            }
+            .onChange(of: model.baseImageURL) { _, url in
+                probe.updateLazySource(url)
             }
             .onChange(of: model.selectedTool) { _, tool in
                 if tool == .magnifier { probe.requestFullResolution() }
+            }
+            .onChange(of: model.revision) { _, _ in
+                requestFullResolutionIfMagnifierPresent()
             }
             .background(AnnotationKeyCommandHandler(
                 isEnabled: { !model.isBlockingCommit },
@@ -912,6 +914,15 @@ private struct AnnotationEditorContent: View {
 
     private func clearInspectorFocus() {
         focusedField = nil
+    }
+
+    private func requestFullResolutionIfMagnifierPresent() {
+        guard probe.needsFullResolution else { return }
+        if model.selectedTool == .magnifier || model.engine.shapes.contains(where: {
+            if case .magnifier = $0.kind { return true }; return false
+        }) {
+            probe.requestFullResolution()
+        }
     }
 }
 
