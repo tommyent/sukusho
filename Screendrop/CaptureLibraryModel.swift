@@ -268,9 +268,11 @@ final class CaptureLibraryModel {
         let activeSessionPath = ScreenRecordingManager.shared.activeSessionDirectoryURL?.standardizedFileURL.path
         let historyLoaded = ScreenshotHistoryStore.shared.isFullyLoaded
         isLoading = true
+        // The first scan starts at once: the window is waiting on it with nothing to show.
+        let coalesces = hasLoaded
         refreshTask = Task {
             // Coalesce capture completion, project saves and window activation.
-            try? await Task.sleep(for: .milliseconds(100))
+            if coalesces { try? await Task.sleep(for: .milliseconds(100)) }
             guard !Task.isCancelled else { return }
             let scan = Task.detached(priority: .userInitiated) {
                 CaptureLibraryScanner.scan(history: history, historyDirectory: directory, excludingSessionPath: activeSessionPath)
