@@ -201,8 +201,8 @@ nonisolated final class CaptureThumbnailMemory: @unchecked Sendable {
         applyBudget()
     }
 
-    /// The sizes thumbnails are decoded at.
-    static func bucket(for pixelSize: CGFloat) -> Int { pixelSize > 320 ? 640 : 320 }
+    /// The sizes thumbnails are decoded at: a card up to 240 pt wide at 2x takes 480 px, 56% of 640's bytes.
+    static func bucket(for pixelSize: CGFloat) -> Int { pixelSize <= 320 ? 320 : pixelSize <= 480 ? 480 : 640 }
 
     /// Room for about twice the thumbnails on screen, so the screenful just scrolled past comes back without a
     /// reload: at least 8 MB and 24 thumbnails, at most 24 MB. `shownBytes` counts each as a square of its size.
