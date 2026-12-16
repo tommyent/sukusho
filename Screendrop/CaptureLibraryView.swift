@@ -12,6 +12,18 @@ struct CaptureLibraryWindow: View {
     @State private var inspectorVisible = InspectorVisibilityStore.initial(forKey: CaptureLibraryView.inspectorKey)
     @State private var inspectorFold = InspectorFoldBox()
     @State private var hostWindow = WeakWindow()
+    /// Waiting to drop the thumbnails off screen, since the Library stopped being the window in use.
+    @State private var inactiveTrim: Task<Void, Never>?
+
+    /// The cards on screen keep their own thumbnails; the rest come back from the disk cache on the next scroll.
+    /// Five seconds, so a click in another window and back costs nothing.
+    private func trimThumbnailsWhenInactive() {
+        inactiveTrim?.cancel()
+        inactiveTrim = Task {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            await CaptureLibraryThumbnails.shared.removeAll()
+        }
+    }
 
     var body: some View {
         Group {
@@ -32,8 +44,23 @@ struct CaptureLibraryWindow: View {
             guard let key = notification.object as? NSWindow, key === hostWindow.window, !isOpen else { return }
             isOpen = true
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignMainNotification)) { notification in
+            guard let resigning = notification.object as? NSWindow, resigning === hostWindow.window else { return }
+            trimThumbnailsWhenInactive()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            if isOpen { trimThumbnailsWhenInactive() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeMainNotification)) { notification in
+            guard let main = notification.object as? NSWindow, main === hostWindow.window else { return }
+            inactiveTrim?.cancel()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if hostWindow.window?.isMainWindow == true { inactiveTrim?.cancel() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
             guard let closing = notification.object as? NSWindow, closing === hostWindow.window else { return }
+            inactiveTrim?.cancel()
             isOpen = false
             CloudThumbnails.removeAll()
             Task { await CaptureLibraryThumbnails.shared.removeAll() }
