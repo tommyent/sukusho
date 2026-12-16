@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import ImageIO
+import Security
 import SwiftUI
 import UniformTypeIdentifiers
 @testable import Screendrop
@@ -42,14 +43,26 @@ import UniformTypeIdentifiers
     }
 
     static func main() async throws {
-        precondition(home.lastPathComponent.hasPrefix("library-editor-"))
-        precondition(FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL == home.standardizedFileURL)
-        precondition(ScreendropStorage.applicationSupportDirectory.path.hasPrefix(home.path + "/"))
+        if CommandLine.arguments.dropFirst().first == "guard-selftest" {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "sukusho-harness-guard-selftest-nonexistent",
+            ]
+            _ = SecItemCopyMatching(query as CFDictionary, nil)
+            fputs("UNGUARDED: keychain call went through\n", stderr)
+            exit(1)
+        }
+        let resolvedHome = home.resolvingSymlinksInPath()
+        precondition(resolvedHome.lastPathComponent.hasPrefix("library-editor-"))
+        precondition(FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath() == resolvedHome)
+        precondition(ScreendropStorage.applicationSupportDirectory.resolvingSymlinksInPath().path.hasPrefix(resolvedHome.path + "/"))
+        let resolvedTemp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).resolvingSymlinksInPath()
+        precondition(resolvedTemp.path.hasPrefix(resolvedHome.path + "/"), "NSTemporaryDirectory escaped isolated home: \(resolvedTemp.path)")
         switch CommandLine.arguments.last {
         case "library": try await library()
         case "first-library":
             let ns = try await libraryReady(reload: false)
-            precondition(CaptureLibraryModel.shared.visibleItems.count == count - (count + 10) / 11)
+            precondition(CaptureLibraryModel.shared.visibleItems.count == count)
             print(ns)
         case "editor": try await editor()
         case "studio": studio()
@@ -135,7 +148,7 @@ import UniformTypeIdentifiers
         try JSONEncoder().encode(saved).write(to: support.appendingPathComponent("library-saved.json"))
         let history = ScreenshotHistoryStore.shared
         let model = CaptureLibraryModel.shared
-        let all = rows.indices.reversed().filter { $0 % 11 != 0 }
+        let all = Array(rows.indices.reversed())
         func ids(_ indices: [Int]) -> [String] { indices.map { rows[$0].id.uuidString } }
         let everyday = ids(all), recordings = ids(all.filter { $0 % 8 == 0 })
         let fromSafari = ids(all.filter { $0 % 3 == 0 }), tagged = ids(all.filter { $0 % 10 == 0 })

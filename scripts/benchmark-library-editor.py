@@ -18,6 +18,7 @@ if not (objects / "AppEntry.o").exists():
     sys.exit("Build Release with SWIFT_COMPILATION_MODE=singlefile ENABLE_TESTABILITY=YES first.")
 
 binary = dd / "LibraryEditorBenchmark"
+guard = dd / "harness-guard.dylib"
 
 def clear_defaults():
     # cfprefsd ignores CFFIXED_USER_HOME. Clear only this CLI's domain, including its cached values.
@@ -35,6 +36,13 @@ def clean_defaults():
         clear_defaults()
 
 subprocess.run([
+    "xcrun", "clang", "-dynamiclib",
+    "-framework", "Security", "-framework", "CoreGraphics", "-framework", "ApplicationServices",
+    "-Wno-deprecated-declarations",
+    "-o", str(guard), str(repo / "scripts/harness-guard.c"),
+], check=True)
+
+subprocess.run([
     "xcrun", "swiftc", "-O", "-parse-as-library", "-target", f"{arch}-apple-macos26.0",
     "-I", products, "-I", objects, "-F", sparkle, "-framework", "Sparkle",
     "-Xlinker", "-rpath", "-Xlinker", sparkle, products / "DockProgress.o",
@@ -42,7 +50,19 @@ subprocess.run([
     *(o for o in sorted(objects.glob("*.o")) if o.name != "AppEntry.o"), "-o", binary,
 ], check=True)
 with tempfile.TemporaryDirectory(prefix="library-editor-", dir=dd) as home:
-    env = dict(os.environ, HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home)
+    tmp = Path(home) / "tmp"
+    tmp.mkdir()
+    env = dict(
+        os.environ,
+        HOME=home,
+        CFFIXED_USER_HOME=home,
+        TMPDIR=str(tmp),
+        HARNESS_TEMP_DIR=f"{tmp}/",
+        DYLD_INSERT_LIBRARIES=str(guard),
+    )
+    selftest = subprocess.run([binary, "guard-selftest"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    if selftest.returncode != 7 or "GUARD: blocked" not in selftest.stderr:
+        sys.exit(f"STOP: harness-guard.dylib did not block keychain self-test (exit {selftest.returncode}: {selftest.stderr.strip()})")
     with clean_defaults():
         subprocess.run(["/usr/bin/time", "-l", binary, *sys.argv[2:]], cwd=repo, check=True, env=env)
     if sys.argv[2:] == ["library"]:
