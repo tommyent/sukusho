@@ -298,6 +298,7 @@ final class LibraryCaptureCardView: NSView {
         faceView.layer!.addSublayer(iconLayer)
         faceView.layer!.addSublayer(draftLayer)
         for layer in [iconLayer, draftLayer, placeholderLayer] { layer.contentsGravity = .resize }
+        placeholderLayer.name = "placeholder"
 
         pictureLayer.addSublayer(pictureClip)
         pictureClip.masksToBounds = true
@@ -1273,6 +1274,9 @@ final class LibraryCardIconButton: NSView {
     private func updateGround() {
         guard drawsMarkGround, let marks, let layer else { return }
         layer.cornerRadius = diameter / 2
+        // AppKit flips `clipsToBounds` and `layer.masksToBounds` back to `true` when `cornerRadius` is set.
+        clipsToBounds = false
+        layer.masksToBounds = false
         layer.backgroundColor = marks.fill.nsColor.cgColor
         layer.borderWidth = 0.5
         layer.borderColor = (marks.isDark ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.15)).cgColor
@@ -1377,8 +1381,10 @@ final class LibraryCardPillView: NSView {
     private func applyMarks() {
         appearance = NSAppearance(named: marks.isDark ? .darkAqua : .aqua)
         guard let layer else { return }
-        layer.masksToBounds = false
         layer.cornerRadius = frame.height / 2
+        // AppKit flips `clipsToBounds` and `layer.masksToBounds` back to `true` when `cornerRadius` is set.
+        clipsToBounds = false
+        layer.masksToBounds = false
         layer.backgroundColor = marks.fill.nsColor.cgColor
         layer.borderWidth = 0.5
         layer.borderColor = (marks.isDark ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.15)).cgColor

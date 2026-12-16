@@ -353,9 +353,8 @@ import Testing
 
         func placeholderContents(in view: NSView) -> AnyObject? {
             func find(_ layer: CALayer) -> [CALayer] { [layer] + (layer.sublayers ?? []).flatMap(find) }
-            return view.layer.flatMap { root in
-                find(root).first { $0.contentsGravity == .center && !$0.isHidden && $0.contents != nil }?.contents as AnyObject?
-            }
+            return Self.views(in: view).compactMap(\.layer).flatMap(find)
+                .first { $0.name == "placeholder" && !$0.isHidden }?.contents as AnyObject?
         }
         let photoGlyph = try #require(placeholderContents(in: card))
 

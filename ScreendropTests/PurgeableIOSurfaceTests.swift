@@ -290,7 +290,7 @@ struct PurgeableIOSurfaceTests {
 
     @Test func allHoldersSeeARefillAfterAPurge() throws {
         let pixels: [[UInt8]] = [[12, 34, 56, 255]]
-        let source = image(pixels, width: 1)
+        let source = try image(pixels, width: 1)
         let surface = try #require(PurgeableIOSurface(copying: source))
         let refills = Counter()
         surface.refill = { target in refills.add(); return target.fill(with: source) }
@@ -315,7 +315,7 @@ struct PurgeableIOSurfaceTests {
 
     @Test func cpuReadersRefillAPurgedVolatileSurface() throws {
         let pixels: [[UInt8]] = [[200, 100, 50, 255]]
-        let source = image(pixels, width: 1)
+        let source = try image(pixels, width: 1)
         let surface = try #require(PurgeableIOSurface(copying: source))
         let refills = Counter()
         surface.refill = { target in refills.add(); return target.fill(with: source) }
@@ -337,8 +337,16 @@ struct PurgeableIOSurfaceTests {
     }
 
     @Test func editorRefillTracksRebasedBaseURL() throws {
-        let initial = try writePNG(pixels: [[255, 0, 0, 255]], width: 1, space: Self.sRGB)
-        let rebased = try writePNG(pixels: [[0, 255, 0, 255]], width: 1, space: Self.sRGB)
+        func writePixel(_ rgbaPixel: [UInt8]) throws -> URL {
+            let img = try image([rgbaPixel], width: 1)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("surface-\(UUID()).png")
+            let writer = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+            CGImageDestinationAddImage(writer, img, nil)
+            #expect(CGImageDestinationFinalize(writer))
+            return url
+        }
+        let initial = try writePixel([255, 0, 0, 255])
+        let rebased = try writePixel([0, 255, 0, 255])
         defer {
             try? FileManager.default.removeItem(at: initial)
             try? FileManager.default.removeItem(at: rebased)
