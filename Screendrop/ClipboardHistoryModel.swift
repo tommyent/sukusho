@@ -181,9 +181,9 @@ final class ClipboardHistoryModel {
     func popupWillOpen() {
         popupOpenings += 1
         refresh()
-        // ★ Saved's starred recordings come from the Library's scan: one starts now unless one is under way, and the
-        // list fills in when it returns. Nothing waits for it.
-        if !CaptureLibraryModel.shared.isLoading { CaptureLibraryModel.shared.refresh() }
+        // ★ Saved's starred recordings come from the Library's scan: one starts now unless one is under way or the
+        // last one still stands, and the list fills in when it returns. Nothing waits for it.
+        CaptureLibraryModel.shared.refreshIfStale()
     }
 
     func sections(filter: ClipboardFilter, query: String, includesSnippets: Bool = false,
