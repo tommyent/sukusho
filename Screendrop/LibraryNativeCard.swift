@@ -236,6 +236,7 @@ final class LibraryCaptureCardView: NSView {
     private let pictureClip = CALayer()
     private let placeholderGround = CALayer()
     private let placeholderLayer = CALayer()
+    private var placeholderKey: String?
     private let imageLayer = CALayer()
     private let tallFade = CAGradientLayer()
     /// Classic's well shadows, bevel, wash and hairline, made only for a card that draws them.
@@ -349,16 +350,20 @@ final class LibraryCaptureCardView: NSView {
         geometry = nil
         needsLayout = true
         layoutSubtreeIfNeeded()
-        applyStyle()
-        applyContent()
-        layoutCaption()
-        layoutPills()
+        if geometry == nil {
+            applyStyle()
+            applyContent()
+            layoutCaption()
+            layoutPills()
+        }
     }
 
     /// Back to an empty card, for reuse: nothing of the last capture stays, and its thumbnail stops counting.
     func resetForReuse() {
         content = nil
         thumbnail = nil
+        placeholderKey = nil
+        placeholderLayer.contents = nil
         isHovering = false
         isPressed = false
         isSelected = false
@@ -622,9 +627,9 @@ final class LibraryCaptureCardView: NSView {
             selectedEdge.isHidden = !style.showsSelectedLightEdge
             selectedEdge.borderColor = style.selectedLightEdge.cgColor
             selectedEdge.borderWidth = 1
-            if let content { placeholderLayer.contents = LibraryCardSymbols.placeholder(content.placeholderSymbol, appearance: effectiveAppearance, scale: scale) }
         }
-        updateEdgeRing()
+        updatePictureContents()
+        updateEdgeRing(animated: false)
         layoutImage()
     }
 
@@ -664,14 +669,15 @@ final class LibraryCaptureCardView: NSView {
         }
     }
 
-    private func updateEdgeRing() {
+    private func updateEdgeRing(animated: Bool) {
         guard let edge = style.edge(hovering: isHovering, selected: isSelected) else {
             edgeRing.isHidden = true
             return
         }
         edgeRing.isHidden = false
         effectiveAppearance.performAsCurrentDrawingAppearance { edgeRing.borderColor = edge.color.cgColor }
-        animate(edgeRing, "borderWidth", to: edge.width, spring: depth.springs(reduceMotion: style.reduceMotion))
+        let spring = animated ? depth.springs(reduceMotion: style.reduceMotion) : nil
+        animate(edgeRing, "borderWidth", to: edge.width, spring: spring)
     }
 
     // MARK: Depth
@@ -696,7 +702,7 @@ final class LibraryCaptureCardView: NSView {
         animate(upperLip, "opacity", to: new.upperLipOpacity, spring: spring)
         // Every recipe rises and sinks; Reduce Motion keeps the face still and changes the shadows at once.
         animate(liftView.layer!, "sublayerTransform.translation.y", to: style.reduceMotion ? 0 : new.lift, spring: spring)
-        updateEdgeRing()
+        updateEdgeRing(animated: animated)
         if selectionChanged || !animated {
             // Its own trigger: AppKit selects on mouse-down, while the depth still reads pressed.
             let quick = animated && !style.reduceMotion ? LibraryCardSpring.morphQuick : nil
@@ -808,8 +814,15 @@ final class LibraryCaptureCardView: NSView {
         imageLayer.contents = thumbnail
         imageLayer.isHidden = thumbnail == nil
         placeholderLayer.isHidden = thumbnail != nil || content == nil
-        if let content, thumbnail == nil, placeholderLayer.contents == nil {
-            placeholderLayer.contents = LibraryCardSymbols.placeholder(content.placeholderSymbol, appearance: effectiveAppearance, scale: scale)
+        if let content, thumbnail == nil {
+            let key = "\(content.placeholderSymbol)|\(scale)|\(effectiveAppearance.name.rawValue)"
+            if placeholderKey != key || placeholderLayer.contents == nil {
+                placeholderKey = key
+                placeholderLayer.contents = LibraryCardSymbols.placeholder(content.placeholderSymbol, appearance: effectiveAppearance, scale: scale)
+            }
+        } else if content == nil {
+            placeholderKey = nil
+            placeholderLayer.contents = nil
         }
         layoutImage()
         CATransaction.commit()
@@ -864,9 +877,13 @@ final class LibraryCaptureCardView: NSView {
     }
 
     private func setPills(_ pills: [LibraryCardPillView.Pill]) {
-        if pillViews.map(\.pill) == pills { return }
+        let marks = style.theme.marks
+        if pillViews.map(\.pill) == pills {
+            for view in pillViews where view.marks != marks { view.restyle(marks: marks) }
+            return
+        }
         pillViews.forEach { $0.removeFromSuperview() }
-        pillViews = pills.map { LibraryCardPillView(pill: $0, marks: style.theme.marks) }
+        pillViews = pills.map { LibraryCardPillView(pill: $0, marks: marks) }
         for view in pillViews { liftView.addSubview(view, positioned: .below, relativeTo: cloudButton) }
     }
 
@@ -1230,6 +1247,8 @@ final class LibraryCardIconButton: NSView {
         self.diameter = diameter
         super.init(frame: CGRect(x: 0, y: 0, width: diameter, height: diameter))
         wantsLayer = true
+        clipsToBounds = false
+        layer?.masksToBounds = false
         layerContentsRedrawPolicy = .never
         imageLayer.contentsGravity = .resize
         layer?.addSublayer(imageLayer)
@@ -1324,7 +1343,7 @@ final class LibraryCardPillView: NSView {
     override var isFlipped: Bool { true }
     let pill: Pill
     var corner: Corner { pill.corner }
-    private let marks: AppTheme.Marks
+    private(set) var marks: AppTheme.Marks
     private let imageSize: CGSize?
     private let text: NSAttributedString?
 
@@ -1337,13 +1356,28 @@ final class LibraryCardPillView: NSView {
         imageSize = pill.symbol.flatMap { LibraryCardSymbols.symbol($0, pointSize: 10, weight: .medium)?.size }
         text = pill.text.map { NSAttributedString(string: $0, attributes: [.font: pill.monospacedDigits ? Self.digits : Self.font]) }
         super.init(frame: .zero)
-        appearance = NSAppearance(named: marks.isDark ? .darkAqua : .aqua)
         wantsLayer = true
+        clipsToBounds = false
+        layer?.masksToBounds = false
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         toolTip = pill.help
         setAccessibilityElement(false)
         frame.size = contentSize
-        let layer = layer!
+        applyMarks()
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func restyle(marks: AppTheme.Marks) {
+        guard marks != self.marks else { return }
+        self.marks = marks
+        applyMarks()
+        needsDisplay = true
+    }
+
+    private func applyMarks() {
+        appearance = NSAppearance(named: marks.isDark ? .darkAqua : .aqua)
+        guard let layer else { return }
+        layer.masksToBounds = false
         layer.cornerRadius = frame.height / 2
         layer.backgroundColor = marks.fill.nsColor.cgColor
         layer.borderWidth = 0.5
@@ -1354,7 +1388,6 @@ final class LibraryCardPillView: NSView {
         layer.shadowOffset = CGSize(width: 0, height: 1)
         layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: frame.height / 2, cornerHeight: frame.height / 2, transform: nil)
     }
-    required init?(coder: NSCoder) { nil }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
