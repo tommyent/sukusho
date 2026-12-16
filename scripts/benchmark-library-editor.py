@@ -7,6 +7,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+import time
 
 repo = Path(__file__).resolve().parents[1]
 dd = Path(sys.argv[1]).resolve()
@@ -26,6 +27,22 @@ def clear_defaults():
     if result.returncode and "not found" not in result.stderr:
         sys.exit("Could not reset benchmark defaults: " + result.stderr)
     (Path.home() / "Library/Preferences" / f"{binary.name}.plist").unlink(missing_ok=True)
+
+def run_measured(cmd, *, cwd, env):
+    # Launch directly instead of through SIP-protected /usr/bin/time, which strips DYLD_INSERT_LIBRARIES.
+    start = time.monotonic()
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env)
+    _, status, rusage = os.wait4(proc.pid, 0)
+    elapsed = time.monotonic() - start
+    code = os.waitstatus_to_exitcode(status)
+    if code != 0:
+        raise subprocess.CalledProcessError(code, cmd)
+    print(
+        f"{elapsed:10.2f} real  {rusage.ru_utime:8.2f} user  {rusage.ru_stime:8.2f} sys  "
+        f"{rusage.ru_maxrss}  maximum resident set size",
+        file=sys.stderr,
+    )
+
 
 @contextmanager
 def clean_defaults():
@@ -64,7 +81,7 @@ with tempfile.TemporaryDirectory(prefix="library-editor-", dir=dd) as home:
     if selftest.returncode != 7 or "GUARD: blocked" not in selftest.stderr:
         sys.exit(f"STOP: harness-guard.dylib did not block keychain self-test (exit {selftest.returncode}: {selftest.stderr.strip()})")
     with clean_defaults():
-        subprocess.run(["/usr/bin/time", "-l", binary, *sys.argv[2:]], cwd=repo, check=True, env=env)
+        run_measured([binary, *sys.argv[2:]], cwd=repo, env=env)
     if sys.argv[2:] == ["library"]:
         ns = []
         for _ in range(12):
