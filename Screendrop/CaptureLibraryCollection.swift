@@ -65,6 +65,8 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
     var dragWriter: ((Entry) throws -> NSPasteboardWriting?)?
     var onReturn: (() -> Void)? = nil
     let onAction: (CaptureLibraryAction) -> Void
+    /// The capture an entry shows, for a native grid card (`LibraryNativeCaptureItem`) in place of `cell`'s SwiftUI view.
+    var nativeCapture: ((Entry) -> CaptureLibraryItem?)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -141,6 +143,7 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
             flow.floatingFooterInset = footerInset
             flow.invalidateLayout()
         }
+        coordinator.updateNativeStyle(context.environment)
         coordinator.updating = true
         defer { coordinator.updating = false }
         if old.revision != revision || old.layout != layout || old.sections != sections || coordinator.initialLoad {
@@ -205,8 +208,41 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         private var menuItems: [LibraryMenuItem] = []
         /// The card the menu was opened on.
         private weak var menuCard: NSView?
+        /// How native cards draw here; follows the theme, appearance and accessibility settings.
+        private(set) var nativeStyle = LibraryNativeCardStyle(theme: .classicLight, dark: false)
+        private var environment: EnvironmentValues?
+        private var styleGeneration = 0
 
         init(_ parent: CaptureLibraryCollection) { self.parent = parent }
+
+        /// Reads the native cards' style from SwiftUI's environment, and again when the theme's settings change, which
+        /// reach the cards through `WindowAppearanceStore` rather than the environment.
+        func updateNativeStyle(_ environment: EnvironmentValues) {
+            self.environment = environment
+            styleGeneration += 1
+            let current = styleGeneration
+            let style = withObservationTracking { LibraryNativeCardStyle(environment: environment) } onChange: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, styleGeneration == current, let environment = self.environment else { return }
+                    updateNativeStyle(environment)
+                }
+            }
+            guard style != nativeStyle else { return }
+            nativeStyle = style
+            for case let item as LibraryNativeCaptureItem in collection?.visibleItems() ?? [] { item.restyle(style) }
+        }
+
+        private func nativeCapture(at index: Int) -> CaptureLibraryItem? {
+            guard parent.layout == .grid, let native = parent.nativeCapture, parent.items.indices.contains(index) else { return nil }
+            return native(parent.items[index])
+        }
+
+        private func select(_ id: String) {
+            guard let collection, let index = indices[id] else { return }
+            collection.window?.makeFirstResponder(collection)
+            collection.selectionIndexPaths = [order.paths[index]]
+            selectionChanged()
+        }
 
         func rebuildRowYOffsets() {
             var offsets = Array(repeating: CGFloat(0), count: parent.items.count)
@@ -257,7 +293,9 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         }
 
         func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
-            let cell = collectionView.makeItem(withIdentifier: LibraryCollectionItem.identifier, for: indexPath)
+            let native = order.index(at: indexPath).flatMap(nativeCapture(at:)) != nil
+            let cell = collectionView.makeItem(withIdentifier: native ? LibraryNativeCaptureItem.identifier : LibraryCollectionItem.identifier,
+                                               for: indexPath)
             configure(cell, at: indexPath)
             return cell
         }
@@ -283,7 +321,15 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         }
 
         func configure(_ item: NSCollectionViewItem, at indexPath: IndexPath) {
-            guard let cell = item as? LibraryCollectionItem, let index = order.index(at: indexPath), parent.items.indices.contains(index) else { return }
+            guard let index = order.index(at: indexPath), parent.items.indices.contains(index) else { return }
+            if let native = item as? LibraryNativeCaptureItem {
+                guard let capture = nativeCapture(at: index) else { return }
+                let id = parent.items[index].id
+                native.configure(capture, style: nativeStyle, size: (collection?.collectionViewLayout as? LibraryCollectionLayout)?.itemSize,
+                                 select: { [weak self] in self?.select(id) })
+                return
+            }
+            guard let cell = item as? LibraryCollectionItem else { return }
             let entry = parent.items[index]
             let draw = parent.cell
             let previousID = order.previousIndexInSection(before: indexPath)
@@ -298,12 +344,7 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
             cell.configure { [weak self] selected, onTitleFrame in
                 AnyView(draw(entry, selected, onTitleFrame)
                     .environment(\.libraryListRowContext, rowContext)
-                    .environment(\.selectLibraryCell) { [weak self] in
-                        guard let self, let collection, let index = indices[entry.id] else { return }
-                        collection.window?.makeFirstResponder(collection)
-                        collection.selectionIndexPaths = [order.paths[index]]
-                        selectionChanged()
-                    })
+                    .environment(\.selectLibraryCell) { [weak self] in self?.select(entry.id) })
             }
         }
 
@@ -316,7 +357,7 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         }
 
         func collectionView(_ collectionView: NSCollectionView, didEndDisplaying item: NSCollectionViewItem, forRepresentedObjectAt indexPath: IndexPath) {
-            (item as? LibraryCollectionItem)?.clearContent()
+            (item as? any LibraryCellItem)?.clearContent()
         }
 
         func collectionView(_ collectionView: NSCollectionView, willDisplay item: NSCollectionViewItem, forRepresentedObjectAt indexPath: IndexPath) {
@@ -430,6 +471,7 @@ final class LibraryCollectionView: NSCollectionView, NSUserInterfaceValidations 
         register(LibrarySectionHeader.self, forSupplementaryViewOfKind: NSCollectionView.elementKindSectionHeader,
                  withIdentifier: LibrarySectionHeader.identifier)
         register(LibraryCollectionItem.self, forItemWithIdentifier: LibraryCollectionItem.identifier)
+        register(LibraryNativeCaptureItem.self, forItemWithIdentifier: LibraryNativeCaptureItem.identifier)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -439,7 +481,7 @@ final class LibraryCollectionView: NSCollectionView, NSUserInterfaceValidations 
         return contextMenuProvider?(event)
     }
 
-    private weak var pressedItem: LibraryCollectionItem?
+    private weak var pressedItem: (any LibraryCellItem)?
     private var pressMonitor: Any?
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -485,12 +527,12 @@ final class LibraryCollectionView: NSCollectionView, NSUserInterfaceValidations 
         }
         if (collectionViewLayout as? LibraryCollectionLayout)?.displayLayout == .grid,
            let path = indexPathForItem(at: point) {
-            setPressed(item(at: path) as? LibraryCollectionItem)
+            setPressed(item(at: path) as? any LibraryCellItem)
         }
         return event
     }
 
-    func setPressed(_ item: LibraryCollectionItem?) {
+    func setPressed(_ item: (any LibraryCellItem)?) {
         guard item !== pressedItem else { return }
         pressedItem?.isPressed = false
         pressedItem = item
@@ -538,7 +580,7 @@ final class LibraryCollectionView: NSCollectionView, NSUserInterfaceValidations 
             return
         }
         guard event.clickCount == 1, wasOnlySelection, let clicked,
-              let cell = item(at: clicked) as? LibraryCollectionItem,
+              let cell = item(at: clicked) as? any LibraryCellItem,
               cell.titleContains(event.locationInWindow) else { return }
         // Only if that capture is still the one selected when it fires, and
         // the keyboard is still here: clicking into Search in the meantime
@@ -774,7 +816,7 @@ final class LibraryCollectionLayout: NSCollectionViewFlowLayout {
     }
 }
 
-final class LibraryCollectionItem: NSCollectionViewItem {
+final class LibraryCollectionItem: NSCollectionViewItem, LibraryCellItem {
     static let identifier = NSUserInterfaceItemIdentifier("CaptureLibraryCell")
     /// Draws the entry for a selection state; nil while the cell is unused.
     private var content: ((Bool, @escaping (CGRect) -> Void) -> AnyView)?
@@ -855,14 +897,14 @@ struct LibraryCellContent: View {
                             .modifier(LibraryListRowChrome(selected: selected, hovering: isHovering, dividerLeadingInset: 78))
                     } else {
                         LibraryGridCard(marks: cardMarks,
-                            cloudAction: { cloudAction(for: item) },
+                            cloudAction: { LibraryCaptureCell.cloudAction(for: item) },
                             cloudEnabled: item.cloudURL != nil || CloudUploader.shared.isConfigured) {
                             CaptureLibraryThumbnail(item: item, showsTopOfTall: true)
                         } caption: {
                             LibraryGridCaption(date: item.createdAt, sourceIcon: ClipboardHistoryModel.shared.libraryCardIcon(item.source?.bundleIdentifier),
                                                saveAction: { CaptureLibraryModel.shared.toggleSaved(item) }, isSaved: item.isSaved,
                                                saveDisabled: CaptureLibraryModel.shared.isBusy, capture: item) {
-                                if isRenaming(item) {
+                                if LibraryCaptureCell.isRenaming(item) {
                                     CaptureNameField(id: item.id, location: .card, font: DS.TypeScale.cardTitle,
                                                      placeholder: item.gridTitle)
                                 } else {
@@ -879,24 +921,13 @@ struct LibraryCellContent: View {
                 .onChange(of: item.id) { _, _ in isHovering = false }
                 .animation(reduceMotion ? nil : .hover, value: selected)
                 .animation(reduceMotion ? nil : .hover, value: isHovering)
-                .accessibilityElement(children: isRenaming(item) ? .contain : .ignore)
-                .accessibilityLabel(spokenLabel(for: item, upload: upload))
+                .accessibilityElement(children: LibraryCaptureCell.isRenaming(item) ? .contain : .ignore)
+                .accessibilityLabel(LibraryCaptureCell.spokenLabel(for: item))
                 .accessibilityAddTraits(selected ? [.isSelected] : [])
                 .accessibilityAction { selectCell() }
                 .accessibilityActions {
-                    Button("Open") { act(.edit, on: item) }
-                    Button("Quick Look") { act(.preview, on: item) }
-                    if !CaptureLibraryModel.shared.isBusy {
-                        Button(LibrarySaveStar.title(isSaved: item.isSaved)) { CaptureLibraryModel.shared.toggleSaved(item) }
-                    }
-                    Button("Rename") { CaptureLibraryModel.shared.beginRename(item, at: .card) }
-                    if item.cloudURL != nil {
-                        Button("Copy Cloud Link") { CaptureLibraryModel.shared.copyLink(item) }
-                    } else if CloudUploader.shared.isConfigured {
-                        Button("Share to Cloud") { CaptureLibraryModel.shared.pendingCloudUpload = item }
-                    }
-                    if let state = AgentPromptIndex.shared.state(for: item) {
-                        Button(state.accessibilityAction) { CaptureLibraryModel.shared.useAgentPrompt(item) }
+                    ForEach(Array(LibraryCaptureCell.accessibilityActions(for: item, select: selectCell).enumerated()), id: \.offset) { _, action in
+                        Button(action.name, action: action.perform)
                     }
                 }
             } else { Color.clear }
@@ -906,13 +937,6 @@ struct LibraryCellContent: View {
     }
 
     private static let cellSpace = "LibraryCell"
-
-    private func cloudAction(for item: CaptureLibraryItem) {
-        let model = CaptureLibraryModel.shared
-        model.selection = [item.id]
-        if item.cloudURL != nil { model.copyLink(item) }
-        else { model.pendingCloudUpload = item }
-    }
 
     private func listRow(_ item: CaptureLibraryItem, cardMarks: LibraryCardMarks) -> some View {
         let density = listContext.density
@@ -934,7 +958,7 @@ struct LibraryCellContent: View {
             }
         } line1: {
             HStack(spacing: 5) {
-                if isRenaming(item) {
+                if LibraryCaptureCell.isRenaming(item) {
                     CaptureNameField(id: item.id, location: .card, font: DS.TypeScale.body, placeholder: item.gridTitle)
                 } else {
                     Text(item.gridTitle)
@@ -974,7 +998,7 @@ struct LibraryCellContent: View {
                 dateText: dateText,
                 onMoveToSaved: !CaptureLibraryModel.shared.isBusy ? { CaptureLibraryModel.shared.toggleSaved(item) } : nil,
                 onCloudAction: (item.cloudURL != nil || CloudUploader.shared.isConfigured)
-                    ? { cloudAction(for: item) } : nil
+                    ? { LibraryCaptureCell.cloudAction(for: item) } : nil
             )
         }
     }
@@ -993,49 +1017,6 @@ struct LibraryCellContent: View {
         return parts.joined(separator: " · ")
     }
 
-    private func spokenLabel(for item: CaptureLibraryItem, upload: CloudUpload?) -> String {
-        var parts: [String] = [
-            item.gridTitle,
-            item.kindTitle,
-            item.dateTitle,
-        ]
-        if item.isVideo { parts.append(item.durationText) }
-        if item.hasDraft { parts.append("unsaved draft") }
-        else if item.hasEdits { parts.append("edited") }
-        if item.cloudURL != nil { parts.append("shared") }
-        if let upload {
-            if let c = CloudUploadText.comments(upload.commentCount) { parts.append(c) }
-            if let l = CloudUploadText.likes(upload.likeCount) { parts.append(l) }
-            if upload.encrypted == true { parts.append("encrypted") }
-            if upload.hasPassword == true { parts.append("password protected") }
-            if let exp = CloudUploadText.expiry(upload.expiresAt) { parts.append(exp) }
-        }
-        if !item.tags.isEmpty { parts.append("tags: \(item.tags.joined(separator: ", "))") }
-        if let hit = CaptureLibraryModel.shared.searchHits[item.id] { parts.append(hit.runs.map(\.text).joined()) }
-        return parts.joined(separator: ", ") + agentPromptDescription(item)
-    }
-
-    private func act(_ action: CaptureLibraryAction, on item: CaptureLibraryItem) {
-        let model = CaptureLibraryModel.shared
-        let followed = QuickLookPreviewPresenter.followsLibrary && model.selection != [item.id]
-        selectCell()
-        model.selection = [item.id]
-        // An open Quick Look has already followed the selection; .preview would toggle it closed.
-        if action == .preview, followed { return }
-        model.perform(action)
-    }
-
-    private func agentPromptDescription(_ item: CaptureLibraryItem) -> String {
-        if let export = CaptureLibraryModel.shared.agentPromptExport, export.id == item.id {
-            return ", exporting bug report, \(Int((export.progress * 100).rounded())) percent"
-        }
-        return AgentPromptIndex.shared.state(for: item).map { ", " + $0.accessibilityDescription } ?? ""
-    }
-
-    private func isRenaming(_ item: CaptureLibraryItem) -> Bool {
-        let session = CaptureLibraryModel.shared.renameSession
-        return session?.id == item.id && session?.location == .card
-    }
 }
 
 /// A recording's Agent Prompt circle, at the right of its card's title, where

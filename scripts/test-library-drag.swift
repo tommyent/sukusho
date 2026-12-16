@@ -41,7 +41,7 @@ extension NSView {
                         title: Bool = false, collection: LibraryCollectionView, root: NSView) {
         let window = root.window!
         let path = IndexPath(item: index, section: 0)
-        let cell = collection.item(at: path) as! LibraryCollectionItem
+        let cell = collection.item(at: path) as! any LibraryCellItem
         let frame = collection.collectionViewLayout!.layoutAttributesForItem(at: path)!.frame
         var origin = collection.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)
         if title {

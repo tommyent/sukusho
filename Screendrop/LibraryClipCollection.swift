@@ -56,7 +56,7 @@ struct LibraryClipCollection: View {
                 } else {
                     perform(chosen.contains { $0.clipID != nil } ? .copy : .rename)
                 }
-            }, onAction: perform)
+            }, onAction: perform, nativeCapture: { $0.captureItem })
             .onChange(of: selection.wrappedValue) { _, _ in
                 if QuickLookPreviewPresenter.followsLibrary { QuickLookPreviewPresenter.follow(urls: chosen.flatMap(\.previewURLs)) }
             }
