@@ -656,6 +656,7 @@ private struct WorkspaceWallpaper: View {
                         .overlay(dimming)
                 } else if let image {
                     // SwiftUI's blur needs its own rendering of the image; a blurred decode is a quarter the size.
+                    // Keep `surface` counted as visible while shown (e.g. `0 < blur < 8` shares the sharp surface).
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .scaledToFill()
@@ -663,6 +664,11 @@ private struct WorkspaceWallpaper: View {
                         .clipped()
                         .blur(radius: blur, opaque: true)
                         .overlay(dimming)
+                        .background {
+                            if let surface {
+                                IOSurfaceLayerView(surface: surface, drawsContents: false)
+                            }
+                        }
                 } else {
                     Color.clear
                 }

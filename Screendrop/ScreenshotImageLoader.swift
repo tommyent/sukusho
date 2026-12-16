@@ -85,18 +85,30 @@ enum ScreenshotImageLoader {
                 let preview = CGSize(width: editorPreviewMaxWidth,
                                      height: max(1, (size.height * editorPreviewMaxWidth / size.width).rounded()))
                 guard let surface = previewSurface(source, size: preview, orientation: orientation) else { return nil }
-                surface.refill = { surface in
-                    guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return false }
-                    return drawPreview(source, orientation: orientation, into: surface)
-                }
+                installEditorRefill(on: surface, url: url, downscaled: true)
                 return EditorImage(size: size, pixelsPerPoint: pixelsPerPoint, orientation: orientation,
                                    surface: surface, pixels: nil)
             }
             guard let upright = UprightImageDecoder.decode(source),
                   let pixels = PixelBuffer(image: upright) else { return nil }
-            pixels.surface.refill = { surface in uprightImage(at: url).map(surface.fill(with:)) ?? false }
+            installEditorRefill(on: pixels.surface, url: url, downscaled: false)
             return EditorImage(size: CGSize(width: pixels.width, height: pixels.height), pixelsPerPoint: pixelsPerPoint,
                                orientation: orientation, surface: pixels.surface, pixels: pixels)
+        }
+    }
+
+    /// Points a purgeable editor surface's refill callback at the current clean base file on disk
+    /// (called on load and whenever `save()` rebases `baseImageURL` to `*.base.png` or restores `sourceURL`).
+    nonisolated static func installEditorRefill(on surface: PurgeableIOSurface, url: URL, downscaled: Bool) {
+        if downscaled {
+            surface.refill = { surface in
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return false }
+                let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, sourceOptions) as? [CFString: Any]
+                let orientation = properties?[kCGImagePropertyOrientation] as? Int ?? 1
+                return drawPreview(source, orientation: orientation, into: surface)
+            }
+        } else {
+            surface.refill = { surface in uprightImage(at: url).map(surface.fill(with:)) ?? false }
         }
     }
 

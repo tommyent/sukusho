@@ -60,6 +60,8 @@ actor AnnotationWallpaperPreviewCache {
         }
 
         guard let image = await decoded(targetKey, url: url, maxPixelSize: targetSize, generation: generation) else { return nil }
+        // A concurrent caller sharing `inFlightImages` may have already wrapped and cached the surface.
+        if let held = Self.imageCache.heldImage(for: targetKey) { return held }
         guard let surface = PurgeableIOSurface(copying: image) else {
             return Self.imageCache.insertHeld(image, for: targetKey, generation: generation)
         }
