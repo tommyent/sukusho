@@ -374,6 +374,22 @@ struct GlassThemeTests {
         #expect(await cache.image(for: url, maxPixelSize: 16) === preview, "the backdrop's last hold left the preview's image cached")
     }
 
+    /// A compact popup shares an already-held full backdrop decode, and decodes compact when none is held.
+    @Test func aCompactPopupReusesAHeldFullDecodeAndDecodesSmallWhenAlone() async throws {
+        let url = try flatTIFF(red: 1, blue: 0, in: try temporaryFolder())
+        let cache = AnnotationWallpaperPreviewCache.shared
+        let lease = AnnotationWallpaperPreviewCache.beginUse()
+        defer { _ = lease }
+
+        let alone = try #require(await cache.heldImage(for: url, maxPixelSize: 64, compactMaxPixelSize: 32))
+        #expect(alone.image.width == 32, "standalone popup decodes at the compact size")
+        _ = alone
+
+        let full = try #require(await cache.heldImage(for: url, maxPixelSize: 64))
+        let shared = try #require(await cache.heldImage(for: url, maxPixelSize: 64, compactMaxPixelSize: 32))
+        #expect(shared.image === full.image && shared.image.width == 64, "popup reuses the full backdrop already held")
+    }
+
     /// The bar's words take the primary ink under its own secondary style (Astra 3-7); only the mark is green.
     @Test @MainActor func successWordsOnGlassTakeThePrimaryInk() throws {
         let view = HStack { StatusSuccess(title: "Copied", systemImage: "checkmark.circle.fill", onGlass: true) }

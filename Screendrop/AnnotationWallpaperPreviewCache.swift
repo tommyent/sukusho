@@ -34,13 +34,31 @@ actor AnnotationWallpaperPreviewCache {
     /// For a window's backdrop: the image with a hold on it. Backdrops of the same photo share the decode, whatever
     /// the cache's limits, and it leaves the cache when the last of them lets its hold go. Their keys are their own,
     /// so a preview at a backdrop's size neither loses its image to a backdrop's last hold nor is taken for one (sd-aoyd).
-    func heldImage(for url: URL, maxPixelSize: CGFloat) async -> (image: CGImage, hold: BoundedCGImageCache.Hold)? {
+    /// When `compactMaxPixelSize` is provided (for a small popup), an already-held full decode is shared at zero cost;
+    /// otherwise the smaller size is decoded and held so standalone opens stay fast and light.
+    func heldImage(
+        for url: URL,
+        maxPixelSize: CGFloat,
+        compactMaxPixelSize: CGFloat? = nil
+    ) async -> (image: CGImage, hold: BoundedCGImageCache.Hold)? {
         guard !Task.isCancelled else { return nil }
         let generation = Self.imageCache.generation
-        let key = "backdrop:" + Self.cacheID(for: url, maxPixelSize: maxPixelSize)
-        if let held = Self.imageCache.heldImage(for: key) { return held }
-        guard let image = await decoded(key, url: url, maxPixelSize: maxPixelSize, generation: generation) else { return nil }
-        return Self.imageCache.insertHeld(image, for: key, generation: generation)
+        let fullKey = "backdrop:" + Self.cacheID(for: url, maxPixelSize: maxPixelSize)
+        if let held = Self.imageCache.heldImage(for: fullKey) { return held }
+
+        let targetSize: CGFloat
+        let targetKey: String
+        if let compact = compactMaxPixelSize, compact > 0, compact < maxPixelSize {
+            targetSize = compact
+            targetKey = "backdrop:" + Self.cacheID(for: url, maxPixelSize: compact)
+            if let held = Self.imageCache.heldImage(for: targetKey) { return held }
+        } else {
+            targetSize = maxPixelSize
+            targetKey = fullKey
+        }
+
+        guard let image = await decoded(targetKey, url: url, maxPixelSize: targetSize, generation: generation) else { return nil }
+        return Self.imageCache.insertHeld(image, for: targetKey, generation: generation)
     }
 
     /// One decode per key at a time; nil when it failed or the caller was cancelled.

@@ -128,6 +128,9 @@ enum WorkspaceChrome {
 
 /// Window decoration only. The capture and movie renderers use their own document backgrounds.
 struct AnnotationEditorWorkspaceBackground: View {
+    /// When true (the fixed-size ⌃⌘V popup), shares an already-held full backdrop decode if one exists,
+    /// otherwise decodes at a compact power-of-two fraction sized to the popup.
+    var preferCompactIfUncached = false
     @Environment(\.backgroundDestination) private var destination
     @CurrentTheme private var theme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -147,7 +150,7 @@ struct AnnotationEditorWorkspaceBackground: View {
                     WorkspaceGrid(solidRGB: custom)
                 }
             case .wallpaper:
-                WindowPicture(choice: choice)
+                WindowPicture(choice: choice, preferCompactIfUncached: preferCompactIfUncached)
             case .transparent:
                 Rectangle().fill(ground.opacity(WorkspaceBackground.dimOpacity(choice.tint)))
             }
@@ -158,6 +161,7 @@ struct AnnotationEditorWorkspaceBackground: View {
 
 private struct WindowPicture: View {
     let choice: BackgroundChoice
+    var preferCompactIfUncached = false
     private var picked: String { choice.picture }
     private var anywhere: Bool { choice.readsAnyDesktopPicture == true && picked.isEmpty }
     @Environment(\.colorScheme) private var colorScheme
@@ -176,7 +180,8 @@ private struct WindowPicture: View {
             Rectangle().fill(ground)
             if let picture {
                 WorkspaceWallpaper(url: picture.url, version: picture.version, blur: choice.wallpaperBlurRadius,
-                                   dimming: ground.opacity(WorkspaceBackground.dimOpacity(choice.dim)))
+                                   dimming: ground.opacity(WorkspaceBackground.dimOpacity(choice.dim)),
+                                   preferCompactIfUncached: preferCompactIfUncached)
             }
         }
         // A detach reports nil; keep the live window, as a swapped accessor's late nil would leave the backdrop windowless.
@@ -613,7 +618,7 @@ private struct GlassInspectorToolbarModifier: ViewModifier {
     }
 }
 
-/// The chosen photo at one size whatever the window's (`WorkspaceBackground.decodeSize`), decoded and cached by
+/// The chosen photo at one screen-aware capped size (`WorkspaceBackground.decodeSize`), decoded and cached by
 /// the wallpaper thumbnails' cache, so windows on the same photo share it.
 private struct WorkspaceWallpaper: View {
     let url: URL
@@ -622,10 +627,11 @@ private struct WorkspaceWallpaper: View {
     /// In points; 0 draws the photo sharp.
     let blur: CGFloat
     let dimming: Color
+    var preferCompactIfUncached = false
     private var blurred: Bool { blur >= 8 }
 
-    /// 0 without the override; a change redraws the backdrop at the new cap.
-    @AppStorage(WorkspaceBackground.backdropMaxPixelSizeKey) private var capOverride = 0
+    @Environment(\.displayScale) private var displayScale
+    @State private var cap = WorkspaceBackground.currentBackdropCap()
     @State private var image: CGImage?
     /// Another window's lease keeps the shared cache alive, so this view holds the one decode it shows:
     /// one it has left stays decoded only for as long as another view still shows it.
@@ -633,8 +639,11 @@ private struct WorkspaceWallpaper: View {
     @State private var cacheLease: BoundedCGImageCache.Lease?
 
     var body: some View {
-        let cap = WorkspaceBackground.backdropMaxPixelSize(override: capOverride)
         GeometryReader { proxy in
+            let compactBounds: CGSize? = preferCompactIfUncached
+                ? CGSize(width: proxy.size.width * displayScale, height: proxy.size.height * displayScale)
+                : nil
+            let compactTag = compactBounds.map { "\(Int($0.width.rounded()))x\(Int($0.height.rounded()))" } ?? ""
             Group {
                 if let image {
                     Image(decorative: image, scale: 1)
@@ -648,12 +657,21 @@ private struct WorkspaceWallpaper: View {
                     Color.clear
                 }
             }
+            // Normal windows leave size out of the task id, so a live resize decodes nothing;
+            // fixed-size popups include it only to compute their compact power-of-two fallback.
+            .task(id: "\(url.path)#\(version)#\(cap)#\(blurred)#\(compactTag)") {
+                await load(cap: cap, compactBounds: compactBounds)
+            }
         }
-        // Not the window's size: a live resize decodes nothing.
-        .task(id: "\(url.path)#\(version)#\(cap)#\(blurred)") {
-            await load(cap: cap)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            let updated = WorkspaceBackground.currentBackdropCap()
+            if updated != cap { cap = updated }
         }
-        .onAppear { cacheLease = AnnotationWallpaperPreviewCache.beginUse() }
+        .onAppear {
+            cacheLease = AnnotationWallpaperPreviewCache.beginUse()
+            let updated = WorkspaceBackground.currentBackdropCap()
+            if updated != cap { cap = updated }
+        }
         .onDisappear {
             hold = nil
             cacheLease = nil
@@ -663,7 +681,7 @@ private struct WorkspaceWallpaper: View {
 
     /// Keeps the last image up until the next one is ready, so a new photo
     /// never flashes the grey.
-    private func load(cap: Int) async {
+    private func load(cap: Int, compactBounds: CGSize?) async {
         if cacheLease == nil { cacheLease = AnnotationWallpaperPreviewCache.beginUse() }
         let url = url
         let size = await Task.detached(priority: .utility) { WorkspaceBackground.pixelSize(of: url) }.value
@@ -674,7 +692,14 @@ private struct WorkspaceWallpaper: View {
             return
         }
         let decodeSize = WorkspaceBackground.decodeSize(image: size, cap: cap, blurred: blurred)
-        let loaded = await AnnotationWallpaperPreviewCache.shared.heldImage(for: url, maxPixelSize: CGFloat(decodeSize))
+        let compactSize: CGFloat? = compactBounds.map { bounds in
+            CGFloat(WorkspaceBackground.compactDecodeSize(image: size, bounds: bounds, cap: cap, blurred: blurred))
+        }
+        let loaded = await AnnotationWallpaperPreviewCache.shared.heldImage(
+            for: url,
+            maxPixelSize: CGFloat(decodeSize),
+            compactMaxPixelSize: compactSize
+        )
         // A cancelled load lets its hold go here, so a decode that reached the cache just before the cancel
         // leaves it again unless a view shows it.
         guard !Task.isCancelled else { return }

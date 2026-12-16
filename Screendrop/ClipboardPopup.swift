@@ -531,7 +531,7 @@ struct ClipboardPopupView: View {
             }
         }
         // Glass frosts its own picture, as the Library window does, not whatever lies behind the popup.
-        .background { AnnotationEditorWorkspaceBackground() }
+        .background { AnnotationEditorWorkspaceBackground(preferCompactIfUncached: true) }
         .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
         .clipShape(RoundedRectangle(cornerRadius: 22))
         .onAppear { searchFocused = true }

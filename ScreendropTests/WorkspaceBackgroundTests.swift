@@ -449,9 +449,9 @@ struct WorkspaceBackgroundTests {
         host.restore()
     }
 
-    /// One size per photo, whatever the window's: its own, or the cap when it has more.
+    /// One size per photo, whatever the window's: its own, or the screen-aware cap when it has more.
     @Test func aPhotoDecodesAtOneCappedSizeForEveryWindow() {
-        let cap = WorkspaceBackground.defaultBackdropMaxPixelSize
+        let cap = WorkspaceBackground.minimumBackdropCap
         #expect(cap == 2560)
         // The owner's photos, 3840 x 2560, and a portrait one: the longest side takes the cap.
         #expect(WorkspaceBackground.decodeSize(image: CGSize(width: 3840, height: 2560), cap: cap, blurred: false) == 2560)
@@ -463,14 +463,28 @@ struct WorkspaceBackgroundTests {
         #expect(WorkspaceBackground.decodeSize(image: .zero, cap: cap, blurred: false) == 0)
     }
 
-    /// `wallpaperBackdropMaxPixelSize`: unset or nonsense keeps the default, and a set one stays within 512...4096.
-    @Test func theBackdropCapsOverrideIsKeptWithinItsRange() {
-        #expect(WorkspaceBackground.backdropMaxPixelSizeKey == "wallpaperBackdropMaxPixelSize")
-        #expect(WorkspaceBackground.backdropMaxPixelSize(override: 0) == 2560)
-        #expect(WorkspaceBackground.backdropMaxPixelSize(override: -1) == 2560)
-        #expect(WorkspaceBackground.backdropMaxPixelSize(override: 2048) == 2048)
-        #expect(WorkspaceBackground.backdropMaxPixelSize(override: 100) == 512)
-        #expect(WorkspaceBackground.backdropMaxPixelSize(override: 10_000) == 4096)
+    /// Screen-aware cap keeps stretch to ~1.33x across Air, 4K and 5K, with a 2,560 px floor.
+    @Test func theScreenAwareCapTracksTheWidestConnectedDisplay() {
+        #expect(WorkspaceBackground.backdropCap(widestBackingWidth: 0) == 2560)
+        #expect(WorkspaceBackground.backdropCap(widestBackingWidth: 1920) == 2560)
+        #expect(WorkspaceBackground.backdropCap(widestBackingWidth: 3420) == 2565)
+        #expect(WorkspaceBackground.backdropCap(widestBackingWidth: 3840) == 2880)
+        #expect(WorkspaceBackground.backdropCap(widestBackingWidth: 5120) == 3840)
+    }
+
+    /// Standalone popups pick the smallest power-of-two JPEG fraction that still covers their pixels.
+    @Test func compactDecodeUsesPowerOfTwoScaleForSmallWindows() {
+        let photo = CGSize(width: 3840, height: 2560)
+        // 800x520 pt at 2x (1600x1040 px) fits in 1/2 scale (1920x1280).
+        #expect(WorkspaceBackground.compactDecodeSize(image: photo, bounds: CGSize(width: 1600, height: 1040), cap: 2565, blurred: false) == 1920)
+        // 800x520 pt at 1x fits in 1/4 scale (960x640).
+        #expect(WorkspaceBackground.compactDecodeSize(image: photo, bounds: CGSize(width: 800, height: 520), cap: 2560, blurred: false) == 960)
+        // An 8K photo covering 1600x1040 fits in 1/4 scale (1920).
+        #expect(WorkspaceBackground.compactDecodeSize(image: CGSize(width: 7680, height: 5120), bounds: CGSize(width: 1600, height: 1040), cap: 2565, blurred: false) == 1920)
+        // Portrait photo behind landscape popup needs 2400 px longest side: falls back to cap instead of stretching.
+        #expect(WorkspaceBackground.compactDecodeSize(image: CGSize(width: 2560, height: 3840), bounds: CGSize(width: 1600, height: 1040), cap: 2565, blurred: false) == 2565)
+        // Blurred backdrops keep their quarter-size decode.
+        #expect(WorkspaceBackground.compactDecodeSize(image: photo, bounds: CGSize(width: 1600, height: 1040), cap: 2565, blurred: true) == 642)
     }
 
     @Test func aWallpapersSizeComesFromItsHeaderTurnedByItsOrientation() throws {

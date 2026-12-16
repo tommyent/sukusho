@@ -26,9 +26,8 @@ nonisolated enum WorkspaceBackground {
     static let blurRange = 0.0...1.0
     static let wallpaperBlurRadius = 30.0
     private static let blurredDecodeDivisor: CGFloat = 4
-    /// `defaults write <bundle id> wallpaperBackdropMaxPixelSize -int 2048` tries another cap on a backdrop's decode.
-    static let backdropMaxPixelSizeKey = "wallpaperBackdropMaxPixelSize"
-    static let defaultBackdropMaxPixelSize = 2560
+    /// Floor on a backdrop's longest-side decode cap, in pixels.
+    static let minimumBackdropCap = 2560
 
     static func shown(_ style: Style, reduceTransparency: Bool, increaseContrast: Bool) -> Style {
         reduceTransparency || increaseContrast ? .solid : style
@@ -36,9 +35,18 @@ nonisolated enum WorkspaceBackground {
 
     static func dimOpacity(_ dim: Double) -> Double { dim.clamped(to: dimRange) }
 
-    /// The cap on a backdrop's longest side, in pixels: the default, or the override kept within 512...4096.
-    static func backdropMaxPixelSize(override: Int) -> Int {
-        override > 0 ? min(max(override, 512), 4096) : defaultBackdropMaxPixelSize
+    /// Screen-aware cap on a backdrop's longest side: at most ~1.33× stretch on every connected display
+    /// (e.g. 2,565 px on a 3,420 px Air, 2,880 px on 4K, 3,840 px on 5K), with a 2,560 px floor.
+    static func backdropCap(widestBackingWidth: CGFloat) -> Int {
+        guard widestBackingWidth.isFinite, widestBackingWidth > 0 else { return minimumBackdropCap }
+        return max(minimumBackdropCap, Int((widestBackingWidth * 0.75).rounded()))
+    }
+
+    /// Reads the widest backing pixel dimension across all connected screens.
+    @MainActor
+    static func currentBackdropCap() -> Int {
+        let widest = NSScreen.screens.map { max($0.frame.width, $0.frame.height) * $0.backingScaleFactor }.max() ?? 0
+        return backdropCap(widestBackingWidth: widest)
     }
 
     /// The longest side, in pixels, to decode an `image`-sized photo at for a backdrop: the photo's own, or `cap`
@@ -48,6 +56,23 @@ nonisolated enum WorkspaceBackground {
         guard image.width > 0, image.height > 0, cap > 0 else { return 0 }
         let longest = min(max(image.width, image.height), CGFloat(cap)) / (blurred ? blurredDecodeDivisor : 1)
         return max(1, Int(longest.rounded(.up)))
+    }
+
+    /// Compact decode size for a small standalone window (e.g. the ⌃⌘V popup when no larger window holds the photo):
+    /// picks the smallest power-of-two fraction (`1/8`, `1/4`, `1/2`) of the photo's longest side that still covers
+    /// `bounds` at >= 1:1, staying on ImageIO's fast JPEG DCT downscale path; falls back to `decodeSize` otherwise.
+    static func compactDecodeSize(image: CGSize, bounds: CGSize, cap: Int, blurred: Bool) -> Int {
+        let full = decodeSize(image: image, cap: cap, blurred: blurred)
+        guard !blurred, full > 0, image.width > 0, image.height > 0, bounds.width > 0, bounds.height > 0 else { return full }
+        let photoLongest = max(image.width, image.height)
+        let needed = photoLongest * max(bounds.width / image.width, bounds.height / image.height)
+        for divisor in [8, 4, 2] {
+            let candidate = Int((photoLongest / CGFloat(divisor)).rounded(.up))
+            if CGFloat(candidate) >= needed && candidate < full {
+                return candidate
+            }
+        }
+        return full
     }
 
     /// A photo's pixel size as shown, with EXIF rotation applied, read from its
