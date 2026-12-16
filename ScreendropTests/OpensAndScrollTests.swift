@@ -253,7 +253,7 @@ struct CaptureIntelligenceCacheTests {
     }
 
     @Test
-    func staleReadReturnsImmediatelyWithoutBlockingAndCoalescesBackgroundRefresh() async {
+    func staleReadReturnsImmediatelyWithoutBlockingAndCoalescesBackgroundRefresh() {
         let probeCount = OSAllocatedUnfairLock(initialState: 0)
         let nextResult = OSAllocatedUnfairLock(initialState: true)
         let gate = DispatchSemaphore(value: 0)
