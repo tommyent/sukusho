@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import ImageIO
 
 /// Keep an index this build cannot fully read intact, even when later mutations try to save it.
 struct ScreenshotHistoryMetadata<Row: Codable> {
@@ -51,6 +52,55 @@ struct ScreenshotHistoryMetadata<Row: Codable> {
         let data = try JSONEncoder().encode(items)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
+    }
+}
+
+/// Screenshot files in the History folder that no row names. Deleting a capture moves its files to the Trash and drops
+/// its row; putting the image back in Finder returns the file with nothing to list it. A screenshot taken while
+/// history.json couldn't be written is left the same way.
+nonisolated enum RowlessScreenshots {
+    struct Found: Equatable, Sendable {
+        let fileName: String
+        let createdAt: Date
+        let pixelWidth: Int
+        let pixelHeight: Int
+        let hasEdits: Bool
+    }
+
+    static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "heif", "tiff", "tif", "gif", "webp", "bmp"]
+    /// A file changed more recently than this may still be on its way in; the capture writing it gives it its row.
+    static let settleInterval: TimeInterval = 10
+
+    /// A capture's own image: not hidden, and not the base or the original an edited capture keeps beside it.
+    static func isScreenshotName(_ name: String) -> Bool {
+        guard !name.hasPrefix("."), imageExtensions.contains((name as NSString).pathExtension.lowercased()) else { return false }
+        let tag = ((name as NSString).deletingPathExtension as NSString).pathExtension.lowercased()
+        return tag != "base" && tag != "original"
+    }
+
+    /// The readable images in `directory` that are captures' own files, aren't named in `known` and have been left
+    /// alone for `settleInterval`, in name order.
+    static func find(in directory: URL, known: Set<String>, now: Date) -> [Found] {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .creationDateKey, .contentModificationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys)) else {
+            return []
+        }
+        let names = Set(files.map(\.lastPathComponent))
+        return files.compactMap { file -> Found? in
+            let name = file.lastPathComponent
+            guard isScreenshotName(name), !known.contains(name),
+                  let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true,
+                  let modified = values.contentModificationDate, modified <= now.addingTimeInterval(-settleInterval),
+                  let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  var width = properties[kCGImagePropertyPixelWidth] as? Int,
+                  var height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
+            // Orientations 5 to 8 turn the image a quarter turn, as ScreenshotImageLoader.imageSize reads them.
+            if let orientation = properties[kCGImagePropertyOrientation] as? Int, (5...8).contains(orientation) { swap(&width, &height) }
+            return Found(fileName: name, createdAt: min(values.creationDate ?? modified, modified), pixelWidth: width, pixelHeight: height,
+                         hasEdits: names.contains(name + "." + SukushoFileNames.editDocumentExtension)
+                             || names.contains(name + "." + SukushoFileNames.legacyEditDocumentExtension))
+        }.sorted { $0.fileName < $1.fileName }
     }
 }
 

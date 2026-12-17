@@ -108,6 +108,7 @@ final class ScreenshotHistoryStore {
     private(set) var items: [ScreenshotHistoryItem] = []
 
     @ObservationIgnored private var reservedHistoryURLs: Set<URL> = []
+    @ObservationIgnored private var adoption: Task<Void, Never>?
     var recentItems: [ScreenshotHistoryItem] {
         Array(items.prefix(5))
     }
@@ -569,6 +570,35 @@ final class ScreenshotHistoryStore {
         items = loaded.filter { FileManager.default.fileExists(atPath: $0.url.path) }
             .sorted { $0.createdAt > $1.createdAt }
         savedMarksProblem = migrationProblem ?? files.problem
+        adoptRowlessScreenshots()
+    }
+
+    /// Gives a row to each screenshot file in the History folder that has none, so one put back from the Trash in
+    /// Finder, or taken while history.json couldn't be written, is in the Library again. The folder is read off the
+    /// main thread; the rows are made here, against the rows and reservations as they are by then, so a capture
+    /// on its way in is never listed twice. Runs at launch, on the Library's refresh and when its window comes forward.
+    func adoptRowlessScreenshots() {
+        guard adoption == nil else { return }
+        let directory = Self.historyDirectory
+        let known = Set(items.map(\.fileName))
+        adoption = Task {
+            defer { adoption = nil }
+            let found = await Task.detached(priority: .utility) {
+                RowlessScreenshots.find(in: directory, known: known, now: Date())
+            }.value
+            let listed = Set(items.map(\.fileName))
+            let rows = found.filter { file in
+                let url = directory.appendingPathComponent(file.fileName)
+                return !listed.contains(file.fileName) && !reservedHistoryURLs.contains(url.standardizedFileURL)
+                    && FileManager.default.fileExists(atPath: url.path)
+            }.map { file in
+                ScreenshotHistoryItem(id: UUID(), createdAt: file.createdAt, updatedAt: file.createdAt, fileName: file.fileName,
+                                      pixelWidth: file.pixelWidth, pixelHeight: file.pixelHeight, hasEdits: file.hasEdits)
+            }
+            guard !rows.isEmpty else { return }
+            items = (items + rows).sorted { $0.createdAt > $1.createdAt }
+            saveMetadata()
+        }
     }
 
     private func saveMetadata() {
