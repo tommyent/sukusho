@@ -104,7 +104,8 @@ protocol AgentBackend: AnyObject {
     /// A capture's or a clip's image file, downscaled.
     func jpeg(of file: URL, maxPixels: Int) async -> Data?
     func shareOne(_ item: AgentItem, settings: AgentShareSettings, shouldUpload: () -> Bool) async throws -> AgentShareResult
-    func shareGallery(_ items: [AgentItem], settings: AgentShareSettings) async throws -> AgentShareResult
+    func shareGallery(_ items: [AgentItem], settings: AgentShareSettings,
+                      shouldUpload: @MainActor @Sendable () -> Bool) async throws -> AgentShareResult
     func createFileRequest(_ draft: CloudFileRequestDraft) async throws -> CloudFileRequest
     /// After links changed or went (`deleted`: upload and gallery IDs): the Library's cards and Cloud pages catch up.
     func cloudDidChange(deleted: Set<String>, worker: String)
@@ -710,10 +711,12 @@ final class AgentToolbox {
     private func performShare(_ items: [AgentItem], _ settings: AgentShareSettings, approval: Approval,
                               cloud: AgentCloud) async throws -> ToolResult {
         guard cloud.matchesAccount(backend.cloud) else { throw Self.cloudChanged }
-        let shared = items.count == 1 ? try await backend.shareOne(items[0], settings: settings, shouldUpload: {
+        let shouldUpload: @MainActor @Sendable () -> Bool = {
             self.isCurrent(approval) && self.grants.checkAccess() && cloud.matchesAccount(self.backend.cloud)
-        })
-            : try await backend.shareGallery(items, settings: settings)
+        }
+        let shared = items.count == 1
+            ? try await backend.shareOne(items[0], settings: settings, shouldUpload: shouldUpload)
+            : try await backend.shareGallery(items, settings: settings, shouldUpload: shouldUpload)
         backend.cloudDidChange(deleted: [], worker: cloud.workerBase)
         var object: [String: Any] = [
             "status": "shared", "kind": shared.isGallery ? "gallery" : "upload",

@@ -765,4 +765,54 @@ struct CloudGalleryTests {
         #expect(agentStatus(result) == "denied")
         #expect(harness.asker.asks.last?.action == "change “Alex's screenshot”")
     }
+
+    @Test func revokingDuringGalleryShareStopsBeforeUpload() async {
+        GalleryURLProtocol.configure { call, _ in
+            call.line == "GET /api/version" ? (200, #"{"version":"2.0.0"}"#) : (500, "")
+        }
+        let harness = AgentHarness()
+        harness.backend.cloud = AgentCloud(workerBase: base, token: "test-token", session: GalleryURLProtocol.session)
+        harness.addItem("a")
+        harness.addItem("b")
+        harness.asker.reply = .allow(.session)
+        harness.backend.beforeShare = { harness.toolbox.revoke(harness.session) }
+        let result = await harness.call("share", ["ids": ["a", "b"]])
+        #expect(agentStatus(result) == "denied")
+        #expect(harness.toolbox.helperGrants(for: harness.session).isEmpty && harness.backend.shared.isEmpty)
+    }
+
+    @Test func revokingMidGalleryShareRemovesUploadedImages() async throws {
+        let images = try images()
+
+        // Stop before the second image: the first upload is removed and the gallery is never created.
+        worker()
+        var checks = 0
+        let share = CloudGalleryShare(workerBase: base, token: "secret", session: GalleryURLProtocol.session)
+        await #expect(throws: AgentApprovalEnded.self) {
+            _ = try await share.share(images, settings: settings, shouldUpload: {
+                checks += 1
+                return checks < 2
+            }) { _ in }
+        }
+        #expect(GalleryURLProtocol.calls.map(\.line) == [
+            "PUT /api/upload", "POST /api/assets/\(Self.ids[0])",
+            "DELETE /api/upload/\(Self.ids[0])",
+        ])
+
+        // Stop after every image went up, right before POST /api/galleries: all three uploads are removed.
+        worker()
+        checks = 0
+        await #expect(throws: AgentApprovalEnded.self) {
+            _ = try await share.share(images, settings: settings, shouldUpload: {
+                checks += 1
+                return checks <= images.count
+            }) { _ in }
+        }
+        #expect(GalleryURLProtocol.calls.map(\.line) == [
+            "PUT /api/upload", "POST /api/assets/\(Self.ids[0])",
+            "PUT /api/upload", "POST /api/assets/\(Self.ids[1])",
+            "PUT /api/upload", "POST /api/assets/\(Self.ids[2])",
+            "DELETE /api/upload/\(Self.ids[0])", "DELETE /api/upload/\(Self.ids[1])", "DELETE /api/upload/\(Self.ids[2])",
+        ])
+    }
 }

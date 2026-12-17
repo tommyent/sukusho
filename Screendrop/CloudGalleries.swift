@@ -320,12 +320,14 @@ nonisolated struct CloudGalleryShare: Sendable {
     /// The gallery and its images in order. `progress` hears the index of each image as it starts.
     @concurrent
     func share(_ images: [Image], settings: Settings,
+               shouldUpload: @MainActor @Sendable () -> Bool = { true },
                progress: @MainActor @Sendable (Int) -> Void) async throws -> (gallery: CloudGallery, items: [Item]) {
         if let password = settings.password, !CloudUploadList.isValidPassword(password) { throw CloudUploadError.invalidPassword }
         var items: [Item] = []
         do {
             for (index, image) in images.enumerated() {
                 try Task.checkCancellation()
+                guard await shouldUpload() else { throw AgentApprovalEnded() }
                 await progress(index)
                 let thumbnail = try CloudGalleryAPI.thumbnail(of: image.fileURL)
                 let item = try await upload(image, width: thumbnail.width, height: thumbnail.height, settings: settings)
@@ -333,6 +335,7 @@ nonisolated struct CloudGalleryShare: Sendable {
                 try await sendPoster(thumbnail.jpeg, for: item)
             }
             try Task.checkCancellation()
+            guard await shouldUpload() else { throw AgentApprovalEnded() }
             return (try await create(items.map(\.id), settings: settings), items)
         } catch {
             let ids = items.map(\.id)

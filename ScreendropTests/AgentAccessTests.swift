@@ -72,7 +72,10 @@ final class AgentFakeBackend: AgentBackend {
                                 isGallery: false)
     }
 
-    func shareGallery(_ items: [AgentItem], settings: AgentShareSettings) async throws -> AgentShareResult {
+    func shareGallery(_ items: [AgentItem], settings: AgentShareSettings,
+                      shouldUpload: @MainActor @Sendable () -> Bool) async throws -> AgentShareResult {
+        beforeShare?()
+        guard shouldUpload() else { throw AgentApprovalEnded() }
         shared.append((items.map(\.id), settings))
         return AgentShareResult(id: "g1", url: "https://share.example/g/g1", title: settings.title ?? "Gallery", expiresAt: nil,
                                 hasPassword: settings.password != nil, thumbnailURL: nil, isGallery: true)
