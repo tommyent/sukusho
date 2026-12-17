@@ -14,6 +14,7 @@ import SwiftUI
 /// user which one happened.
 enum CaptureTextOutcome {
     case cancelled
+    case captureFailed(String)
     case noTextFound
     case recognitionFailed
     case copied(String)
@@ -35,19 +36,19 @@ final class CaptureCoordinator {
     // MARK: - Capture Actions
 
     func captureFullscreen() {
-        Task { await performCaptureFullscreen() }
+        Task { await performCaptureFullscreen(reportFailure: true) }
     }
 
     func captureWindow() {
-        Task { await performCaptureWindow() }
+        Task { await performCaptureWindow(reportFailure: true) }
     }
 
     func captureArea() {
-        Task { await performCaptureArea() }
+        Task { await performCaptureArea(reportFailure: true) }
     }
 
     func captureText() {
-        Task { await performCaptureText() }
+        Task { await performCaptureText(reportFailure: true) }
     }
 
     /// Starts a scrolling capture, or finishes the one in progress: the app
@@ -69,18 +70,18 @@ final class CaptureCoordinator {
     /// triggers, so history import, sound, and preview behavior stay
     /// identical either way.
     @discardableResult
-    func captureFullscreenAwaiting() async -> URL? {
-        await performCaptureFullscreen()
+    func captureFullscreenAwaiting() async -> ScreencaptureOutcome {
+        await performCaptureFullscreen(reportFailure: false)
     }
 
     @discardableResult
-    func captureWindowAwaiting() async -> URL? {
-        await performCaptureWindow()
+    func captureWindowAwaiting() async -> ScreencaptureOutcome {
+        await performCaptureWindow(reportFailure: false)
     }
 
     @discardableResult
-    func captureAreaAwaiting() async -> URL? {
-        await performCaptureArea()
+    func captureAreaAwaiting() async -> ScreencaptureOutcome {
+        await performCaptureArea(reportFailure: false)
     }
 
     /// Returns the recognized text rather than a URL - Capture Text produces
@@ -90,73 +91,103 @@ final class CaptureCoordinator {
     /// a Shortcut needs to report accurately.
     @discardableResult
     func captureTextAwaiting() async -> CaptureTextOutcome {
-        await performCaptureText()
+        await performCaptureText(reportFailure: false)
     }
 
     @discardableResult
-    private func performCaptureFullscreen() async -> URL? {
-        guard ScreenRecordingManager.ensureScreenCapturePermission(to: "take screenshots") else { return nil }
+    private func performCaptureFullscreen(reportFailure: Bool) async -> ScreencaptureOutcome {
+        guard ScreenRecordingManager.ensureScreenCapturePermission(to: "take screenshots") else { return .cancelled }
         let displayID = ActiveDisplayResolver.activeDisplayID(preferPointer: false)
         PreviewWindowPlacement.shared.setTargetDisplayID(displayID)
 
         guard await CaptureCountdownPresenter.shared.runIfNeeded(
             seconds: ScreendropPreferences.captureDelaySeconds,
             displayID: displayID
-        ) else { return nil }
+        ) else { return .cancelled }
         let source = CaptureSourceProbe(tracksPointer: false).finish(.display(displayID))
-        guard let url = await ScreenshotManager.shared.captureFullscreen(displayID: displayID) else { return nil }
-        return await finishCapture(url: url, displayID: displayID, source: source)
+        switch await ScreenshotManager.shared.captureFullscreen(displayID: displayID) {
+        case .done(let url):
+            return .done(await finishCapture(url: url, displayID: displayID, source: source))
+        case .cancelled:
+            return .cancelled
+        case .failed(let reason):
+            if reportFailure { presentCaptureFailureAlert(reason: reason) }
+            return .failed(reason: reason)
+        }
     }
 
     @discardableResult
-    private func performCaptureWindow() async -> URL? {
-        guard ScreenRecordingManager.ensureScreenCapturePermission(to: "take screenshots") else { return nil }
+    private func performCaptureWindow(reportFailure: Bool) async -> ScreencaptureOutcome {
+        guard ScreenRecordingManager.ensureScreenCapturePermission(to: "take screenshots") else { return .cancelled }
         // The self-timer is handled by screencapture's `-T` so the delay
         // happens *after* the window is picked, not before.
         let probe = CaptureSourceProbe(tracksPointer: true)
-        let captured = await ScreenshotManager.shared.captureWindow(
+        let outcome = await ScreenshotManager.shared.captureWindow(
             includeShadow: ScreendropPreferences.captureWindowShadow,
             delaySeconds: ScreendropPreferences.captureDelaySeconds
         )
         let source = probe.finish(.window)
-        guard let url = captured else { return nil }
-        let displayID = ActiveDisplayResolver.activeDisplayID(preferPointer: true)
-        return await finishCapture(url: url, displayID: displayID, source: source)
+        switch outcome {
+        case .done(let url):
+            let displayID = ActiveDisplayResolver.activeDisplayID(preferPointer: true)
+            return .done(await finishCapture(url: url, displayID: displayID, source: source))
+        case .cancelled:
+            return .cancelled
+        case .failed(let reason):
+            if reportFailure { presentCaptureFailureAlert(reason: reason) }
+            return .failed(reason: reason)
+        }
     }
 
     /// Sukusho's own picker draws the area (Shift snaps to a box, Option
     /// magnifies); `screencapture` then takes it, so the file, its DPI and the
     /// self-timer are the same as with the system crosshair.
     @discardableResult
-    private func performCaptureArea() async -> URL? {
-        guard ScreenRecordingManager.ensureScreenCapturePermission(to: "take screenshots") else { return nil }
-        guard !ScreendropPreferences.areaCaptureUsesSystemPicker else { return await performSystemCaptureArea() }
+    private func performCaptureArea(reportFailure: Bool) async -> ScreencaptureOutcome {
+        guard ScreenRecordingManager.ensureScreenCapturePermission(to: "take screenshots") else { return .cancelled }
+        guard !ScreendropPreferences.areaCaptureUsesSystemPicker else {
+            return await performSystemCaptureArea(reportFailure: reportFailure)
+        }
         // The windows as they are before the picker's own panels go up.
         let probe = CaptureSourceProbe(tracksPointer: false)
         let picked = await RecordingAreaSelectionPresenter.shared.selectScreenshotArea(windows: probe.windows.map(\.bounds))
-        guard let rect = picked else { return nil }
+        guard let rect = picked else { return .cancelled }
         let source = probe.finish(.region(rect))
         let displayID = ActiveDisplayResolver.activeDisplayID(preferPointer: true)
-        guard let url = await ScreenshotManager.shared.captureArea(
+        switch await ScreenshotManager.shared.captureArea(
             rect, delaySeconds: ScreendropPreferences.captureDelaySeconds
-        ) else { return nil }
-        return await finishCapture(url: url, displayID: displayID, source: source)
+        ) {
+        case .done(let url):
+            return .done(await finishCapture(url: url, displayID: displayID, source: source))
+        case .cancelled:
+            return .cancelled
+        case .failed(let reason):
+            if reportFailure { presentCaptureFailureAlert(reason: reason) }
+            return .failed(reason: reason)
+        }
     }
 
     /// The system crosshair, kept behind `areaCaptureUsesSystemPicker`.
     @discardableResult
-    private func performSystemCaptureArea() async -> URL? {
-        guard ScreenRecordingManager.ensureScreenCapturePermission(to: "take screenshots") else { return nil }
+    private func performSystemCaptureArea(reportFailure: Bool) async -> ScreencaptureOutcome {
+        guard ScreenRecordingManager.ensureScreenCapturePermission(to: "take screenshots") else { return .cancelled }
         // The self-timer is handled by screencapture's `-T` so the delay
         // happens *after* the area is drawn, not before.
         let probe = CaptureSourceProbe(tracksPointer: true)
-        let captured = await ScreenshotManager.shared.captureArea(
+        let outcome = await ScreenshotManager.shared.captureArea(
             delaySeconds: ScreendropPreferences.captureDelaySeconds
         )
-        let source = probe.finish(captured.flatMap(CaptureSourceProbe.capturedRect).map { .region($0) } ?? .area)
-        guard let url = captured else { return nil }
-        let displayID = ActiveDisplayResolver.activeDisplayID(preferPointer: true)
-        return await finishCapture(url: url, displayID: displayID, source: source)
+        let source = probe.finish(outcome.url.flatMap(CaptureSourceProbe.capturedRect).map { .region($0) } ?? .area)
+        switch outcome {
+        case .done(let url):
+            let displayID = ActiveDisplayResolver.activeDisplayID(preferPointer: true)
+            return .done(await finishCapture(url: url, displayID: displayID, source: source))
+        case .cancelled:
+            return .cancelled
+        case .failed(let reason):
+            if reportFailure { presentCaptureFailureAlert(reason: reason) }
+            return .failed(reason: reason)
+        }
     }
 
     /// No self-timer: the capture runs for as long as the user scrolls.
@@ -188,7 +219,7 @@ final class CaptureCoordinator {
     /// screencapture's `-T`, so the delay happens after the area is drawn,
     /// matching Capture Area.
     @discardableResult
-    private func performCaptureText() async -> CaptureTextOutcome {
+    private func performCaptureText(reportFailure: Bool) async -> CaptureTextOutcome {
         guard ScreenRecordingManager.ensureScreenCapturePermission(to: "capture text") else { return .cancelled }
         // Pre-warm Vision in the interactive worker while the user aims and drags the Capture Text box.
         if VisionWorker.shouldUseSubprocess {
@@ -197,18 +228,28 @@ final class CaptureCoordinator {
             ImageTextWarmUp.shared.start()
         }
         let delay = ScreendropPreferences.captureDelaySeconds
-        var captured: URL?
+        let outcome: ScreencaptureOutcome
         var area: CGRect?
         if ScreendropPreferences.areaCaptureUsesSystemPicker {
-            captured = await ScreenshotManager.shared.captureArea(delaySeconds: delay)
+            outcome = await ScreenshotManager.shared.captureArea(delaySeconds: delay)
         } else {
             let windows = CaptureSourceProbe(tracksPointer: false).windows.map(\.bounds)
-            if let rect = await RecordingAreaSelectionPresenter.shared.selectScreenshotArea(windows: windows) {
-                area = rect
-                captured = await ScreenshotManager.shared.captureArea(rect, delaySeconds: delay)
+            guard let rect = await RecordingAreaSelectionPresenter.shared.selectScreenshotArea(windows: windows) else {
+                return .cancelled
             }
+            area = rect
+            outcome = await ScreenshotManager.shared.captureArea(rect, delaySeconds: delay)
         }
-        guard let url = captured else { return .cancelled }
+        let url: URL
+        switch outcome {
+        case .done(let file):
+            url = file
+        case .cancelled:
+            return .cancelled
+        case .failed(let reason):
+            if reportFailure { presentCaptureFailureAlert(reason: reason) }
+            return .captureFailed(reason)
+        }
         defer { try? FileManager.default.removeItem(at: url) }
 
         // Resolved before recognition runs, so the toast lands on the display
@@ -329,6 +370,31 @@ final class CaptureCoordinator {
         }
     }
     
+    // MARK: - Failure alert
+
+    private func presentCaptureFailureAlert(reason: String) {
+        let model = ScreencaptureFailureAlert(
+            reason: reason,
+            hasScreenCapturePermission: CGPreflightScreenCaptureAccess()
+        )
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = model.title
+        alert.informativeText = model.text
+        if model.opensScreenRecordingSettings {
+            alert.addButton(withTitle: "Open System Settings")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn,
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                NSWorkspace.shared.open(url)
+            }
+        } else {
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+    }
+
     // MARK: - Preview
 
     @discardableResult

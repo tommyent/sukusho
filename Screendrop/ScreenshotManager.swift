@@ -26,14 +26,15 @@ final class ScreenshotManager {
     /// the WindowServer's inter-window drop shadows, so windows over a light
     /// background lose their edges. `screencapture` captures the real on-screen
     /// composite (shadows included), matching the window/area capture paths.
-    func captureFullscreen(displayID: CGDirectDisplayID?) async -> URL? {
+    func captureFullscreen(displayID: CGDirectDisplayID?) async -> ScreencaptureOutcome {
         let displayIndex = Self.screencaptureDisplayIndex(for: displayID)
-        guard let url = await runScreencapture(args: ["-D", "\(displayIndex)"]) else { return nil }
+        let outcome = await runScreencapture(args: ["-D", "\(displayIndex)"])
+        guard let url = outcome.url else { return outcome }
 
         // On notched Macs, a fullscreen capture with the menu bar hidden leaves a
         // solid black strip across the top. Trim it (no-op when it isn't black).
         trimEmptyMenuBarIfNeeded(at: url, displayID: displayID)
-        return url
+        return outcome
     }
 
     /// Maps a `CGDirectDisplayID` to the 1-based index `screencapture -D`
@@ -60,7 +61,7 @@ final class ScreenshotManager {
     /// `-w` = click a window, `-o` = no shadow, `-t png` = lossless PNG.
     /// `delaySeconds` maps to screencapture's `-T`, which (like the system
     /// Screenshot app) fires *after* the window has been picked.
-    func captureWindow(includeShadow: Bool = false, delaySeconds: Int = 0) async -> URL? {
+    func captureWindow(includeShadow: Bool = false, delaySeconds: Int = 0) async -> ScreencaptureOutcome {
         var args = ["-w"]
         if !includeShadow {
             args.append("-o")
@@ -74,7 +75,7 @@ final class ScreenshotManager {
     /// Uses the native macOS screencapture tool for interactive area drag selection.
     /// `-s` = drag to select area, `-t png` = lossless PNG. `delaySeconds` maps
     /// to `-T`, firing after the area has been drawn.
-    func captureArea(delaySeconds: Int = 0) async -> URL? {
+    func captureArea(delaySeconds: Int = 0) async -> ScreencaptureOutcome {
         return await runScreencapture(args: ["-s"] + delayArguments(delaySeconds))
     }
 
@@ -85,14 +86,15 @@ final class ScreenshotManager {
     /// `-R` captures whole points (a 102-point-tall area starting on a half
     /// point came out 103 points tall, VM, macOS 27.0.1), so the whole points
     /// around the area are captured and the extra pixels cut off.
-    func captureArea(_ rect: CGRect, delaySeconds: Int = 0) async -> URL? {
+    func captureArea(_ rect: CGRect, delaySeconds: Int = 0) async -> ScreencaptureOutcome {
         let outer = rect.integral
         let values = [outer.minX, outer.minY, outer.width, outer.height].map { String(Int($0)) }
-        guard let url = await runScreencapture(
+        let outcome = await runScreencapture(
             args: ["-R", values.joined(separator: ",")] + delayArguments(delaySeconds)
-        ) else { return nil }
+        )
+        guard let url = outcome.url else { return outcome }
         if outer != rect { cropCapture(at: url, of: outer, to: rect) }
-        return url
+        return outcome
     }
 
     /// Rewrites the PNG of `outer` (in points) as the part of it showing
@@ -120,8 +122,8 @@ final class ScreenshotManager {
     
     // MARK: - screencapture CLI runner
     
-    /// Runs `/usr/sbin/screencapture` silently off the main thread and returns the file URL on success.
-    private func runScreencapture(args: [String]) async -> URL? {
+    /// Runs `/usr/sbin/screencapture` silently off the main thread: the file on success, else a cancel or a failure.
+    private func runScreencapture(args: [String]) async -> ScreencaptureOutcome {
         CameraRecordingManager.shared.hidePreviewForScreenshot()
         PreviewWindowCaptureExclusion.shared.beginOwnCapture()
         defer {
@@ -135,21 +137,24 @@ final class ScreenshotManager {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
                 process.arguments = args + ["-x", "-t", "png", filePath]
+                let errors = Pipe()
+                process.standardError = errors
+                let file = URL(fileURLWithPath: filePath)
                 
                 do {
                     try process.run()
+                    let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                     process.waitUntilExit()
-                    
-                    if process.terminationStatus == 0,
-                       FileManager.default.fileExists(atPath: filePath) {
-                        continuation.resume(returning: URL(fileURLWithPath: filePath))
-                    } else {
-                        // User cancelled the selection
-                        continuation.resume(returning: nil)
-                    }
+                    continuation.resume(returning: ScreencaptureOutcome.classify(
+                        args: args, file: file, exitStatus: process.terminationStatus,
+                        fileExists: FileManager.default.fileExists(atPath: filePath), message: message
+                    ))
                 } catch {
                     print("screencapture failed: \(error)")
-                    continuation.resume(returning: nil)
+                    continuation.resume(returning: ScreencaptureOutcome.classify(
+                        args: args, file: file, exitStatus: nil, fileExists: false,
+                        message: error.localizedDescription
+                    ))
                 }
             }
         }

@@ -280,13 +280,20 @@ final class AgentLiveBackend: AgentBackend {
     func capture(_ mode: AgentCaptureMode) async -> AgentCaptureOutcome {
         switch mode {
         case .full:
-            guard let url = await CaptureCoordinator.shared.captureFullscreenAwaiting() else { return .cancelled }
-            guard let row = ScreenshotHistoryStore.shared.item(for: url),
-                  let item = await listed([row.id.uuidString]).first else { return .failed("The screenshot didn’t reach the Library.") }
-            return .captured(item)
+            switch await CaptureCoordinator.shared.captureFullscreenAwaiting() {
+            case .done(let url):
+                guard let row = ScreenshotHistoryStore.shared.item(for: url),
+                      let item = await listed([row.id.uuidString]).first else { return .failed("The screenshot didn’t reach the Library.") }
+                return .captured(item)
+            case .cancelled:
+                return .cancelled
+            case .failed(let reason):
+                return .failed(reason)
+            }
         case .text:
             switch await CaptureCoordinator.shared.captureTextAwaiting() {
             case .cancelled: return .cancelled
+            case .captureFailed(let reason): return .failed(reason)
             case .recognitionFailed: return .failed("Text recognition failed. Try again in a moment.")
             case .noTextFound: return .noText
             case .copied(let text): return .text(text)

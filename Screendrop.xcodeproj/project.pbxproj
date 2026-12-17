@@ -160,6 +160,7 @@
 		B5A4E1000000000000000018 /* Screendrop/ScreendropPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A4E1000000000000000017 /* Screendrop/ScreendropPreferences.swift */; };
 		B5A4E100000000000000001A /* Screendrop/ScreenshotClipboardImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A4E1000000000000000019 /* Screendrop/ScreenshotClipboardImage.swift */; };
 		B5A4E100000000000000001C /* Screendrop/ScreenshotFileNaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A4E100000000000000001B /* Screendrop/ScreenshotFileNaming.swift */; };
+		5C0E00000000000000000001 /* Screendrop/ScreencaptureOutcome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0E00000000000000000002 /* Screendrop/ScreencaptureOutcome.swift */; };
 		B5A4E100000000000000001E /* Screendrop/ScreenshotImageLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A4E100000000000000001D /* Screendrop/ScreenshotImageLoader.swift */; };
 		B5A4E1000000000000000020 /* Screendrop/AnnotationWallpaperStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A4E100000000000000001F /* Screendrop/AnnotationWallpaperStore.swift */; };
 		B5A4E1000000000000000022 /* Screendrop/RecordingTranscriptEditing.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A4E1000000000000000021 /* Screendrop/RecordingTranscriptEditing.swift */; };
@@ -430,6 +431,7 @@
 		B5A4E1000000000000000017 /* Screendrop/ScreendropPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ScreendropPreferences.swift; sourceTree = SOURCE_ROOT; };
 		B5A4E1000000000000000019 /* Screendrop/ScreenshotClipboardImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ScreenshotClipboardImage.swift; sourceTree = SOURCE_ROOT; };
 		B5A4E100000000000000001B /* Screendrop/ScreenshotFileNaming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ScreenshotFileNaming.swift; sourceTree = SOURCE_ROOT; };
+		5C0E00000000000000000002 /* Screendrop/ScreencaptureOutcome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ScreencaptureOutcome.swift; sourceTree = SOURCE_ROOT; };
 		B5A4E100000000000000001D /* Screendrop/ScreenshotImageLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ScreenshotImageLoader.swift; sourceTree = SOURCE_ROOT; };
 		B5A4E100000000000000001F /* Screendrop/AnnotationWallpaperStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/AnnotationWallpaperStore.swift; sourceTree = SOURCE_ROOT; };
 		B5A4E1000000000000000021 /* Screendrop/RecordingTranscriptEditing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/RecordingTranscriptEditing.swift; sourceTree = SOURCE_ROOT; };
@@ -758,6 +760,7 @@
 				B5A4E1000000000000000017 /* Screendrop/ScreendropPreferences.swift */,
 				B5A4E1000000000000000019 /* Screendrop/ScreenshotClipboardImage.swift */,
 				B5A4E100000000000000001B /* Screendrop/ScreenshotFileNaming.swift */,
+				5C0E00000000000000000002 /* Screendrop/ScreencaptureOutcome.swift */,
 				B5A4E100000000000000001D /* Screendrop/ScreenshotImageLoader.swift */,
 				B5A4E100000000000000001F /* Screendrop/AnnotationWallpaperStore.swift */,
 				B5A4E1000000000000000021 /* Screendrop/RecordingTranscriptEditing.swift */,
@@ -1116,6 +1119,7 @@
 				B5A4E1000000000000000018 /* Screendrop/ScreendropPreferences.swift in Sources */,
 				B5A4E100000000000000001A /* Screendrop/ScreenshotClipboardImage.swift in Sources */,
 				B5A4E100000000000000001C /* Screendrop/ScreenshotFileNaming.swift in Sources */,
+				5C0E00000000000000000001 /* Screendrop/ScreencaptureOutcome.swift in Sources */,
 				B5A4E100000000000000001E /* Screendrop/ScreenshotImageLoader.swift in Sources */,
 				B5A4E1000000000000000020 /* Screendrop/AnnotationWallpaperStore.swift in Sources */,
 				B5A4E1000000000000000022 /* Screendrop/RecordingTranscriptEditing.swift in Sources */,
