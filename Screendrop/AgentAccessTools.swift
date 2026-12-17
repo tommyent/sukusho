@@ -977,6 +977,33 @@ final class AgentToolbox {
         return ToolResult(object: ["count": files.count, "files": files.map(Self.link)], summary: "\(files.count) received")
     }
 
+    /// Where a folder's path really leads, whether or not the folder is there yet: each link is followed where it
+    /// exists, and `..` climbs from where a link leads. `resolvingSymlinksInPath()` follows links only when the whole
+    /// path exists, so a folder still to be made beneath a link kept the link's own path, while making the folder
+    /// follows the link.
+    nonisolated static func realFolder(_ path: String) throws -> URL {
+        var real = "/"
+        for part in path.split(separator: "/") where part != "." {
+            if part == ".." {
+                real = (real as NSString).deletingLastPathComponent
+                continue
+            }
+            let next = (real as NSString).appendingPathComponent(String(part))
+            var info = stat()
+            guard lstat(next, &info) == 0 else {
+                // Not there, so nothing to follow.
+                real = next
+                continue
+            }
+            guard let resolved = realpath(next, nil) else {
+                throw AgentToolError("to_folder goes through a link that leads nowhere.")
+            }
+            real = String(cString: resolved)
+            free(resolved)
+        }
+        return URL(fileURLWithPath: real, isDirectory: true)
+    }
+
     /// Files clients sent, into a folder the agent names: the owner sees the names and the folder and allows each
     /// download (sd-ylk8).
     private func receivedDownload(_ raw: [String: Any], _ session: AgentSession) async throws -> ToolResult {
@@ -988,7 +1015,7 @@ final class AgentToolbox {
         }
         guard folderPath.hasPrefix("/") else { throw AgentToolError("to_folder must be an absolute path.") }
         // The folder the files really go into, `..` and links resolved, is the one the owner sees.
-        let folder = URL(fileURLWithPath: folderPath, isDirectory: true).resolvingSymlinksInPath()
+        let folder = try Self.realFolder(folderPath)
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), !isDirectory.boolValue {
             throw AgentToolError("to_folder is a file, not a folder.")

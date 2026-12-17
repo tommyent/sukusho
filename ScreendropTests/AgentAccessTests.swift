@@ -1078,11 +1078,55 @@ struct AgentReceivedDownloadTests {
         #expect(ask.deadline != nil)
         #expect(ask.action == "download 2 files a client sent")
         #expect(ask.details.prefix(2) == ["“report.pdf”", "“photo.png”"])
-        #expect(ask.details.contains("Into “\(folder.path)”"))
+        // The temporary folder sits beneath a link (/var): the window shows where it leads.
+        let parent = try #require(realpath(folder.deletingLastPathComponent().path, nil).map { pointer -> String in
+            defer { free(pointer) }
+            return String(cString: pointer)
+        })
+        #expect(ask.details.contains("Into “\(parent)/\(folder.lastPathComponent)”"), "shown: \(ask.details)")
 
         // The log names the tool and a count, never a file or a folder.
         let line = try #require(harness.toolbox.log.entries.first)
         #expect(line.tool == "received_download" && line.result == "downloaded 2")
+    }
+
+    /// The folder the owner is shown is the one the files land in, also when the agent names a folder that doesn't
+    /// exist yet beneath a link, or climbs back out of one with `..`: a link is only followed where it exists, so the
+    /// window used to show the link's own path while the files went where it points.
+    @Test func theAskShowsWhereALinkedFolderReallyLeads() async throws {
+        ReceivedURLProtocol.configure()
+        let (harness, base) = setUp()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let files = FileManager.default
+        let elsewhere = base.appendingPathComponent("elsewhere/deep", isDirectory: true)
+        try files.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        let work = base.appendingPathComponent("work", isDirectory: true)
+        try files.createDirectory(at: work, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: work.appendingPathComponent("client-files"), withDestinationURL: elsewhere)
+        let real = try #require(realpath(base.path, nil).map { pointer -> String in
+            defer { free(pointer) }
+            return String(cString: pointer)
+        })
+
+        harness.asker.reply = .allow(.once)
+        let result = await harness.call("received_download", ["ids": ["rcv1"], "to_folder": work.path + "/client-files/batch1"])
+        #expect(agentStatus(result) == "downloaded")
+        #expect(harness.asker.asks.last?.details.contains("Into “\(real)/elsewhere/deep/batch1”") == true,
+                "shown: \(harness.asker.asks.last?.details ?? [])")
+        #expect(saved(in: elsewhere.appendingPathComponent("batch1")) == ["report.pdf"])
+
+        // A link to nowhere is refused before the owner is asked.
+        try files.createSymbolicLink(atPath: work.appendingPathComponent("dangling").path, withDestinationPath: base.path + "/gone")
+        let asked = harness.asker.asks.count
+        let refused = await harness.call("received_download", ["ids": ["rcv1"], "to_folder": work.path + "/dangling/in"])
+        #expect(refused.isError)
+        #expect(harness.asker.asks.count == asked)
+
+        // `..` after a link climbs out of where the link leads, not out of where it sits.
+        harness.asker.reply = .deny
+        _ = await harness.call("received_download", ["ids": ["rcv1"], "to_folder": work.path + "/client-files/../sibling"])
+        #expect(harness.asker.asks.last?.details.contains("Into “\(real)/elsewhere/sibling”") == true,
+                "shown: \(harness.asker.asks.last?.details ?? [])")
     }
 
     @Test func aLongListOrAnOddNameStaysShortAndPlainInTheAsk() async throws {
