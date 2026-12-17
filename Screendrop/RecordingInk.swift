@@ -359,26 +359,26 @@ nonisolated enum RecordingInkPath {
         }
         if path[path.count - 1] != last { path.append(last) }
 
-        if isStraight(path), hypot(last.x - first.x, last.y - first.y) >= minimum {
-            return .line(from: first, to: last, arrow: false)
-        }
+        // What the stroke is if it has no head.
+        let line: FreehandSnap? = isStraight(path) && hypot(last.x - first.x, last.y - first.y) >= minimum
+            ? .line(from: first, to: last, arrow: false) : nil
         func reach(_ a: CGPoint, _ b: CGPoint) -> Double { hypot(a.x - b.x, a.y - b.y) }
         // The tip is the peak of the first visit that far out: a head drawn in both directions
         // comes back to it, and may land a little past.
         let farthest = path.map { reach($0, first) }.max() ?? 0
-        let near = farthest - max(minimum * 0.25, farthest * 0.04)
+        let near = farthest - min(max(minimum * 0.25, farthest * 0.04), minimum * 0.4)
         guard let arrival = path.indices.first(where: { reach(path[$0], first) >= near }),
               let tipIndex = path[arrival...].prefix(while: { reach($0, first) >= near }).indices
-                  .max(by: { reach(path[$0], first) < reach(path[$1], first) }) else { return nil }
+                  .max(by: { reach(path[$0], first) < reach(path[$1], first) }) else { return line }
         let tip = path[tipIndex], length = reach(tip, first), tail = path[(tipIndex + 1)...]
         guard length >= minimum * 1.5, isStraight(Array(path[...tipIndex])),
-              let barb = tail.max(by: { reach($0, tip) < reach($1, tip) }) else { return nil }
+              let barb = tail.max(by: { reach($0, tip) < reach($1, tip) }) else { return line }
         let size = reach(barb, tip)
-        guard size >= length * 0.1, size <= length * 0.5 else { return nil }
+        guard size >= min(length * 0.1, minimum * 0.35), size <= length * 0.5 else { return line }
         /// How far a point lies from the tip back toward the start.
         func back(_ p: CGPoint) -> Double { ((p.x - tip.x) * (first.x - tip.x) + (p.y - tip.y) * (first.y - tip.y)) / length }
         // Between 12 and 80 degrees off the shaft, and nothing running on past the tip.
-        guard (0.17...0.978).contains(back(barb) / size), tail.allSatisfy({ back($0) >= -length * 0.05 }) else { return nil }
+        guard (0.17...0.978).contains(back(barb) / size), tail.allSatisfy({ back($0) >= -length * 0.05 }) else { return line }
         return .line(from: first, to: tip, arrow: true)
     }
 

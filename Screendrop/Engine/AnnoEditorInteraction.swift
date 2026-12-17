@@ -163,8 +163,9 @@ extension AnnoEditor {
             guard let shape = document.shape(drawing) else { return }
             (id, origin, anchor, stroke) = (drawing, from, snapRestPoint, shape)
         // A shape already showing changes only one way: a Line gains the head drawn since.
-        case let .snapped(snapped, from, kept, at) where document.shape(snapped)?.arrowProps?.arrowheadEnd == Arrowhead.none:
-            (id, origin, anchor, stroke, headOnly) = (snapped, from, at, kept, true)
+        // Its ring moves to where the pointer rests now, at the end of the head.
+        case let .snapped(snapped, from, kept, _) where document.shape(snapped)?.arrowProps?.arrowheadEnd == Arrowhead.none:
+            (id, origin, anchor, stroke, headOnly) = (snapped, from, snapRestPoint, kept, true)
         default:
             return
         }
@@ -303,6 +304,8 @@ extension AnnoEditor {
             }
             document.update(id) { $0 = stroke }
             setInteraction(.drawing(id: id, origin: origin))
+            // Always: the timer armed by a rest inside the ring may have run out already.
+            armSnapPause(at: pointer.screenPoint)
         }
         switch interaction {
         case .idle, .snapped:

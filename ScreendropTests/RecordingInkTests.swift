@@ -370,6 +370,32 @@ struct FreehandShapeSnapTests {
         #expect(arrow && abs(to.x - tip.x) <= 8 && abs(to.y - tip.y) < 2)
     }
 
+    @Test(arguments: [(130.0, 10.5), (250, 15), (350, 15), (500, 25), (500, 11)])
+    func longShaftsWithOrdinaryHeadsBecomeArrows(shaft: Double, barb: Double) {
+        let start = CGPoint(x: 100, y: 200), tip = CGPoint(x: 100 + shaft, y: 200)
+        let one = CGPoint(x: tip.x - barb * 0.87, y: 200 - barb * 0.5)
+        let other = CGPoint(x: one.x, y: 200 + barb * 0.5)
+        for head in [[one], [one, tip, other]] {
+            for degrees in [0.0, 9, 140] {
+                let path = Self.stroke([start, tip] + head, wobble: 1, degrees: degrees)
+                guard case let .line(_, to, arrow) = RecordingInkPath.snappedShape(path) else {
+                    Issue.record("\(head.count) at \(degrees): not snapped"); continue
+                }
+                let end = tip.applying(CGAffineTransform(translationX: start.x, y: start.y).rotated(by: degrees * .pi / 180)
+                    .translatedBy(x: -start.x, y: -start.y))
+                #expect(arrow && hypot(to.x - end.x, to.y - end.y) < 6, "\(head.count) at \(degrees)")
+            }
+        }
+    }
+
+    @Test func aPlainLongLineStaysALine() {
+        for degrees in [0.0, 9, 140] {
+            let path = Self.stroke([.init(x: 100, y: 200), .init(x: 600, y: 200)], wobble: 5, degrees: degrees)
+            guard case let .line(_, _, arrow) = RecordingInkPath.snappedShape(path) else { Issue.record("Not snapped"); continue }
+            #expect(!arrow, "\(degrees)")
+        }
+    }
+
     @Test func roughTrianglesBecomeTriangles() {
         let corners: [CGPoint] = [.init(x: 220, y: 100), .init(x: 330, y: 290), .init(x: 110, y: 290)]
         for degrees in [0.0, 6, -8, 11] {

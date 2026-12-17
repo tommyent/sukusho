@@ -174,10 +174,31 @@ struct EditorInteractionTests {
         #expect(engine.shapes[0].tool == .line)
         for step in 1...3 { engine.pointerMove(pointer(180 - 3 * Double(step), 200 - 1.7 * Double(step))) }
         await engine.snapTask?.value
-        engine.pointerUp(pointer(171, 194.9))
+        // The ring is measured from where the pointer rests now, so a lift nudge keeps the arrow.
+        engine.snapPause = .seconds(60)
+        engine.pointerMove(pointer(168, 193.2))
+        engine.pointerUp(pointer(168, 193.2))
         #expect(engine.shapes.count == 1 && engine.shapes[0].tool == .arrow && engine.shapes[0].arrowProps?.end.x == 80)
         engine.undo()
         #expect(engine.shapes.isEmpty)
+    }
+
+    /// A rest inside the ring re-arms a timer that finds nothing new; leaving the ring right after
+    /// must still leave one running.
+    @Test static func leavingTheRingAfterASecondRestCanSnapAgain() async {
+        let engine = editor()
+        engine.replaceDocument(shapes: [])
+        engine.tool = .freehand
+        engine.snapPause = .zero
+        drawLoop(engine)
+        await engine.snapTask?.value
+        let rest = engine.snapRestPoint
+        engine.pointerMove(pointer(rest.x + 10, rest.y))
+        await engine.snapTask?.value
+        engine.pointerMove(pointer(rest.x + 13, rest.y))
+        #expect(engine.shapes[0].drawProps != nil)
+        await engine.snapTask?.value
+        #expect(engine.shapes[0].geoProps != nil)
     }
 
     @Test static func interaction() {
