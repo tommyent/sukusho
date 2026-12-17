@@ -77,8 +77,9 @@ struct AnnoSelectionBounds {
 enum AnnoInteraction {
     case idle
     case drawing(id: AnnoShapeID, origin: Vec)
-    /// A held Freehand loop that has turned into its shape; the pointer no longer changes it.
-    case snapped(id: AnnoShapeID)
+    /// A held stroke that has turned into its shape. Releasing keeps it; moving on brings the
+    /// stroke back.
+    case snapped(id: AnnoShapeID, origin: Vec, stroke: AnnoShape)
     case creatingGeo(id: AnnoShapeID, origin: Vec)
     case creatingArrow(id: AnnoShapeID)
     case creatingMagnifier(id: AnnoShapeID, origin: Vec)
@@ -173,10 +174,10 @@ final class AnnoEditor {
     var onEditingTextChanged: ((AnnoShapeID?) -> Void)?
 
     private(set) var interaction: AnnoInteraction = .idle
-    /// How long the pointer rests before a Freehand loop snaps; tests shorten it.
     /// Whether the last press or release chose a different selection. A snapped stroke selecting
     /// its own shape is not a choice.
     var choseSelection = false
+    /// How long the pointer rests before a Freehand stroke snaps; tests shorten it.
     var snapPause: Duration = .milliseconds(500)
     var snapTask: Task<Void, Never>?
     var snapRestPoint = Vec(0, 0)

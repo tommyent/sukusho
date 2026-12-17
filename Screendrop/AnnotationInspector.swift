@@ -27,7 +27,7 @@ struct AnnotationEditorInspector: View {
         VStack(alignment: .leading, spacing: 0) {
             if toolSlot != .tool(.select) || model.selectionCount > 0 {
                 InspectorSection(
-                    toolSlot.heading,
+                    toolSlot.heading(for: model.selectedShape),
                     accessory: {
                         if toolSlot == .measure, let sensitivity = probe?.measureSensitivity {
                             measureModeBadge(sensitivity)

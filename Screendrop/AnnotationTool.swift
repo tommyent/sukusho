@@ -188,6 +188,15 @@ enum AnnotationToolSlot: Equatable {
         }
     }
 
+    /// The heading, naming a selected triangle or star: they have no tool of their own and
+    /// borrow the rectangle's options.
+    func heading(for shape: AnnoShape?) -> String {
+        if case .tool = self, let geo = shape?.geoProps?.geo, geo == .triangle || geo == .star {
+            return geo == .star ? "Star" : "Triangle"
+        }
+        return heading
+    }
+
     /// One line of help, shown where the tool's options leave room.
     var line: String {
         switch self {

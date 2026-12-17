@@ -39,9 +39,10 @@ struct EditorInteractionTests {
         #expect(geo.geo == .rectangle && geo.swatch == .blue && geo.strokeWidth == width && geo.fill == .none && geo.dash == .draw)
         #expect(abs(geo.w - 240) < 10 && abs(geo.h - 140) < 10)
         let snapped = engine.shapes
-        // Moving on while still held, then releasing, keeps the shape.
-        engine.pointerMove(pointer(500, 500))
-        engine.pointerUp(pointer(500, 500))
+        // Releasing while snapped keeps the shape, a resting hand's jitter included.
+        let last = RecordingInkTests.handDrawnBox.last!
+        engine.pointerMove(pointer(last.x + 2, last.y + 1))
+        engine.pointerUp(pointer(last.x + 2, last.y + 1))
         #expect(engine.shapes == snapped && engine.selectedIds == [snapped[0].id])
         engine.undo()
         #expect(engine.shapes.isEmpty)
@@ -69,6 +70,52 @@ struct EditorInteractionTests {
         engine.selectedIds = []
         engine.pointerDown(pointer(130, 190))
         #expect(engine.choseSelection)
+    }
+
+    @Test static func movingOnAfterASnapResumesTheStroke() async {
+        let engine = editor()
+        engine.replaceDocument(shapes: [])
+        engine.tool = .freehand
+        engine.snapPause = .zero
+        drawLoop(engine)
+        let held = engine.shapes[0].drawProps?.points ?? []
+        await engine.snapTask?.value
+        #expect(engine.shapes[0].geoProps != nil)
+        engine.snapPause = .seconds(60)
+        engine.pointerMove(pointer(400, 300))
+        let points = engine.shapes[0].drawProps?.points ?? []
+        #expect(engine.shapes.count == 1 && points.count == held.count + 1 && Array(points.dropLast()) == held)
+        engine.pointerUp(pointer(400, 300))
+        #expect(engine.shapes[0].drawProps != nil)
+        engine.undo()
+        #expect(engine.shapes.isEmpty)
+    }
+
+    /// The pause at a corner that used to end a triangle as a line.
+    @Test static func aStrokeSnappedAsALineCanStillBecomeATriangle() async {
+        let loop = FreehandShapeSnapTests.loop([.init(x: 220, y: 100), .init(x: 330, y: 290), .init(x: 110, y: 290)])
+        let engine = editor()
+        engine.replaceDocument(shapes: [])
+        engine.tool = .freehand
+        engine.snapPause = .zero
+        engine.pointerDown(pointer(loop[0].x, loop[0].y))
+        for p in loop[1...24] { engine.pointerMove(pointer(p.x, p.y)) }
+        await engine.snapTask?.value
+        #expect(engine.shapes[0].arrowProps != nil)
+        for p in loop.dropFirst(25) { engine.pointerMove(pointer(p.x, p.y)) }
+        await engine.snapTask?.value
+        engine.pointerUp(pointer(loop.last!.x, loop.last!.y))
+        #expect(engine.shapes.count == 1 && engine.shapes[0].geoProps?.geo == .triangle)
+    }
+
+    @Test static func inspectorNamesTrianglesAndStars() {
+        for (geo, name) in [(GeoKind.triangle, "Triangle"), (.star, "Star"), (.rectangle, "Rectangle")] {
+            var props = GeoProps()
+            props.geo = geo
+            let shape = AnnoShape(x: 0, y: 0, kind: .geo(props))
+            #expect(AnnotationToolSlot.tool(shape.tool.paletteTool).heading(for: shape) == name)
+        }
+        #expect(AnnotationToolSlot.tool(.arrow).heading(for: nil) == "Arrow")
     }
 
     @Test static func quickFreehandLoopStaysFreehand() async {

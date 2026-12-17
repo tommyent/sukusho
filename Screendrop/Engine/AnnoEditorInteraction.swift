@@ -156,7 +156,7 @@ extension AnnoEditor {
     /// The pointer has rested mid-stroke: a stroke that reads as a line, an arrow or a shape
     /// becomes one, under the stroke's own undo mark.
     private func pointerPaused() {
-        guard case let .drawing(id, _) = interaction,
+        guard case let .drawing(id, origin) = interaction,
               var shape = document.shape(id), let draw = shape.drawProps,
               let snap = RecordingInkPath.snappedShape(draw.points.map { CGPoint(x: $0.x, y: $0.y) },
                                                        minimum: pageDistance(forScreen: 24))
@@ -191,9 +191,10 @@ extension AnnoEditor {
             shape.y += from.y
             shape.kind = .arrow(props)
         }
+        guard let stroke = document.shape(id) else { return }
         document.update(id) { $0 = shape }
         setSnapGuides([])
-        setInteraction(.snapped(id: id))
+        setInteraction(.snapped(id: id, origin: origin, stroke: stroke))
         notifyChanged()
     }
 
@@ -271,6 +272,13 @@ extension AnnoEditor {
 
     func pointerMove(_ pointer: PointerInfo) {
         setSnapGuides([])
+        // A snap is provisional while the button is down: past a resting hand's jitter, the
+        // stroke comes back and drawing carries on, so a pause at a corner ends nothing.
+        if case let .snapped(id, origin, stroke) = interaction {
+            guard !Vec.distMin(snapRestPoint, pointer.screenPoint, 4) else { return }
+            document.update(id) { $0 = stroke }
+            setInteraction(.drawing(id: id, origin: origin))
+        }
         switch interaction {
         case .idle, .snapped:
             return
@@ -309,7 +317,7 @@ extension AnnoEditor {
         let snapped = if case .snapped = interaction { true } else { false }
         defer { choseSelection = !snapped && selectedIds != selected }
         switch interaction {
-        case let .creatingMagnifier(id, _), let .snapped(id):
+        case let .creatingMagnifier(id, _), let .snapped(id, _, _):
             selectedIds = [id]
         case let .drawing(id, _):
             document.update(id) { shape in

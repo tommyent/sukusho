@@ -241,7 +241,7 @@ final class AnnotationEditorModel {
         }
     }
 
-    private var selectedShape: AnnoShape? {
+    var selectedShape: AnnoShape? {
         engine.selectedIds.count == 1 ? engine.selectedShapes.first : nil
     }
 
