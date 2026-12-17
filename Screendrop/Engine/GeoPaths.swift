@@ -155,3 +155,112 @@ enum MarkerPaths {
                       control2: Vec.lrp(end, control, 2 / 3).cgPoint)
     }
 }
+
+/// Geometry for a straight felt-tip highlighter band: a constant-width middle segment between
+/// `start` and `end`, with deterministic slightly slanted, ragged and soft-fading chisel ends
+/// seeded by the shape's ID so screen and export match and redraws never jitter.
+struct HighlighterBand {
+    let bodyPath: CGPath
+    let fringePath: CGPath
+    let startFadeFrom: CGPoint
+    let startFadeTo: CGPoint
+    let endFadeFrom: CGPoint
+    let endFadeTo: CGPoint
+    let bounds: CGRect
+
+    static func make(from start: Vec, to end: Vec, strokeWidth: Double, seed: String) -> HighlighterBand {
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let length = Swift.max(1, hypot(dx, dy))
+        let angle = atan2(dy, dx)
+        let sw = Swift.max(1, strokeWidth)
+        let half = sw / 2
+        let slant = sw * 0.20
+        let steps = 24
+
+        func raggedProfile(tag: String) -> (core: [Double], fringe: [Double]) {
+            let rng = makeRng(seed + tag)
+            let rawA = (0...steps).map { _ in clamp((rng() + 1) * 0.5, 0, 1) }
+            let rawB = (0...steps).map { _ in clamp((rng() + 1) * 0.5, 0, 1) }
+            var core: [Double] = []
+            var fringe: [Double] = []
+            core.reserveCapacity(steps + 1)
+            fringe.reserveCapacity(steps + 1)
+            for i in 0...steps {
+                let t = Double(i) / Double(steps)
+                let edge = sin(t * Double.pi)
+                let corner = pow(edge, 0.45)
+                let prev = rawA[Swift.max(0, i - 1)]
+                let cur = rawA[i]
+                let next = rawA[Swift.min(steps, i + 1)]
+                let smooth = prev * 0.25 + cur * 0.5 + next * 0.25
+                let tooth = smooth * 0.45 + cur * 0.55
+                core.append((0.03 + 0.16 * tooth) * corner)
+                let tuft = rawB[i] > 0.35 ? rawB[i] : rawB[i] * 0.3
+                fringe.append((0.05 + 0.16 * tooth + 0.11 * tuft) * corner)
+            }
+            return (core, fringe)
+        }
+
+        let endProfile = raggedProfile(tag: ":hl-end")
+        let startProfile = raggedProfile(tag: ":hl-start")
+
+        func outline(startOffsets: [Double], endOffsets: [Double]) -> CGMutablePath {
+            let path = CGMutablePath()
+            // Top side of the middle band (x: 0 -> length + slant, y = -half)
+            path.move(to: CGPoint(x: 0, y: -half))
+            path.addLine(to: CGPoint(x: length + slant, y: -half))
+
+            // End ragged chisel edge (top -> bottom, strictly at x >= length)
+            for i in 1...steps {
+                let t = Double(i) / Double(steps)
+                let y = -half + t * sw
+                let baseX = length + (1 - t) * slant
+                path.addLine(to: CGPoint(x: baseX + endOffsets[i] * sw, y: y))
+            }
+
+            // Bottom side of the middle band (x: length -> -slant, y = +half)
+            path.addLine(to: CGPoint(x: -slant, y: half))
+
+            // Start ragged chisel edge (bottom -> top, strictly at x <= 0)
+            for i in stride(from: steps - 1, through: 0, by: -1) {
+                let t = Double(i) / Double(steps)
+                let y = -half + t * sw
+                let baseX = -t * slant
+                path.addLine(to: CGPoint(x: baseX - startOffsets[i] * sw, y: y))
+            }
+            path.closeSubpath()
+            return path
+        }
+
+        let localBody = outline(startOffsets: startProfile.core, endOffsets: endProfile.core)
+        let localFringe = outline(startOffsets: startProfile.fringe, endOffsets: endProfile.fringe)
+
+        // Outward normal to the chisel slant, so each soft fade stays strictly outside [0, length]
+        // and leaves the middle of the band untouched.
+        let nLen = hypot(sw, slant)
+        let nx = sw / nLen
+        let ny = slant / nLen
+        let fadeLength = sw * 0.30
+
+        let endFrom = CGPoint(x: length + slant * 0.5, y: 0)
+        let endTo = CGPoint(x: endFrom.x + nx * fadeLength, y: endFrom.y + ny * fadeLength)
+        let startFrom = CGPoint(x: -slant * 0.5, y: 0)
+        let startTo = CGPoint(x: startFrom.x - nx * fadeLength, y: startFrom.y - ny * fadeLength)
+
+        var transform = CGAffineTransform(translationX: start.x, y: start.y).rotated(by: angle)
+        let bodyPath = localBody.copy(using: &transform) ?? localBody
+        let fringePath = localFringe.copy(using: &transform) ?? localFringe
+        let bounds = bodyPath.boundingBoxOfPath.union(fringePath.boundingBoxOfPath).insetBy(dx: -4, dy: -4)
+
+        return HighlighterBand(
+            bodyPath: bodyPath,
+            fringePath: fringePath,
+            startFadeFrom: startFrom.applying(transform),
+            startFadeTo: startTo.applying(transform),
+            endFadeFrom: endFrom.applying(transform),
+            endFadeTo: endTo.applying(transform),
+            bounds: bounds
+        )
+    }
+}

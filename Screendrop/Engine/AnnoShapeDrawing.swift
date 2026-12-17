@@ -124,6 +124,10 @@ enum AnnoShapeDrawing {
                 drawMagnifier(props, shape: shape, source: magnifierSource, in: context, pageSize: target.pageSize)
             case let .image(props):
                 drawImage(props, image: target.images[props.assetID], in: context)
+            case let .highlighterBand(band):
+                if let fill = element.fill {
+                    drawHighlighterBand(band, color: fill, shapeOpacity: shape.opacity, in: context)
+                }
             case .redaction, .spotlight:
                 // Handled by their own passes, which need the screenshot underneath.
                 break
@@ -144,6 +148,50 @@ enum AnnoShapeDrawing {
         context.addPath(TextMeasure.boxPath(props).union(tail))
         context.setFillColor(props.swatch.nsColor.cgColor)
         context.fillPath()
+        context.restoreGState()
+    }
+
+    // MARK: - Highlighter band
+
+    /// Composites one band through a tight transparency layer at its swatch opacity so the middle
+    /// stays uniform with no internal seam while both chisel ends feather softly, and overlapping
+    /// bands layer over one another cleanly.
+    private static func drawHighlighterBand(
+        _ band: HighlighterBand,
+        color: NSColor,
+        shapeOpacity: Double,
+        in context: CGContext
+    ) {
+        let alpha = color.alphaComponent * shapeOpacity
+        guard alpha > 0 else { return }
+        let gray = CGColorSpaceCreateDeviceGray()
+        let fadeColors = [
+            CGColor(colorSpace: gray, components: [0, 0.0])!,
+            CGColor(colorSpace: gray, components: [0, 0.25])!,
+            CGColor(colorSpace: gray, components: [0, 0.88])!,
+        ] as CFArray
+        let locations: [CGFloat] = [0.0, 0.45, 1.0]
+
+        context.saveGState()
+        context.setAlpha(alpha)
+        context.beginTransparencyLayer(in: band.bounds, auxiliaryInfo: nil)
+
+        context.addPath(band.bodyPath)
+        context.setFillColor(color.withAlphaComponent(1).cgColor)
+        context.fillPath()
+
+        context.setBlendMode(.destinationOver)
+        context.addPath(band.fringePath)
+        context.setFillColor(color.withAlphaComponent(0.45).cgColor)
+        context.fillPath()
+
+        if let gradient = CGGradient(colorsSpace: gray, colors: fadeColors, locations: locations) {
+            context.setBlendMode(.destinationOut)
+            context.drawLinearGradient(gradient, start: band.endFadeFrom, end: band.endFadeTo, options: [.drawsAfterEndLocation])
+            context.drawLinearGradient(gradient, start: band.startFadeFrom, end: band.startFadeTo, options: [.drawsAfterEndLocation])
+        }
+
+        context.endTransparencyLayer()
         context.restoreGState()
     }
 

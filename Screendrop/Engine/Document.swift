@@ -86,6 +86,9 @@ final class AnnoDocument {
                         .applying(toPage)
                 case let .image(props):
                     page = CGRect(x: 0, y: 0, width: props.w, height: props.h).applying(toPage)
+                case let .highlighterBand(band):
+                    guard let pagePath = band.fringePath.copy(using: &toPage) else { continue }
+                    page = pagePath.boundingBoxOfPath
                 case .redaction, .spotlight:
                     continue
                 }

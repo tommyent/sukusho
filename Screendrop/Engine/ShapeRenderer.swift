@@ -26,6 +26,8 @@ struct RenderElement {
         case image(ImageProps)
         /// Glyph outlines, already positioned in the shape's local space.
         case glyphs(CGPath)
+        /// A straight felt-tip highlighter band with soft, slightly ragged chisel ends.
+        case highlighterBand(HighlighterBand)
     }
 
     var content: Content
@@ -253,6 +255,16 @@ enum AnnoShapeRenderer {
         guard let props = shape.arrowProps,
               let info = document.arrowInfo(shape.id),
               info.isValid else { return [] }
+
+        if props.isHighlighter == true {
+            let band = HighlighterBand.make(
+                from: info.start.point,
+                to: info.end.point,
+                strokeWidth: props.strokeWidth,
+                seed: shape.id.raw
+            )
+            return [RenderElement(content: .highlighterBand(band), fill: props.swatch.nsColor, stroke: nil)]
+        }
 
         var elements = props.dash == .draw
             ? markerArrowElements(props, info: info, seed: shape.id.raw)
