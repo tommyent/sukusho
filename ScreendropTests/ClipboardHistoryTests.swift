@@ -1868,45 +1868,73 @@ struct LibraryGridMetricsTests {
         #expect(LibraryCardMarks(clip: clip, upload: nil).content == [.kind(.text)])
     }
 
-    @Test func gridSharesTheRowWithoutStretchingGaps() {
+    @Test func gridUsesContinuousCardWidthWithFixed20PtGapsAndCentredMargins() {
         #expect(LibraryGridMetrics.gap == 20)
-        for width in stride(from: CGFloat(188), through: 1600, by: 13.5) {
+        #expect(LibraryGridMetrics.widthRange == 190...320)
+        for width in [CGFloat(238), 300, 420, 560, 760, 960, 1160, 1460] {
+            let available = max(190, width - 48)
             var previous: CGFloat = 0
-            for card in [140.0, 165, 192, 220, 257, 320] {
+            for card in [CGFloat(190), 195, 200.5, 220, 250, 285, 320] {
                 let grid = LibraryGridMetrics(width: width, cardWidth: card)
+                let expectedWidth = floor(min(available, card) * 2) / 2
+                #expect(grid.cellWidth == expectedWidth)
+                if card <= available {
+                    #expect(grid.cellWidth > previous)
+                }
+                let expectedColumns = max(1, Int(floor((available + 20) / (expectedWidth + 20))))
+                #expect(grid.columns == expectedColumns)
                 let row = CGFloat(grid.columns) * grid.cellWidth + CGFloat(grid.columns - 1) * 20
                 #expect(grid.leftInset + row + grid.rightInset == width)
                 #expect(grid.leftInset >= 24 && grid.rightInset >= 24)
                 #expect(abs(grid.leftInset - grid.rightInset) < 2)
-                #expect((140...320).contains(grid.cellWidth))
-                #expect(grid.cellWidth >= previous)
-                #expect(grid.cellWidth == 320 || width - row - 48 < CGFloat(grid.columns))
                 previous = grid.cellWidth
             }
         }
     }
 
-    @Test func gridStepStopsWhenTheColumnCountCannotChange() {
-        let largest = LibraryGridMetrics(width: 612, cardWidth: 220)
-        let smallest = LibraryGridMetrics(width: 400, cardWidth: 220)
-        #expect(largest.preferredWidthForStep(by: 1) == nil)
-        #expect(smallest.preferredWidthForStep(by: -1) == nil)
+    @Test func savedWidthBelow190ShowsAs190AndNarrowestWindowFitsOneColumn() {
+        for saved in [CGFloat(100), 140, 165, 189.5] {
+            let grid = LibraryGridMetrics(width: 960, cardWidth: saved)
+            #expect(grid.cellWidth == 190)
+            #expect(grid.preferredWidthForStep(by: -1) == nil)
+            #expect(grid.preferredWidthForStep(by: 1) == 220)
+        }
+        let exactMin = LibraryGridMetrics(width: 238, cardWidth: 190)
+        #expect(exactMin.columns == 1 && exactMin.cellWidth == 190 && exactMin.leftInset == 24 && exactMin.rightInset == 24)
+        let narrower = LibraryGridMetrics(width: 200, cardWidth: 190)
+        #expect(narrower.columns == 1 && narrower.cellWidth == 190)
     }
 
-    @Test func gridKeepsTwoColumnsAcrossTheOldWrapPoint() throws {
-        for card in [256.0, 257, 320] {
-            let grid = LibraryGridMetrics(width: 612, cardWidth: card)
-            #expect(grid.columns == 2 && grid.cellWidth == 272)
-            #expect(grid.leftInset == 24 && grid.rightInset == 24)
-            let smaller = LibraryGridMetrics(width: 612, cardWidth: try #require(grid.preferredWidthForStep(by: -1)))
-            #expect(smaller.columns == 3 && smaller.cellWidth == 174)
-            let bigger = LibraryGridMetrics(width: 612, cardWidth: try #require(smaller.preferredWidthForStep(by: 1)))
-            #expect(bigger.cellWidth == grid.cellWidth)
+    @Test func gridStepsBy30PtAndStopsAtBothEnds() throws {
+        var width = 220.0
+        var upward: [Double] = []
+        while let next = LibraryGridMetrics(width: 1180, cardWidth: width).preferredWidthForStep(by: 1) {
+            upward.append(next)
+            width = next
         }
+        #expect(upward == [250, 280, 310, 320])
+        #expect(LibraryGridMetrics(width: 1180, cardWidth: 320).preferredWidthForStep(by: 1) == nil)
+
+        width = 220.0
+        var downward: [Double] = []
+        while let next = LibraryGridMetrics(width: 1180, cardWidth: width).preferredWidthForStep(by: -1) {
+            downward.append(next)
+            width = next
+        }
+        #expect(downward == [190])
+        #expect(LibraryGridMetrics(width: 1180, cardWidth: 190).preferredWidthForStep(by: -1) == nil)
+
+        // At a narrow viewport (available = 252), Bigger stops once the single card fills the row.
+        let narrowMax = LibraryGridMetrics(width: 300, cardWidth: 252)
+        #expect(narrowMax.preferredWidthForStep(by: 1) == nil)
+        #expect(narrowMax.preferredWidthForStep(by: -1) == 222)
+        let narrowMin = LibraryGridMetrics(width: 300, cardWidth: 190)
+        #expect(narrowMin.preferredWidthForStep(by: -1) == nil)
+        #expect(narrowMin.preferredWidthForStep(by: 1) == 220)
     }
 
     @Test func cardProportionsAndCaptionFollowFittedWidth() {
-        for width: CGFloat in [140, 220, 314, 320] {
+        for width: CGFloat in [190, 220, 314, 320] {
             let density = LibraryCardDensity(width: width)
             let scale = max(1, width / 220)
             #expect(density.pictureInset == 6 * scale)
