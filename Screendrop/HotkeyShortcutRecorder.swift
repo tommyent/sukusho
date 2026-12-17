@@ -20,6 +20,9 @@ final class HotkeyShortcutRecorder {
     /// Whether a modifier tap can be recorded yet: not until the keyboard has been seen quiet, with no other key down.
     private(set) var canRecordTaps = false
     private(set) var keyIsHeld = false
+    /// Off for rows that can't use a modifier key on its own (window actions, the palette's menu shortcut): a modifier
+    /// pressed and let go there is only the start of a chord, so a pause on it neither records nor refuses anything.
+    @ObservationIgnored private var allowsTaps = true
 
     @ObservationIgnored private var monitor: Any?
     /// Settings stopped being the key window (another window or app came forward): the recording ends there.
@@ -37,8 +40,9 @@ final class HotkeyShortcutRecorder {
         resignObserver.map(NotificationCenter.default.removeObserver)
     }
 
-    func start() {
+    func start(allowsTaps: Bool = true) {
         stop()
+        self.allowsTaps = allowsTaps
         isRecording = true
         rejection = nil
         // Like the event tap: a key held since before Record was clicked was never seen going down (Sol's re-review).
@@ -82,6 +86,7 @@ final class HotkeyShortcutRecorder {
 
         switch event.type {
         case .flagsChanged:
+            guard allowsTaps else { return event }
             taps.interval = NSEvent.doubleClickInterval
             let found = taps.flagsChanged(
                 keyCode: Int(event.keyCode), flags: UInt64(event.modifierFlags.rawValue), at: event.timestamp

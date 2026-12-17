@@ -24,6 +24,12 @@ enum ShortcutRow: Hashable {
         case .window(let action): action.defaultShortcut
         }
     }
+
+    /// Whether a modifier key on its own can be its keys: not for a window action, registered with macOS as keys, nor
+    /// for the palette's menu shortcut.
+    var takesTaps: Bool {
+        if case .capture(let action) = self { action.isGlobal } else { false }
+    }
 }
 
 /// Every capture shortcut in one place (design pass choice 12): click the
@@ -325,7 +331,7 @@ struct CaptureHotkeySettingsSection: View {
     private static let recordingHint = "Type the new shortcut, or tap a modifier key such as right ⌥ once or twice. Press Esc to cancel."
     /// Until the recorder has seen the keyboard quiet, a tap isn't recorded; this says so instead of ignoring it.
     private static let waitingHint = "Type the new shortcut. To tap a modifier key such as right ⌥, wait a moment with no other key held. Press Esc to cancel."
-    /// A window action's keys are registered with macOS as keys, so a modifier key on its own can't be one.
+    /// For a row that can't take a modifier key on its own (`ShortcutRow.takesTaps`).
     private static let keysHint = "Type the new shortcut. Press Esc to cancel."
 
     private func errorText(_ text: String) -> some View {
@@ -336,7 +342,7 @@ struct CaptureHotkeySettingsSection: View {
     /// failed, why.
     private func rowMessage(for row: ShortcutRow) -> (text: String, isError: Bool)? {
         if isRecording(row) {
-            guard case .capture = row else { return (recorder.rejection ?? Self.keysHint, recorder.rejection != nil) }
+            guard row.takesTaps else { return (recorder.rejection ?? Self.keysHint, recorder.rejection != nil) }
             if recorder.keyIsHeld && showsHeldKeyHint {
                 return ("A key is held down. Release it to tap a modifier key.", false)
             }
@@ -418,7 +424,7 @@ struct CaptureHotkeySettingsSection: View {
         }
 
         recordingAction = action
-        recorder.start()
+        recorder.start(allowsTaps: action.takesTaps)
         reveal(action)
     }
 
