@@ -31,9 +31,9 @@ nonisolated struct LibraryGridMetrics: Equatable, Sendable {
         let preferred = min(maximum, max(minimum, cardWidth))
         let available = max(minimum, width - 2 * Self.edgeMargin)
         self.available = available
-        // Snap to half-points (1 Retina pixel) so the row width and insets stay exact in floating
-        // point and NSCollectionViewFlowLayout never wraps a column on a rounding overshoot.
-        cellWidth = floor(min(available, preferred) * 2) / 2
+        // Snap to whole points so card edges sit on whole pixels on both 1x and 2x displays and
+        // NSCollectionViewFlowLayout never wraps a column on a floating-point rounding overshoot.
+        cellWidth = floor(min(available, preferred))
         // Count a trailing gap in both spans so the last column needs no special case.
         let span = available + Self.gap
         let count = max(1, floor(span / (cellWidth + Self.gap)))
@@ -48,7 +48,7 @@ nonisolated struct LibraryGridMetrics: Equatable, Sendable {
     func preferredWidthForStep(by direction: Int) -> Double? {
         guard direction != 0 else { return nil }
         let minimum = Self.widthRange.lowerBound
-        let maximum = floor(min(Self.widthRange.upperBound, Double(available)) * 2) / 2
+        let maximum = floor(min(Self.widthRange.upperBound, Double(available)))
         let next = min(maximum, max(minimum, Double(cellWidth) + Double(direction.signum()) * Self.step))
         return next == Double(cellWidth) ? nil : next
     }

@@ -1874,10 +1874,11 @@ struct LibraryGridMetricsTests {
         for width in [CGFloat(238), 300, 420, 560, 760, 960, 1160, 1460] {
             let available = max(190, width - 48)
             var previous: CGFloat = 0
-            for card in [CGFloat(190), 195, 200.5, 220, 250, 285, 320] {
+            for card in [CGFloat(190), 195, 200, 220, 233.7, 250, 285, 320] {
                 let grid = LibraryGridMetrics(width: width, cardWidth: card)
-                let expectedWidth = floor(min(available, card) * 2) / 2
+                let expectedWidth = floor(min(available, card))
                 #expect(grid.cellWidth == expectedWidth)
+                #expect(grid.cellWidth == floor(grid.cellWidth))
                 if card <= available {
                     #expect(grid.cellWidth > previous)
                 }
@@ -1901,6 +1902,8 @@ struct LibraryGridMetricsTests {
         }
         let exactMin = LibraryGridMetrics(width: 238, cardWidth: 190)
         #expect(exactMin.columns == 1 && exactMin.cellWidth == 190 && exactMin.leftInset == 24 && exactMin.rightInset == 24)
+        #expect(exactMin.leftInset + exactMin.cellWidth + exactMin.rightInset == 238)
+        // Below 238 pt, the 190 pt card floor stays 1 column wide.
         let narrower = LibraryGridMetrics(width: 200, cardWidth: 190)
         #expect(narrower.columns == 1 && narrower.cellWidth == 190)
     }
