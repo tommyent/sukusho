@@ -1027,9 +1027,18 @@ private struct LibraryCardSizing<Content: View>: View {
     @AppStorage("captureLibrary.cardWidth") private var cardWidth = 220.0
     @ViewBuilder let content: (Binding<Double>) -> Content
 
+    private var clampedWidth: Binding<Double> {
+        let range = LibraryCardWidth.range
+        return Binding(
+            get: { min(range.upperBound, max(range.lowerBound, cardWidth)) },
+            set: { cardWidth = min(range.upperBound, max(range.lowerBound, $0)) }
+        )
+    }
+
     var body: some View {
-        content($cardWidth)
-            .focusedSceneValue(\.captureLibraryCardWidth, $cardWidth)
+        let width = clampedWidth
+        content(width)
+            .focusedSceneValue(\.captureLibraryCardWidth, width)
     }
 }
 

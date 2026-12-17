@@ -10,7 +10,7 @@ import Synchronization
 /// fit as many columns as 20 pt gaps and 24 pt minimum side margins allow, and centre the grid in
 /// the spare side margins.
 nonisolated struct LibraryGridMetrics: Equatable, Sendable {
-    static let widthRange: ClosedRange<Double> = 140...320
+    static let widthRange: ClosedRange<Double> = 190...320
     static let step: Double = 30
     static let gap: CGFloat = 20
     let cellWidth: CGFloat
