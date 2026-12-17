@@ -142,10 +142,7 @@ nonisolated enum CloudSidecarUploader {
     }
 
     private static func workerBase(_ creds: CloudCredentials) -> String {
-        let workerBase = creds.workerURL
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return workerBase.lowercased().hasPrefix("http") ? workerBase : "https://\(workerBase)"
+        CloudTransport.workerBase(creds.workerURL)
     }
 
     // MARK: - Title
