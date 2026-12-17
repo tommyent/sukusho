@@ -2331,6 +2331,9 @@ struct RecordingExportRegressionChecks {
         defer { otherViewer.teardown() }
         let falseAlarm = registry.flushDrafts()
         try check(falseAlarm.isEmpty, "A recording with no unsaved edits was reported as unwritten: \(falseAlarm)")
+        try check(!viewer.hasUnsavedChanges && !otherViewer.hasUnsavedChanges,
+                  "Quit's flush left a recording nobody edited marked unsaved")
+        try check(registry.flushDrafts().isEmpty, "A second flush reported the recording nobody edited")
         print("PASS: Quit's flush reports a project whose draft couldn't be written, and nothing once it can be")
     }
 

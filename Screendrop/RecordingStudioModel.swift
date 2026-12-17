@@ -3818,11 +3818,11 @@ final class RecordingStudioModel {
     func flushDraft() -> Bool {
         commitPendingOverlayEdits()
         projectSaveTask?.cancel()
-        // A write that fails marks the project unsaved whether or not anything was waiting (a package moved in
-        // Finder, a second window on the same recording), so what was waiting is read first: with nothing unsaved
-        // before the attempt, nothing is lost by its failing.
-        let hadUnsavedChanges = hasUnsavedChanges
-        return writeDraftNow() || !hadUnsavedChanges
+        // Nothing waiting, nothing to write. An attempt that fails marks the project unsaved all the same (a package
+        // moved in Finder, a second window on the same recording), which stopped Quit over a recording nobody had
+        // edited and left its window saying Not Saved.
+        guard hasUnsavedChanges else { return true }
+        return writeDraftNow()
     }
 
     func flushDraftForDelivery() throws {
