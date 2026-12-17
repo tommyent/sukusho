@@ -128,6 +128,7 @@
 		C0B000000000000000000003 /* Screendrop/AnnotationImageCropper.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B000000000000000000004 /* Screendrop/AnnotationImageCropper.swift */; };
 		AA610000000000000000008D /* Screendrop/StudioScreenLayerCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000000F1 /* Screendrop/StudioScreenLayerCache.swift */; };
 		AA610000000000000000008F /* Screendrop/PixelInspection.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000000F3 /* Screendrop/PixelInspection.swift */; };
+		CD0F00000000000000000001 /* Screendrop/IOSurfaceLayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0F00000000000000000002 /* Screendrop/IOSurfaceLayerView.swift */; };
 		AA61000000000000000001F0 /* Screendrop/PixelProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000001F1 /* Screendrop/PixelProbe.swift */; };
 		AA61000000000000000001F4 /* Screendrop/ActiveDisplayResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000001F5 /* Screendrop/ActiveDisplayResolver.swift */; };
 		AA61000000000000000001F2 /* Screendrop/RecordingAreaSelectionPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA61000000000000000001F3 /* Screendrop/RecordingAreaSelectionPresenter.swift */; };
@@ -398,6 +399,7 @@
 		C0B000000000000000000004 /* Screendrop/AnnotationImageCropper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/AnnotationImageCropper.swift; sourceTree = SOURCE_ROOT; };
 		AA61000000000000000000F1 /* Screendrop/StudioScreenLayerCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/StudioScreenLayerCache.swift; sourceTree = SOURCE_ROOT; };
 		AA61000000000000000000F3 /* Screendrop/PixelInspection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/PixelInspection.swift; sourceTree = SOURCE_ROOT; };
+		CD0F00000000000000000002 /* Screendrop/IOSurfaceLayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/IOSurfaceLayerView.swift; sourceTree = SOURCE_ROOT; };
 		AA61000000000000000001F1 /* Screendrop/PixelProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/PixelProbe.swift; sourceTree = SOURCE_ROOT; };
 		AA61000000000000000001F5 /* Screendrop/ActiveDisplayResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ActiveDisplayResolver.swift; sourceTree = SOURCE_ROOT; };
 		AA61000000000000000001F3 /* Screendrop/RecordingAreaSelectionPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/RecordingAreaSelectionPresenter.swift; sourceTree = SOURCE_ROOT; };
@@ -725,6 +727,7 @@
 				B8D5000000000000000000B4 /* Screendrop/ShortcutClashNoticePanel.swift */,
 				AE7700000000000000000004 /* ScrollingCaptureStream.swift */,
 				AA61000000000000000000F3 /* Screendrop/PixelInspection.swift */,
+				CD0F00000000000000000002 /* Screendrop/IOSurfaceLayerView.swift */,
 				AA61000000000000000001F1 /* Screendrop/PixelProbe.swift */,
 				AA61000000000000000001F5 /* Screendrop/ActiveDisplayResolver.swift */,
 				AA61000000000000000001F3 /* Screendrop/RecordingAreaSelectionPresenter.swift */,
@@ -1083,6 +1086,7 @@
 				B8D5000000000000000000B3 /* Screendrop/ShortcutClashNoticePanel.swift in Sources */,
 				AE7700000000000000000003 /* ScrollingCaptureStream.swift in Sources */,
 				AA610000000000000000008F /* Screendrop/PixelInspection.swift in Sources */,
+				CD0F00000000000000000001 /* Screendrop/IOSurfaceLayerView.swift in Sources */,
 				AA61000000000000000001F0 /* Screendrop/PixelProbe.swift in Sources */,
 				AA61000000000000000001F4 /* Screendrop/ActiveDisplayResolver.swift in Sources */,
 				AA61000000000000000001F2 /* Screendrop/RecordingAreaSelectionPresenter.swift in Sources */,
