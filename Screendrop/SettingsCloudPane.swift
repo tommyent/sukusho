@@ -369,10 +369,7 @@ struct CloudSettingsPane: View {
     private func testWorkerConnection() async {
         workerStatus = .checking
 
-        let raw = workerURL
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let base = raw.lowercased().hasPrefix("http") ? raw : "https://\(raw)"
+        let base = CloudTransport.workerBase(workerURL)
         let token = uploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let addressBeingChecked = workerURL
         let tokenBeingChecked = uploadToken

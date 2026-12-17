@@ -94,6 +94,21 @@ private nonisolated final class PartServer: @unchecked Sendable {
 }
 
 struct CloudTransportTests {
+    /// The upload token rides on every request to the Worker's address, so an address typed with `http://` is asked
+    /// over https. Only a Worker on this Mac, as `wrangler dev` runs one, stays on http.
+    @Test func aWorkerAddressIsAskedOverHTTPSUnlessItIsThisMac() {
+        #expect(CloudTransport.workerBase(" share.example.com/ ") == "https://share.example.com")
+        #expect(CloudTransport.workerBase("https://share.example.com/") == "https://share.example.com")
+        #expect(CloudTransport.workerBase("http://share.example.com") == "https://share.example.com")
+        #expect(CloudTransport.workerBase("HTTP://share.example.com:8787/") == "https://share.example.com:8787")
+        #expect(CloudTransport.workerBase("httpbin.example.com") == "https://httpbin.example.com")
+        for local in ["http://localhost:8787", "http://127.0.0.1:8787", "http://[::1]:8787"] {
+            #expect(CloudTransport.workerBase(local + "/") == local)
+        }
+        // A host that only starts like this Mac's name is not this Mac.
+        #expect(CloudTransport.workerBase("http://localhost.example.com") == "https://localhost.example.com")
+    }
+
     /// A dropped part's connection can look open until it times out, about 80 s later (sd-k3z3).
     @Test func aRetriedPartAndTheOnesAfterItUseANewConnection() async throws {
         let server = try PartServer(statuses: [200, 503, 200, 200])

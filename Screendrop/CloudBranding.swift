@@ -12,10 +12,7 @@ struct CloudBranding: Decodable {
     static let maximumImageBytes = 1_048_576
 
     static func endpoint(_ raw: String) throws -> URL {
-        let base = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let normalized = base.lowercased().hasPrefix("http") ? base : "https://\(base)"
-        guard let url = URL(string: normalized + "/api/branding"),
+        guard let url = URL(string: CloudTransport.workerBase(raw) + "/api/branding"),
               ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
               let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {

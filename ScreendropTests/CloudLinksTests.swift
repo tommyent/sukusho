@@ -169,6 +169,34 @@ struct CloudLinksTests {
                     == Self.worker + "/sealed1#" + key)
     }
 
+    /// A sealed capture shared before Settings named another Worker address: its link goes out without the key, as a
+    /// link to any other address does, and the alert that says to check Settings is shown. It used to go out as if it
+    /// needed no key.
+    @Test func aSealedLinkToAnotherWorkerAddressIsReportedAsMissingItsKey() throws {
+        let suite = "sukusho.cloud-links-tests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var items: [String: String] = [:]
+        let keys = CloudShareKeys(read: { items[$0] }, write: { items[$0] = $1; _ = $2; return true },
+                                  delete: { items[$0] = nil }, list: { [] })
+        let sealed = CloudSealedUploads(defaults: defaults)
+        let context = CloudShareLinks.Context(worker: Self.worker, sealed: sealed, keys: keys,
+                                              unsavedKey: { _ in nil }, isEncrypted: { _ in false })
+        let before = "https://before.example.com"
+        let old = try #require(CloudShareID(worker: before, uploadID: "sealedold"))
+        let key = CloudShareSeal.encodedKey(SymmetricKey(data: Data(repeating: 5, count: 32)))
+        sealed.insert(CloudShareKeys.account(for: old))
+        #expect(keys.save(key, for: old))
+
+        var warned = 0
+        let copied = CloudShareLinks.links([(before + "/sealedold", nil, false)], context: context) { warned += $0 }
+        #expect(copied == [before + "/sealedold"], "the key stays with the address Settings names")
+        #expect(warned == 1)
+        // A link that was never sealed, at that same address, needs no key and no alert.
+        let plain = CloudShareLinks.links([(before + "/plainold", nil, false)], context: context) { warned += $0 }
+        #expect(plain == [before + "/plainold"] && warned == 1)
+    }
+
     // MARK: Copy Screenshot’s Link
 
     private func clip(library: String?, links: [String] = []) -> ClipboardEntry {

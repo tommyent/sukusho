@@ -44,6 +44,9 @@ final class CloudCredentialStore {
     var uploadToken: String {
         get { _uploadToken }
         set {
+            // Settings saves both fields on each keystroke in either: an unchanged token isn't deleted from the
+            // Keychain and added back, which could lose it if the add failed.
+            guard newValue != _uploadToken else { return }
             _uploadToken = newValue
             Self.setKeychainItem(key: Keys.uploadToken, value: newValue)
         }

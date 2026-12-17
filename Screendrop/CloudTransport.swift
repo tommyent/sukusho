@@ -2,6 +2,21 @@ import Foundation
 import os
 
 nonisolated enum CloudTransport {
+    /// The Worker's address as Settings holds it, made into the base every request is built on. The upload token goes
+    /// with each request, so the base is https even when the address was typed with `http://`; only a Worker on this
+    /// Mac, as `wrangler dev` runs one, keeps http.
+    static func workerBase(_ raw: String) -> String {
+        let trimmed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let lowercased = trimmed.lowercased()
+        if lowercased.hasPrefix("https://") { return trimmed }
+        guard lowercased.hasPrefix("http://") else { return "https://" + trimmed }
+        let host = URLComponents(string: trimmed)?.host?.lowercased() ?? ""
+        if ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) { return trimmed }
+        return "https://" + trimmed.dropFirst("http://".count)
+    }
+
     static let jsonBytes = 4 << 20
     static let errorBytes = 16 << 10
     static let thumbnailBytes = 64 << 20
