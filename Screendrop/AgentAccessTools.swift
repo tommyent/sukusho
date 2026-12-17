@@ -142,7 +142,7 @@ nonisolated struct AgentAsk: Sendable {
     var details: [String] = []
     var thumbnails: [URL] = []
     var passwordHandoff = false
-    var grantable: Bool { !passwordHandoff && group != .linkDelete }
+    var grantable: Bool { !passwordHandoff && group != .linkDelete && group != .receivedDownload }
     /// When no answer counts as Deny; nil while the owner finishes a hand-off.
     var deadline: Date? = nil
     /// Why Share Options can't offer end-to-end encryption; nil when it can.
@@ -355,7 +355,7 @@ final class AgentToolbox {
             case "file_requests_list": return try await fileRequestsList(raw)
             case "file_request_close": return try await fileRequestClose(raw, session)
             case "received_list": return try await receivedList(raw)
-            case "received_download": return try await receivedDownload(raw)
+            case "received_download": return try await receivedDownload(raw, session)
             case "feedback_list": return try await feedbackList(raw)
             case "agent_prompt_latest": return try await agentPromptLatest(raw, session: session)
             case "agent_prompt_export": return try await agentPromptExport(raw, session: session)
@@ -977,12 +977,51 @@ final class AgentToolbox {
         return ToolResult(object: ["count": files.count, "files": files.map(Self.link)], summary: "\(files.count) received")
     }
 
-    private func receivedDownload(_ raw: [String: Any]) async throws -> ToolResult {
+    /// Where a folder's path really leads, whether or not the folder is there yet: each link is followed where it
+    /// exists, and `..` climbs from where a link leads. `resolvingSymlinksInPath()` follows links only when the whole
+    /// path exists, so a folder still to be made beneath a link kept the link's own path, while making the folder
+    /// follows the link.
+    nonisolated static func realFolder(_ path: String) throws -> URL {
+        guard !path.utf8.contains(0) else { throw AgentToolError("to_folder isn’t a usable path.") }
+        // Split at the byte, as the file system does. A Swift character joins a `/` with a combining mark or joiner
+        // after it, so splitting by character kept `link/<joiner>` whole, found no such file, and never followed the link.
+        func parts(_ path: String) -> [String] {
+            path.utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }
+        }
+        var real: [String] = []
+        for part in parts(path) where part.utf8.elementsEqual(".".utf8) == false {
+            if part.utf8.elementsEqual("..".utf8) {
+                _ = real.popLast()
+                continue
+            }
+            let next = "/" + (real + [part]).joined(separator: "/")
+            var info = stat()
+            guard lstat(next, &info) == 0 else {
+                // Not there, so nothing to follow.
+                real.append(part)
+                continue
+            }
+            guard let resolved = realpath(next, nil) else {
+                throw AgentToolError("to_folder goes through a link that leads nowhere.")
+            }
+            real = parts(String(cString: resolved))
+            free(resolved)
+        }
+        return URL(fileURLWithPath: "/" + real.joined(separator: "/"), isDirectory: true)
+    }
+
+    /// Files clients sent, into a folder the agent names: the owner sees the names and the folder and allows each
+    /// download (sd-ylk8).
+    private func receivedDownload(_ raw: [String: Any], _ session: AgentSession) async throws -> ToolResult {
         let args = try AgentArguments(raw, allowed: ["ids", "to_folder"])
         guard let ids = try args.strings("ids", count: 1...100) else { throw AgentToolError("ids is required.") }
-        let folderPath = try args.required("to_folder")
+        // Short enough for the approval window to show whole.
+        guard let folderPath = try args.string("to_folder", maxLength: 300), !folderPath.isEmpty else {
+            throw AgentToolError("to_folder is required.")
+        }
         guard folderPath.hasPrefix("/") else { throw AgentToolError("to_folder must be an absolute path.") }
-        let folder = URL(fileURLWithPath: folderPath, isDirectory: true)
+        // The folder the files really go into, `..` and links resolved, is the one the owner sees.
+        let folder = try Self.realFolder(folderPath)
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), !isDirectory.boolValue {
             throw AgentToolError("to_folder is a file, not a folder.")
@@ -993,8 +1032,22 @@ final class AgentToolbox {
             guard let file = received.first(where: { $0.id == id }) else { throw AgentToolError("No received file with id \(id).") }
             return file
         }
+        let names = targets.prefix(8).map { Self.approvalName($0.filename) } + (targets.count > 8 ? ["and \(targets.count - 8) more"] : [])
+        let ask = AgentAsk(agent: session.agent, group: .receivedDownload,
+                           action: targets.count == 1 ? "download a file a client sent" : "download \(targets.count) files a client sent",
+                           details: names + ["Into “\(Self.approvalText(folder.path, limit: 1024))”",
+                                             "Files from clients aren’t scanned for malware."])
+        let approval = authorization(for: session)
+        guard await approve(ask.group, session: session, ask: ask) != nil else { return .denied }
         var saved: [[String: Any]] = []
         for file in targets {
+            // A revoke, or Apps & Agents turned off, part-way: what's saved stays and the rest isn't fetched.
+            guard isCurrent(approval), grants.checkAccess(), cloud.matchesAccount(backend.cloud) else {
+                guard !saved.isEmpty else { return .denied }
+                return ToolResult(object: ["status": "denied", "files": saved,
+                                           "error": "Access ended part-way. Only the files under `files` were saved. Don’t try it another way."],
+                                  isError: true, summary: "denied")
+            }
             // Never over a file already there; the name is made safe and numbered.
             let url = try await ReceivedFiles.download(file, workerBase: cloud.workerBase, token: cloud.token, into: folder, session: cloud.session)
             var result: [String: Any] = ["untrusted": AgentUntrusted.wrap(["path": AgentUntrusted.cloudText(url.path)], note: AgentUntrusted.cloudNote)]

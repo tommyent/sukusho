@@ -23,6 +23,8 @@ nonisolated enum AgentGroup: String, Sendable {
     case clipboard
     case agentPromptRead
     case agentPromptExport
+    /// Saving files clients sent into a folder the agent names: asked every time.
+    case receivedDownload
 
     var title: String {
         switch self {
@@ -35,6 +37,7 @@ nonisolated enum AgentGroup: String, Sendable {
         case .clipboard: "Read my clipboard history"
         case .agentPromptRead: "Read Agent Prompt evidence"
         case .agentPromptExport: "Export Agent Prompt evidence"
+        case .receivedDownload: "Download received files"
         }
     }
 }

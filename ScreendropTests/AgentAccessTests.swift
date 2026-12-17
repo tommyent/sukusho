@@ -955,3 +955,231 @@ struct AgentGrantTests {
         }
     }
 }
+
+// MARK: - Received files
+
+/// A stand-in Worker for files clients sent: lists them, serves their bytes, and can hold the first download
+/// until the test lets it go.
+nonisolated private final class ReceivedURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var recorded: [String] = []
+    nonisolated(unsafe) private static var files: [(id: String, name: String)] = []
+    nonisolated(unsafe) private static var holdsFirst = false
+    nonisolated(unsafe) private static var heldFirst = false
+    private static let release = DispatchSemaphore(value: 0)
+
+    static func configure(files: [(id: String, name: String)] = [("rcv1", "report.pdf"), ("rcv2", "photo.png")],
+                          holdFirstDownload: Bool = false) {
+        lock.withLock {
+            recorded = []
+            self.files = files
+            holdsFirst = holdFirstDownload
+            heldFirst = false
+        }
+    }
+    /// The paths of the downloads asked for, in order.
+    static var downloads: [String] { lock.withLock { recorded.filter { $0.hasPrefix("/api/media/") } } }
+    static var isHoldingFirst: Bool { lock.withLock { heldFirst } }
+    static func letGo() { release.signal() }
+    static var session: URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ReceivedURLProtocol.self]
+        return URLSession(configuration: config)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let path = request.url?.path ?? ""
+        let isDownload = path.hasPrefix("/api/media/")
+        let (hold, listed) = Self.lock.withLock { () -> (Bool, [(id: String, name: String)]) in
+            Self.recorded.append(path)
+            let hold = isDownload && Self.holdsFirst && !Self.heldFirst
+            if hold { Self.heldFirst = true }
+            return (hold, Self.files)
+        }
+        if hold { _ = Self.release.wait(timeout: .now() + 10) }
+        let body: Data
+        if isDownload {
+            body = Data("bytes of \(path)".utf8)
+        } else {
+            let uploads = listed.map { file -> [String: Any] in
+                ["id": file.id, "url": "https://share.example/\(file.id)", "filename": file.name, "mediaType": "file",
+                 "createdAt": "2026-12-01T10:00:00Z", "requestId": "req1"]
+            }
+            body = (try? JSONSerialization.data(withJSONObject: ["uploads": uploads, "next": NSNull()])) ?? Data()
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                       headerFields: ["Content-Type": isDownload ? "application/octet-stream" : "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+/// received_download saves files clients sent into a folder the agent names: the owner says yes first (sd-ylk8).
+@Suite(.serialized) @MainActor
+struct AgentReceivedDownloadTests {
+    private func setUp() -> (harness: AgentHarness, folder: URL) {
+        let harness = AgentHarness()
+        harness.backend.cloud = AgentCloud(workerBase: "https://share.example", token: "test-token", session: ReceivedURLProtocol.session)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("AgentReceived-\(UUID().uuidString)", isDirectory: true)
+        return (harness, folder)
+    }
+
+    private func saved(in folder: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+    }
+
+    @Test func nothingIsSavedBeforeTheOwnerAnswersAndNoAnswerIsANo() async {
+        ReceivedURLProtocol.configure()
+        let (harness, folder) = setUp()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        harness.asker.reply = .never
+        let result = await harness.call("received_download", ["ids": ["rcv1", "rcv2"], "to_folder": folder.path])
+        #expect(agentStatus(result) == "denied")
+        #expect(harness.asker.asks.count == 1)
+        #expect(harness.asker.closed == 1)
+        #expect(ReceivedURLProtocol.downloads.isEmpty)
+        #expect(saved(in: folder).isEmpty)
+    }
+
+    @Test func theOwnersNoSavesNothing() async {
+        ReceivedURLProtocol.configure()
+        let (harness, folder) = setUp()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        harness.asker.reply = .deny
+        let result = await harness.call("received_download", ["ids": ["rcv1", "rcv2"], "to_folder": folder.path])
+        #expect(agentStatus(result) == "denied")
+        #expect(result.isError)
+        #expect(harness.asker.asks.count == 1)
+        #expect(ReceivedURLProtocol.downloads.isEmpty)
+        #expect(saved(in: folder).isEmpty)
+    }
+
+    @Test func theAskNamesTheAgentFilesAndFolderAndAllowSavesThem() async throws {
+        ReceivedURLProtocol.configure()
+        let (harness, folder) = setUp()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        harness.asker.reply = .allow(.once)
+        let outcome = await harness.toolbox.handle(
+            method: "tools/call", params: ["name": "received_download", "arguments": ["ids": ["rcv1", "rcv2"], "to_folder": folder.path]],
+            session: harness.session)
+        let structured = try #require(try outcome.get()["structuredContent"] as? [String: Any])
+        #expect(structured["status"] as? String == "downloaded")
+        #expect(saved(in: folder) == ["photo.png", "report.pdf"])
+
+        #expect(harness.asker.asks.count == 1)
+        let ask = try #require(harness.asker.asks.first)
+        #expect(ask.agent.displayName == "example-agent")
+        #expect(ask.group.rawValue == "receivedDownload")
+        #expect(!ask.grantable, "each download asks: the folder is the agent's choice every time")
+        #expect(ask.deadline != nil)
+        #expect(ask.action == "download 2 files a client sent")
+        #expect(ask.details.prefix(2) == ["“report.pdf”", "“photo.png”"])
+        // The temporary folder sits beneath a link (/var): the window shows where it leads.
+        let parent = try #require(realpath(folder.deletingLastPathComponent().path, nil).map { pointer -> String in
+            defer { free(pointer) }
+            return String(cString: pointer)
+        })
+        #expect(ask.details.contains("Into “\(parent)/\(folder.lastPathComponent)”"), "shown: \(ask.details)")
+
+        // The log names the tool and a count, never a file or a folder.
+        let line = try #require(harness.toolbox.log.entries.first)
+        #expect(line.tool == "received_download" && line.result == "downloaded 2")
+    }
+
+    /// The folder the owner is shown is the one the files land in, also when the agent names a folder that doesn't
+    /// exist yet beneath a link, or climbs back out of one with `..`: a link is only followed where it exists, so the
+    /// window used to show the link's own path while the files went where it points.
+    @Test func theAskShowsWhereALinkedFolderReallyLeads() async throws {
+        ReceivedURLProtocol.configure()
+        let (harness, base) = setUp()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let files = FileManager.default
+        let elsewhere = base.appendingPathComponent("elsewhere/deep", isDirectory: true)
+        try files.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        let work = base.appendingPathComponent("work", isDirectory: true)
+        try files.createDirectory(at: work, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: work.appendingPathComponent("client-files"), withDestinationURL: elsewhere)
+        let real = try #require(realpath(base.path, nil).map { pointer -> String in
+            defer { free(pointer) }
+            return String(cString: pointer)
+        })
+
+        harness.asker.reply = .allow(.once)
+        let result = await harness.call("received_download", ["ids": ["rcv1"], "to_folder": work.path + "/client-files/batch1"])
+        #expect(agentStatus(result) == "downloaded")
+        #expect(harness.asker.asks.last?.details.contains("Into “\(real)/elsewhere/deep/batch1”") == true,
+                "shown: \(harness.asker.asks.last?.details ?? [])")
+        #expect(saved(in: elsewhere.appendingPathComponent("batch1")) == ["report.pdf"])
+
+        // A link to nowhere is refused before the owner is asked.
+        try files.createSymbolicLink(atPath: work.appendingPathComponent("dangling").path, withDestinationPath: base.path + "/gone")
+        let asked = harness.asker.asks.count
+        let refused = await harness.call("received_download", ["ids": ["rcv1"], "to_folder": work.path + "/dangling/in"])
+        #expect(refused.isError)
+        #expect(harness.asker.asks.count == asked)
+
+        // A joiner or a combining mark straight after a `/` makes one Swift character of the two; the file system
+        // still sees the `/`, so a path split by character hid the link behind `<link>/<joiner>/..`.
+        for hidden in ["\u{200D}", "\u{0301}", "\u{FE0F}"] {
+            harness.asker.reply = .deny
+            _ = await harness.call("received_download", ["ids": ["rcv1"], "to_folder": work.path + "/client-files/\(hidden)/../batch2"])
+            #expect(harness.asker.asks.last?.details.contains("Into “\(real)/elsewhere/deep/batch2”") == true,
+                    "shown: \(harness.asker.asks.last?.details ?? [])")
+            let before = harness.asker.asks.count
+            let viaDangling = await harness.call("received_download", ["ids": ["rcv1"], "to_folder": work.path + "/dangling/\(hidden)/../in"])
+            #expect(viaDangling.isError)
+            #expect(harness.asker.asks.count == before)
+        }
+        let withNUL = await harness.call("received_download", ["ids": ["rcv1"], "to_folder": work.path + "/a\u{0}b"])
+        #expect(withNUL.isError)
+
+        // `..` after a link climbs out of where the link leads, not out of where it sits.
+        harness.asker.reply = .deny
+        _ = await harness.call("received_download", ["ids": ["rcv1"], "to_folder": work.path + "/client-files/../sibling"])
+        #expect(harness.asker.asks.last?.details.contains("Into “\(real)/elsewhere/sibling”") == true,
+                "shown: \(harness.asker.asks.last?.details ?? [])")
+    }
+
+    @Test func aLongListOrAnOddNameStaysShortAndPlainInTheAsk() async throws {
+        let names = ["line\none.pdf", "“quoted”.png", "**bold**.txt"] + (4...12).map { "file\($0).txt" }
+        ReceivedURLProtocol.configure(files: names.enumerated().map { ("rcv\($0.offset)", $0.element) })
+        let (harness, folder) = setUp()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        harness.asker.reply = .deny
+        _ = await harness.call("received_download", ["ids": names.indices.map { "rcv\($0)" }, "to_folder": folder.path])
+        let ask = try #require(harness.asker.asks.first)
+        #expect(ask.action == "download 12 files a client sent")
+        #expect(Array(ask.details.prefix(3)) == ["“line one.pdf”", "“\"quoted\".png”", "“**bold**.txt”"])
+        #expect(ask.details[8] == "and 4 more")
+        #expect(ask.details.count == 11)
+
+        // A folder path too long to read in the window is refused before anything is asked.
+        let long = "/" + String(repeating: "a", count: 300)
+        let refused = await harness.call("received_download", ["ids": ["rcv0"], "to_folder": long])
+        #expect(agentStatus(refused) == "error")
+        #expect(harness.asker.asks.count == 1)
+    }
+
+    @Test(arguments: [false, true]) func endingAccessBetweenTwoFilesStopsBeforeTheSecond(turnOff: Bool) async throws {
+        ReceivedURLProtocol.configure(holdFirstDownload: true)
+        let (harness, folder) = setUp()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        harness.asker.reply = .allow(.once)
+        let call = Task { await harness.call("received_download", ["ids": ["rcv1", "rcv2"], "to_folder": folder.path]) }
+        let start = Date()
+        while !ReceivedURLProtocol.isHoldingFirst, Date().timeIntervalSince(start) < 10 { await Task.yield() }
+        #expect(ReceivedURLProtocol.isHoldingFirst)
+        if turnOff { harness.grants.setEnabled(false) } else { harness.toolbox.revoke(harness.session) }
+        ReceivedURLProtocol.letGo()
+        let result = await call.value
+        #expect(agentStatus(result) == "denied")
+        #expect(ReceivedURLProtocol.downloads == ["/api/media/rcv1"])
+        #expect(saved(in: folder) == ["report.pdf"], "the file already saved stays")
+        let files = try #require(result.object["files"] as? [[String: Any]])
+        #expect(files.compactMap { $0["id"] as? String } == ["rcv1"])
+    }
+}

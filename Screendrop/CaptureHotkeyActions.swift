@@ -15,7 +15,16 @@ extension CaptureHotkeyAction {
             RecordingInkPresenter.shared.toggleFromShortcut()
         case .screenRecording:
             Task { @MainActor in
-                RecordingBarPresenter.shared.togglePicker()
+                switch RecordingShortcutAction.resolve(
+                    state: ScreenRecordingManager.shared.state,
+                    countingDownToRecord: CaptureCountdownPresenter.shared.isCountingDownToRecord,
+                    scrollingCaptureRunning: ScrollingCapturePresenter.shared.isRunning
+                ) {
+                case .togglePicker: RecordingBarPresenter.shared.togglePicker()
+                case .cancelCountdown: CaptureCountdownPresenter.shared.cancel()
+                case .stop: ScreenRecordingManager.shared.stopRecording()
+                case .nothing: break
+                }
             }
         case .textCapture:
             CaptureCoordinator.shared.captureText()

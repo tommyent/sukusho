@@ -51,3 +51,34 @@ struct CaptureHotkeyDefaultsTests {
         #expect(CaptureHotkeyPreferences.shortcut(for: .area, defaults: defaults) == shift6)
     }
 }
+
+/// The recording shortcut during a take does what the bar's own control does then (sd-1d6h): Stop while recording or
+/// paused, Cancel during the countdown, nothing while Stop is greyed, and the picker otherwise.
+struct RecordingShortcutActionTests {
+    private func action(_ state: ScreenRecordingState, countdown: Bool = false, scrolling: Bool = false) -> RecordingShortcutAction {
+        RecordingShortcutAction.resolve(state: state, countingDownToRecord: countdown, scrollingCaptureRunning: scrolling)
+    }
+
+    @Test func aLiveOrPausedTakeStopsAsTheBarsStopDoes() {
+        #expect(action(.recording) == .stop)
+        #expect(action(.paused) == .stop)
+    }
+
+    @Test func theCountdownBeforeARecordingIsCancelledAsTheBarsCancelDoes() {
+        #expect(action(.idle, countdown: true) == .cancelCountdown)
+    }
+
+    @Test func whileTheTakeStartsOrFinishesNothingHappensAsStopIsGreyed() {
+        #expect(action(.starting) == .nothing)
+        #expect(action(.finishing) == .nothing)
+    }
+
+    @Test func withNoRecordingItOpensOrClosesThePicker() {
+        #expect(action(.idle) == .togglePicker)
+    }
+
+    /// The picker's own guard beeps while a scrolling capture runs.
+    @Test func aScrollingCaptureGoesToThePickerWhoseGuardBeeps() {
+        #expect(action(.idle, scrolling: true) == .togglePicker)
+    }
+}
