@@ -2319,6 +2319,18 @@ struct RecordingExportRegressionChecks {
         try check(Set(unwritten) == [package], "The flush did not report the draft it couldn't write: \(unwritten)")
         second.teardown()
         try check(registry.flushDrafts().isEmpty, "Closing the second window still left the draft unwritten")
+        // Two windows on a recording nobody edited: neither can look at the package's edit files, and nothing is lost.
+        let untouched = RecordingSession(directoryURL: directory.appendingPathComponent("quit-flush-untouched.sukushorec"))
+        try FileManager.default.createDirectory(at: untouched.directoryURL, withIntermediateDirectories: false)
+        try await movie(at: untouched.screenURL)
+        let viewer = RecordingStudioModel(url: untouched.directoryURL)
+        await viewer.load()
+        defer { viewer.teardown() }
+        let otherViewer = RecordingStudioModel(url: untouched.directoryURL)
+        await otherViewer.load()
+        defer { otherViewer.teardown() }
+        let falseAlarm = registry.flushDrafts()
+        try check(falseAlarm.isEmpty, "A recording with no unsaved edits was reported as unwritten: \(falseAlarm)")
         print("PASS: Quit's flush reports a project whose draft couldn't be written, and nothing once it can be")
     }
 
