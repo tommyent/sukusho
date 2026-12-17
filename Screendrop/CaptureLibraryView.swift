@@ -1044,7 +1044,10 @@ struct LibraryCaptureCollection: View {
             menu: { [model] in model.menuItems(selected: $0) },
             backgroundMenu: { [model] in model.backgroundMenuItems { model.refresh() } },
             dragWriter: { try LibrarySavedCard.capture($0).dragWriter() },
-            onAction: model.perform, nativeCapture: { $0 })
+            // The native AppKit card (LibraryNativeCaptureItem) is off: it crashed in a layout pass
+            // (configure forces layoutSubtreeIfNeeded inside NSCollectionView's own layout) and its app icons
+            // lagged while scrolling. Pass `nativeCapture: { $0 }` to turn it back on.
+            onAction: model.perform)
     }
 }
 

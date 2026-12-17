@@ -314,7 +314,8 @@ private final class RecordingAreaSelectionPanel: NSPanel {
     }
 }
 
-private final class RecordingAreaSelectionView: NSView {
+/// Not private, so the tests can drag in it.
+final class RecordingAreaSelectionView: NSView {
     var onSelect: ((CGRect) -> Void)?
     var onCancel: (() -> Void)?
 
@@ -432,12 +433,8 @@ private final class RecordingAreaSelectionView: NSView {
         nil
     }
 
-    override func makeBackingLayer() -> CALayer {
-        let rootLayer = CALayer()
-        rootLayer.actions = RecordingAreaOverlayLayers.disabledActions
-        return rootLayer
-    }
-
+    // AppKit's own backing layer, not one from `makeBackingLayer`: with a plain `CALayer` there, `needsDisplay`
+    // does nothing and `updateLayer` never runs, so a drag drew no selection (AreaPickerDragTests).
     override func updateLayer() {
         syncVisuals()
     }
