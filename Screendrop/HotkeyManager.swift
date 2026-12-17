@@ -57,15 +57,17 @@ final class HotkeyManager {
     @ObservationIgnored private let modifierTaps = ModifierTapMonitor()
     /// Registered Carbon hotkeys for Window Management (empty while the setting is off).
     @ObservationIgnored private let windowHotkeys = WindowHotkeyRegistry<EventHotKeyRef>()
-    /// Observed registration state for each window shortcut so Settings and Apps reflect reality.
+    /// Observed registration state for each window shortcut, and its keys, so Settings and Apps reflect reality.
     private(set) var windowHotkeyStatuses: [WindowAction: WindowHotkeyStatus] = [:]
+    private(set) var windowHotkeyKeys: [WindowAction: HotkeyShortcut] = [:]
 
     func activeWindowShortcutLabel(for action: WindowAction) -> String? {
-        windowHotkeyStatuses[action] == .registered ? action.shortcutLabel : nil
+        WindowHotkeyRegistry<EventHotKeyRef>.activeLabel(windowHotkeyStatuses[action], keys: windowHotkeyKeys[action])
     }
 
-    var windowHotkeyIssues: [String] {
-        WindowHotkeyRegistry<EventHotKeyRef>.issueMessages(from: windowHotkeyStatuses)
+    /// Under the action's row in Settings.
+    func windowHotkeyIssue(for action: WindowAction) -> String? {
+        WindowHotkeyRegistry<EventHotKeyRef>.issueMessage(windowHotkeyStatuses[action], keys: windowHotkeyKeys[action])
     }
     
     private init() {}
@@ -145,6 +147,7 @@ final class HotkeyManager {
         windowHotkeys.sync(
             enabled: enabled && !isPaused,
             excluding: claims,
+            shortcut: { WindowHotkeyPreferences.shortcut(for: $0) },
             nextID: newHotKeyID,
             register: { [self] shortcut, id in
                 guard eventHandlerRef != nil, let registered = registerCarbonHotKey(shortcut, id: id) else { return nil }
@@ -154,9 +157,27 @@ final class HotkeyManager {
         )
         if !enabled {
             windowHotkeyStatuses = [:]
+            windowHotkeyKeys = [:]
         } else if !isPaused {
             windowHotkeyStatuses = windowHotkeys.statuses
+            windowHotkeyKeys = windowHotkeys.shortcuts
         }
+    }
+
+    /// Nil clears the window action's keys. As for a capture action, new keys another app holds would do nothing, so
+    /// they're refused and the old ones kept.
+    func setWindowShortcut(_ shortcut: HotkeyShortcut?, for action: WindowAction) throws {
+        endRecording?()
+        defer { revision += 1 }
+        let previous = UserDefaults.standard.object(forKey: action.preferencesKey)
+        WindowHotkeyPreferences.save(shortcut, for: action)
+        syncWindowHotkeys(excluding: activeCaptureClaims())
+        guard let shortcut, windowHotkeyStatuses[action] == .heldElsewhere else { return }
+        UserDefaults.standard.set(previous, forKey: action.preferencesKey)
+        syncWindowHotkeys(excluding: activeCaptureClaims())
+        throw NSError(domain: "Screendrop.Hotkeys", code: 3, userInfo: [
+            NSLocalizedDescriptionKey: Self.heldElsewhereMessage(shortcut)
+        ])
     }
 
     private func activeCaptureClaims() -> [WindowHotkeyRegistry<EventHotKeyRef>.Claim] {
@@ -316,7 +337,8 @@ final class HotkeyManager {
         let overlappingWindow = windowHotkeys.entries.contains { $0.shortcut.overlaps(shortcut) }
         if overlappingWindow { windowHotkeys.unregisterAll { _ = UnregisterEventHotKey($0) } }
         defer {
-            if overlappingWindow || (ScreendropPreferences.windowManagementEnabled && windowHotkeys.entries.count < WindowAction.allCases.count) {
+            // Some window keys yielded or were refused (cleared ones have no status): this change may free them.
+            if overlappingWindow || (ScreendropPreferences.windowManagementEnabled && windowHotkeys.entries.count < windowHotkeys.statuses.count) {
                 syncWindowHotkeys(excluding: activeCaptureClaims())
             }
         }

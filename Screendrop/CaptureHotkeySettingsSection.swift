@@ -6,21 +6,46 @@
 import AppKit
 import SwiftUI
 
+/// A row of Settings › Shortcuts: a capture action's keys, or a window action's under Window Management.
+enum ShortcutRow: Hashable {
+    case capture(CaptureHotkeyAction)
+    case window(WindowAction)
+
+    var title: String {
+        switch self {
+        case .capture(let action): action.title
+        case .window(let action): action.title
+        }
+    }
+
+    var defaultShortcut: HotkeyShortcut {
+        switch self {
+        case .capture(let action): action.defaultShortcut
+        case .window(let action): action.defaultShortcut
+        }
+    }
+}
+
 /// Every capture shortcut in one place (design pass choice 12): click the
 /// keys to record a new shortcut, Reset brings back one default, Clear
-/// removes a shortcut, and Restore Defaults resets them all.
+/// removes a shortcut, and Restore Defaults resets them all. Then Window
+/// Management's switch, which opens into its own rows: one recorder serves
+/// both, since two would each pause the shortcuts and catch the same keys.
 struct CaptureHotkeySettingsSection: View {
     let actions: [CaptureHotkeyAction]
     /// The enclosing Form's, so a row's messages can be scrolled into view.
     var scroller: ScrollViewProxy? = nil
 
     @State private var shortcuts = CaptureHotkeyPreferences.shortcuts()
+    @State private var windowShortcuts = WindowHotkeyPreferences.shortcuts()
+    @AppStorage(ScreendropPreferences.windowManagementEnabledKey) private var windowManagementEnabled = false
+    @State private var accessibilityGranted = false
     @State private var recorder = HotkeyShortcutRecorder()
     @State private var showsHeldKeyHint = false
-    @State private var recordingAction: CaptureHotkeyAction?
+    @State private var recordingAction: ShortcutRow?
     @State private var errorMessage: String?
     /// The row `errorMessage` is about; it shows under that row.
-    @State private var errorAction: CaptureHotkeyAction?
+    @State private var errorAction: ShortcutRow?
     /// The row last recorded or changed, where the Input Monitoring notice goes when its shortcut needs it.
     @State private var lastAction: CaptureHotkeyAction?
     /// macOS's screenshot shortcuts that are on, by entry, read again whenever they could have changed.
@@ -45,33 +70,7 @@ struct CaptureHotkeySettingsSection: View {
                 errorText(kept)
             }
             ForEach(actions) { action in
-                LabeledContent {
-                    HStack(spacing: DS.Space.m) {
-                        shortcutField(for: action)
-
-                        // Hidden rather than removed while it has nothing to
-                        // undo, so the rows' buttons stay lined up.
-                        Button("Reset") { apply(action.defaultShortcut, to: action) }
-                            .controlSize(.small)
-                            .opacity(isDefault(action) ? 0 : 1)
-                            .disabled(isDefault(action))
-                            .accessibilityHidden(isDefault(action))
-                            .help("Use the default shortcut, \(action.defaultShortcut.displayString)")
-
-                        Button("Clear") { apply(nil, to: action) }
-                            .controlSize(.small)
-                            .disabled(shortcuts[action] == nil)
-                            .help("Remove this shortcut")
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(action.title)
-                        if action.isBeta { BetaTag() }
-                    }
-                }
-                if hasNotes(action) {
-                    rowNotes(for: action).id(notesID(action))
-                }
+                shortcutRow(.capture(action))
                 if clashes.contains(where: { $0.action == action }) {
                     warningLabel("Also macOS’s")
                         .accessibilityLabel("\(action.title)’s shortcut is also one of macOS’s")
@@ -89,7 +88,7 @@ struct CaptureHotkeySettingsSection: View {
                 Spacer()
                 Button("Restore Defaults", action: restoreDefaults)
                     .controlSize(.small)
-                    .disabled(actions.allSatisfy(isDefault))
+                    .disabled(actions.allSatisfy { isDefault(.capture($0)) })
             }
         }
         .onAppear {
@@ -112,6 +111,106 @@ struct CaptureHotkeySettingsSection: View {
         // Back from System Settings with macOS's shortcut turned off: the warning goes without a relaunch.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             reloadClashes()
+        }
+
+        windowManagementSection
+    }
+
+    /// Off, only the switch; on, the Accessibility notice when it's needed and a row for each window action.
+    private var windowManagementSection: some View {
+        Section("Window Management") {
+            Toggle("Window management", isOn: $windowManagementEnabled)
+                .toggleStyle(.switch)
+                .onChange(of: windowManagementEnabled) { _, on in
+                    // Like any other change to the shortcuts, it ends a recording, and the rows it hides lose their errors.
+                    recorder.stop()
+                    recordingAction = nil
+                    errorMessage = nil
+                    if on {
+                        accessibilityGranted = AccessibilityPermission.isGranted
+                    } else {
+                        WindowManager.shared.cancelPending()
+                    }
+                    HotkeyManager.shared.reloadHotkeys()
+                }
+            if windowManagementEnabled, !accessibilityGranted {
+                HStack(alignment: .center, spacing: DS.Space.m) {
+                    Label {
+                        Text("Moving other apps’ windows uses Accessibility (the same permission clipboard paste and auto-scroll use).")
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                    }
+                    .font(.caption)
+                    Spacer(minLength: 0)
+                    Button("Open Accessibility…") { AccessibilityPermission.openSettings() }
+                        .controlSize(.small)
+                        .help("Allow Sukusho in Privacy & Security › Accessibility")
+                }
+            }
+            if windowManagementEnabled {
+                ForEach(WindowAction.allCases, id: \.self) { action in
+                    shortcutRow(.window(action))
+                    if let warning = windowShortcuts[action]?.typingWarning {
+                        warningLabel(warning)
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if windowManagementEnabled { accessibilityGranted = AccessibilityPermission.isGranted }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if windowManagementEnabled { accessibilityGranted = AccessibilityPermission.isGranted }
+        }
+    }
+
+    /// The row itself, the same for capture and window actions: the keys, which record new ones when clicked, Reset and
+    /// Clear, and its messages under it.
+    @ViewBuilder
+    private func shortcutRow(_ row: ShortcutRow) -> some View {
+        LabeledContent {
+            HStack(spacing: DS.Space.m) {
+                shortcutField(for: row)
+
+                // Hidden rather than removed while it has nothing to
+                // undo, so the rows' buttons stay lined up.
+                Button("Reset") { apply(row.defaultShortcut, to: row) }
+                    .controlSize(.small)
+                    .opacity(isDefault(row) ? 0 : 1)
+                    .disabled(isDefault(row))
+                    .accessibilityHidden(isDefault(row))
+                    .help("Use the default shortcut, \(row.defaultShortcut.displayString)")
+
+                Button("Clear") { apply(nil, to: row) }
+                    .controlSize(.small)
+                    .disabled(shortcut(for: row) == nil)
+                    .help("Remove this shortcut")
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(row.title)
+                if case .capture(let action) = row, action.isBeta { BetaTag() }
+            }
+        }
+        if hasNotes(row) {
+            rowNotes(for: row).id(notesID(row))
+        }
+    }
+
+    private func shortcut(for row: ShortcutRow) -> HotkeyShortcut? {
+        switch row {
+        case .capture(let action): shortcuts[action]
+        case .window(let action): windowShortcuts[action]
+        }
+    }
+
+    /// Why the row's keys don't work now, from registering them: the capture rows' errors, or a window action's issue.
+    private func registrationError(_ row: ShortcutRow) -> String? {
+        switch row {
+        case .capture(let action): HotkeyManager.shared.registrationErrors[action]
+        case .window(let action): HotkeyManager.shared.windowHotkeyIssue(for: action)
         }
     }
 
@@ -186,7 +285,7 @@ struct CaptureHotkeySettingsSection: View {
     }
 
     /// The keys themselves are the control: a click records new ones.
-    private func shortcutField(for action: CaptureHotkeyAction) -> some View {
+    private func shortcutField(for action: ShortcutRow) -> some View {
         Button {
             toggleRecording(for: action)
         } label: {
@@ -200,7 +299,7 @@ struct CaptureHotkeySettingsSection: View {
                             overGlassPicture ? Color.primary.opacity(0.14) : Color.accentColor.opacity(0.18),
                             in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                         )
-                } else if let shortcut = shortcuts[action] {
+                } else if let shortcut = shortcut(for: action) {
                     HotkeyShortcutDisplay(shortcut: shortcut)
                 } else {
                     Text("None")
@@ -219,13 +318,15 @@ struct CaptureHotkeySettingsSection: View {
         .buttonStyle(.plain)
         .help(isRecording(action) ? "Type the new shortcut, or press Esc to cancel" : "Click to record a new shortcut")
         .accessibilityLabel("\(action.title) shortcut")
-        .accessibilityValue(isRecording(action) ? "Recording" : shortcuts[action]?.displayString ?? "None")
+        .accessibilityValue(isRecording(action) ? "Recording" : shortcut(for: action)?.displayString ?? "None")
         .accessibilityHint("Records a new shortcut")
     }
 
     private static let recordingHint = "Type the new shortcut, or tap a modifier key such as right ⌥ once or twice. Press Esc to cancel."
     /// Until the recorder has seen the keyboard quiet, a tap isn't recorded; this says so instead of ignoring it.
     private static let waitingHint = "Type the new shortcut. To tap a modifier key such as right ⌥, wait a moment with no other key held. Press Esc to cancel."
+    /// A window action's keys are registered with macOS as keys, so a modifier key on its own can't be one.
+    private static let keysHint = "Type the new shortcut. Press Esc to cancel."
 
     private func errorText(_ text: String) -> some View {
         Text(text).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -233,15 +334,16 @@ struct CaptureHotkeySettingsSection: View {
 
     /// What's said right under a row: while it records, how to or why the keys were turned down; after a change to it
     /// failed, why.
-    private func rowMessage(for action: CaptureHotkeyAction) -> (text: String, isError: Bool)? {
-        if isRecording(action) {
+    private func rowMessage(for row: ShortcutRow) -> (text: String, isError: Bool)? {
+        if isRecording(row) {
+            guard case .capture = row else { return (recorder.rejection ?? Self.keysHint, recorder.rejection != nil) }
             if recorder.keyIsHeld && showsHeldKeyHint {
                 return ("A key is held down. Release it to tap a modifier key.", false)
             }
             return (recorder.rejection ?? (recorder.canRecordTaps ? Self.recordingHint : Self.waitingHint), recorder.rejection != nil)
         }
-        if errorAction == action, let errorMessage { return (errorMessage, true) }
-        if let owner = CaptureHotkeyPreferences.defaultTakenBy(action) {
+        if errorAction == row, let errorMessage { return (errorMessage, true) }
+        if case .capture(let action) = row, let owner = CaptureHotkeyPreferences.defaultTakenBy(action) {
             return ("\(action.defaultShortcut.displayString) is \(owner.title)’s, so \(action.title) has no keys yet: record some for it.", false)
         }
         return nil
@@ -255,47 +357,57 @@ struct CaptureHotkeySettingsSection: View {
         return waiting.first { $0 == lastAction } ?? waiting.first
     }
 
-    private func hasNotes(_ action: CaptureHotkeyAction) -> Bool {
-        rowMessage(for: action) != nil || HotkeyManager.shared.registrationErrors[action] != nil || inputMonitoringAction == action
+    private func hasNotes(_ row: ShortcutRow) -> Bool {
+        rowMessage(for: row) != nil || registrationError(row) != nil || row == inputMonitoringAction.map(ShortcutRow.capture)
     }
 
-    private func notesID(_ action: CaptureHotkeyAction) -> String { "shortcut-notes-\(action.rawValue)" }
+    private func notesID(_ row: ShortcutRow) -> String {
+        switch row {
+        case .capture(let action): "shortcut-notes-\(action.rawValue)"
+        case .window(let action): "window-shortcut-notes-\(action.rawValue)"
+        }
+    }
 
     /// A row's messages, under the row, where the user is looking: at the end of the list they were below the fold at
     /// the default Settings size (m1, 26.5.1).
-    private func rowNotes(for action: CaptureHotkeyAction) -> some View {
+    private func rowNotes(for row: ShortcutRow) -> some View {
         VStack(alignment: .leading, spacing: DS.Space.s) {
-            if let message = rowMessage(for: action) {
+            if let message = rowMessage(for: row) {
                 Text(message.text)
                     .font(.caption)
                     .foregroundStyle(message.isError ? Color.red : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let failure = HotkeyManager.shared.registrationErrors[action] { errorText(failure) }
-            if inputMonitoringAction == action { inputMonitoringNotice }
+            if let failure = registrationError(row) { errorText(failure) }
+            if row == inputMonitoringAction.map(ShortcutRow.capture) { inputMonitoringNotice }
         }
     }
 
     /// Scrolls a row's messages into view by the least needed: the last rows sit at the window's bottom edge.
-    private func reveal(_ action: CaptureHotkeyAction) {
-        lastAction = action
+    private func reveal(_ row: ShortcutRow) {
+        if case .capture(let action) = row { lastAction = action }
         Task { @MainActor in
             // shortcut: a short wait for the messages row to be inserted; a Form row has no did-insert hook.
             try? await Task.sleep(for: .milliseconds(50))
-            withAnimation { scroller?.scrollTo(notesID(action)) }
+            withAnimation { scroller?.scrollTo(notesID(row)) }
         }
     }
 
-    private func isDefault(_ action: CaptureHotkeyAction) -> Bool {
-        _ = shortcuts  // re-read after every change
-        return CaptureHotkeyPreferences.isDefault(action)
+    private func isDefault(_ row: ShortcutRow) -> Bool {
+        switch row {
+        case .capture(let action):
+            _ = shortcuts  // re-read after every change
+            return CaptureHotkeyPreferences.isDefault(action)
+        case .window(let action):
+            return windowShortcuts[action] == action.defaultShortcut
+        }
     }
 
-    private func isRecording(_ action: CaptureHotkeyAction) -> Bool {
+    private func isRecording(_ action: ShortcutRow) -> Bool {
         recorder.isRecording && recordingAction == action
     }
 
-    private func toggleRecording(for action: CaptureHotkeyAction) {
+    private func toggleRecording(for action: ShortcutRow) {
         errorMessage = nil
         HotkeyManager.shared.keptKeys = []
 
@@ -321,56 +433,77 @@ struct CaptureHotkeySettingsSection: View {
         }
     }
 
+    /// Nil clears the row's keys.
+    private func apply(_ shortcut: HotkeyShortcut?, to row: ShortcutRow) {
+        switch row {
+        case .capture(let action): apply(shortcut, to: action)
+        case .window(let action): apply(shortcut, to: action)
+        }
+    }
+
     /// Nil clears the action.
     private func apply(_ shortcut: HotkeyShortcut?, to action: CaptureHotkeyAction) {
         HotkeyManager.shared.keptKeys = []
+        let row = ShortcutRow.capture(action)
         if let shortcut, !action.isGlobal, !shortcut.isMenuShortcut {
             // A menu's shortcut: inside Sukusho a modifier key alone or a function key can't open it.
-            errorMessage = "\(shortcut.displayString) can’t be \(action.title)’s shortcut: use a key with ⌘, ⌥, ⌃ or ⇧."
-            errorAction = action
-            NSSound.beep()
-            recorder.stop()
-            recordingAction = nil
-            reveal(action)
-            return
+            return refuse("\(shortcut.displayString) can’t be \(action.title)’s shortcut: use a key with ⌘, ⌥, ⌃ or ⇧.", on: row)
         }
         if let shortcut, !action.isGlobal, let command = CaptureHotkeyPreferences.appCommand(using: shortcut) {
             // Inside Sukusho its menus and windows have these keys already.
-            errorMessage = "\(shortcut.displayString) is \(command) in Sukusho: choose other keys for \(action.title)."
-            errorAction = action
-            NSSound.beep()
-            recorder.stop()
-            recordingAction = nil
-            reveal(action)
-            return
+            return refuse("\(shortcut.displayString) is \(command) in Sukusho: choose other keys for \(action.title).", on: row)
         }
         if let shortcut, let conflict = CaptureHotkeyPreferences.conflictingAction(for: shortcut, excluding: action) {
             if let theirs = CaptureHotkeyPreferences.shortcut(for: conflict), theirs != shortcut {
-                errorMessage = "\(shortcut.displayString) can’t be a shortcut while \(conflict.title) is \(theirs.displayString): a double tap starts with a tap."
-            } else {
-                errorMessage = "\(shortcut.displayString) is already assigned to \(conflict.title)."
+                return refuse("\(shortcut.displayString) can’t be a shortcut while \(conflict.title) is \(theirs.displayString): a double tap starts with a tap.", on: row)
             }
-            errorAction = action
-            NSSound.beep()
-            recorder.stop()
-            recordingAction = nil
-            reveal(action)
-            return
+            return refuse("\(shortcut.displayString) is already assigned to \(conflict.title).", on: row)
         }
+        // Only here: Use Other Keys and a launch still let a capture shortcut take a window action's keys, which says so.
+        if let shortcut, let window = WindowHotkeyPreferences.action(using: shortcut) {
+            return refuse("\(shortcut.displayString) is already assigned to \(window.title).", on: row)
+        }
+        // Every row, not this one alone: another's keys can change with it, as the palette's ⇧⌘P comes back once the row
+        // that held it gives it up.
+        commit(row) { try HotkeyManager.shared.setShortcut(shortcut, for: action) }
+    }
 
+    /// Nil clears the action.
+    private func apply(_ shortcut: HotkeyShortcut?, to action: WindowAction) {
+        let row = ShortcutRow.window(action)
+        if let shortcut, shortcut.taps != nil {
+            // Registered with macOS as keys: a modifier key on its own has nothing to register.
+            return refuse("\(shortcut.displayString) can’t be \(action.title)’s shortcut: use a key with ⌘, ⌥, ⌃ or ⇧, or F1 to F20.", on: row)
+        }
+        if let shortcut, let owner = WindowHotkeyPreferences.conflict(for: shortcut, excluding: action) {
+            return refuse("\(shortcut.displayString) is already assigned to \(owner).", on: row)
+        }
+        commit(row) { try HotkeyManager.shared.setWindowShortcut(shortcut, for: action) }
+    }
+
+    /// Turns the keys down and says why under the row.
+    private func refuse(_ message: String, on row: ShortcutRow) {
+        errorMessage = message
+        errorAction = row
+        NSSound.beep()
+        recorder.stop()
+        recordingAction = nil
+        reveal(row)
+    }
+
+    /// Saves the change; refused, the old keys stay and the row says why.
+    private func commit(_ row: ShortcutRow, _ change: () throws -> Void) {
         do {
-            try HotkeyManager.shared.setShortcut(shortcut, for: action)
-            // Every row, not this one alone: another's keys can change with it, as the palette's ⇧⌘P comes back
-            // once the row that held it gives it up.
+            try change()
             reloadShortcuts()
             errorMessage = nil
         } catch {
             errorMessage = "\(error.localizedDescription) Your previous shortcut has been kept."
-            errorAction = action
+            errorAction = row
             NSSound.beep()
         }
         recordingAction = nil
-        reveal(action)
+        reveal(row)
     }
 
     private func restoreDefaults() {
@@ -384,6 +517,7 @@ struct CaptureHotkeySettingsSection: View {
 
     private func reloadShortcuts() {
         shortcuts = CaptureHotkeyPreferences.shortcuts(for: actions)
+        windowShortcuts = WindowHotkeyPreferences.shortcuts()
         reloadClashes()
     }
 

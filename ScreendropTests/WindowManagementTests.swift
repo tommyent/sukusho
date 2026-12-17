@@ -257,7 +257,7 @@ struct WindowManagementTests {
         #expect(!offSearch.flatMap(\.rows).contains { if case .windowCommand = $0.kind { true } else { false } })
 
         // On: unfiltered list exposes all 11 commands under "Window Management".
-        let onUnfiltered = LauncherList.sections(query: "", apps: apps, folders: folders, favorites: LauncherFavorites(), includeWindowCommands: true)
+        let onUnfiltered = LauncherList.sections(query: "", apps: apps, folders: folders, favorites: LauncherFavorites(), includeWindowCommands: true, activeWindowShortcutLabel: { $0.defaultShortcut.displayTokens.joined() })
         #expect(onUnfiltered.map(\.title) == ["Applications", "Window Management", "Folders"])
         let wmRows = onUnfiltered[1].rows
         #expect(wmRows.count == 11)
@@ -265,7 +265,7 @@ struct WindowManagementTests {
         #expect(wmRows.first?.detail == "⌃⌥⌘←")
 
         // "left half" ranks Left Half #1 (prefix match, ahead of demoted folder).
-        let leftHalfResults = LauncherList.sections(query: "left half", apps: apps, folders: folders, favorites: LauncherFavorites(), includeWindowCommands: true)
+        let leftHalfResults = LauncherList.sections(query: "left half", apps: apps, folders: folders, favorites: LauncherFavorites(), includeWindowCommands: true, activeWindowShortcutLabel: { $0.defaultShortcut.displayTokens.joined() })
             .flatMap(\.rows)
         #expect(leftHalfResults.first?.kind == .windowCommand(.leftHalf))
         #expect(leftHalfResults.first?.title == "Left Half")
@@ -305,7 +305,7 @@ struct WindowManagementTests {
         registry.sync(
             enabled: true,
             nextID: { defer { nextID += 1 }; return nextID },
-            register: { shortcut, id in (Int(id), shortcut == WindowAction.maximize.hotkeyShortcut) },
+            register: { shortcut, id in (Int(id), shortcut == WindowAction.maximize.defaultShortcut) },
             unregister: { unregistered.append($0) }
         )
         #expect(registry.entries.count == 11)
@@ -315,11 +315,98 @@ struct WindowManagementTests {
         #expect(maximize.map { registry.action(for: $0.id) } == .maximize)
         #expect(registry.activeShortcutLabel(for: .maximize) == nil)
         #expect(registry.activeShortcutLabel(for: .center) == "⌃⌥⌘C")
-        #expect(registry.issueMessages == [
-            "Maximize (⌃⌥⌘M) is inactive because another app holds that shortcut. Change it in that app. Still available in Apps."
-        ])
+        #expect(registry.issueMessage(for: .maximize)
+                == "⌃⌥⌘M is inactive because another app holds that shortcut. Change it in that app, or choose a different shortcut. Still available in Apps.")
+        #expect(registry.issueMessage(for: .center) == nil)
         registry.unregisterAll(unregister: { unregistered.append($0) })
         #expect(unregistered.count == 11)
+    }
+
+    private func suite() -> UserDefaults {
+        UserDefaults(suiteName: "WindowManagementTests-\(UUID().uuidString)")!
+    }
+
+    private let ctrlOptCmdJ = HotkeyShortcut(modifiers: [.control, .option, .command], keyCode: Int(kVK_ANSI_J))
+
+    /// Settings › Shortcuts › Window Management's rows (owner, 2026-12-17): each window action's keys are saved as the
+    /// capture shortcuts' are: nothing for the default, "none" once cleared, else the recorded keys.
+    @Test func windowKeysAreSavedPerActionLikeCaptureShortcuts() {
+        let defaults = suite()
+        #expect(WindowHotkeyPreferences.shortcut(for: .maximize, defaults: defaults) == WindowAction.maximize.defaultShortcut)
+
+        WindowHotkeyPreferences.save(ctrlOptCmdJ, for: .maximize, defaults: defaults)
+        #expect(WindowHotkeyPreferences.shortcut(for: .maximize, defaults: defaults) == ctrlOptCmdJ)
+        WindowHotkeyPreferences.save(nil, for: .center, defaults: defaults)
+        #expect(defaults.string(forKey: WindowAction.center.preferencesKey) == "none")
+        #expect(WindowHotkeyPreferences.shortcut(for: .center, defaults: defaults) == nil)
+        let all = WindowHotkeyPreferences.shortcuts(defaults: defaults)
+        #expect(all.count == 10)
+        #expect(all[.maximize] == ctrlOptCmdJ && all[.center] == nil && all[.leftHalf] == WindowAction.leftHalf.defaultShortcut)
+
+        // Reset saves the default, which leaves nothing stored.
+        WindowHotkeyPreferences.save(WindowAction.maximize.defaultShortcut, for: .maximize, defaults: defaults)
+        #expect(defaults.object(forKey: WindowAction.maximize.preferencesKey) == nil)
+        #expect(WindowHotkeyPreferences.shortcut(for: .maximize, defaults: defaults) == WindowAction.maximize.defaultShortcut)
+    }
+
+    /// Registration and Apps use the saved keys; a cleared action registers nothing and shows nothing.
+    @Test func registrationAndAppsUseTheSavedKeys() {
+        let defaults = suite()
+        WindowHotkeyPreferences.save(ctrlOptCmdJ, for: .maximize, defaults: defaults)
+        WindowHotkeyPreferences.save(nil, for: .center, defaults: defaults)
+        let registry = WindowHotkeyRegistry<Int>()
+        var nextID: UInt32 = 1
+        var registered: [HotkeyShortcut] = []
+        registry.sync(
+            enabled: true,
+            shortcut: { WindowHotkeyPreferences.shortcut(for: $0, defaults: defaults) },
+            nextID: { defer { nextID += 1 }; return nextID },
+            register: { shortcut, id in registered.append(shortcut); return (Int(id), false) },
+            unregister: { _ in }
+        )
+        #expect(registered.count == 10)
+        #expect(registered.contains(ctrlOptCmdJ))
+        #expect(!registered.contains(WindowAction.maximize.defaultShortcut))
+        #expect(!registered.contains(WindowAction.center.defaultShortcut))
+        #expect(registry.statuses[.center] == nil)
+        #expect(registry.issueMessage(for: .center) == nil)
+        #expect(registry.activeShortcutLabel(for: .maximize) == "⌃⌥⌘J")
+        #expect(registry.activeShortcutLabel(for: .center) == nil)
+
+        func firstRow(_ query: String) -> LauncherRow? {
+            LauncherList.sections(query: query, apps: .empty, folders: .empty, favorites: LauncherFavorites(),
+                                  includeWindowCommands: true,
+                                  activeWindowShortcutLabel: { registry.activeShortcutLabel(for: $0) })
+                .flatMap(\.rows).first
+        }
+        #expect(firstRow("max")?.kind == .windowCommand(.maximize))
+        #expect(firstRow("max")?.detail == "⌃⌥⌘J")
+        #expect(firstRow("center")?.kind == .windowCommand(.center))
+        #expect(firstRow("center")?.detail == nil)
+    }
+
+    /// While Window management is on, Settings refuses keys another Sukusho shortcut has, both ways: a window row names a
+    /// capture shortcut first, as that wins when they load. Off, window keys aren't Sukusho's, so a capture row may take
+    /// one.
+    @Test func recordingRefusesKeysAnotherSukushoShortcutHas() {
+        let defaults = suite()
+        let fullscreen = CaptureHotkeyAction.fullscreen.defaultShortcut
+        let maximize = WindowAction.maximize.defaultShortcut
+        #expect(WindowHotkeyPreferences.action(using: maximize, defaults: defaults) == nil)
+
+        defaults.set(true, forKey: ScreendropPreferences.windowManagementEnabledKey)
+        // A window row: a capture shortcut's keys, then another window action's; its own and unused keys are free.
+        #expect(WindowHotkeyPreferences.conflict(for: fullscreen, excluding: .center, defaults: defaults) == "Fullscreen")
+        #expect(WindowHotkeyPreferences.conflict(for: maximize, excluding: .center, defaults: defaults) == "Maximize")
+        #expect(WindowHotkeyPreferences.conflict(for: maximize, excluding: .maximize, defaults: defaults) == nil)
+        #expect(WindowHotkeyPreferences.conflict(for: ctrlOptCmdJ, excluding: .maximize, defaults: defaults) == nil)
+        // A capture row: the window action on those keys.
+        #expect(WindowHotkeyPreferences.action(using: maximize, defaults: defaults) == .maximize)
+
+        // A cleared window action frees its keys.
+        WindowHotkeyPreferences.save(nil, for: .maximize, defaults: defaults)
+        #expect(WindowHotkeyPreferences.action(using: maximize, defaults: defaults) == nil)
+        #expect(WindowHotkeyPreferences.conflict(for: maximize, excluding: .center, defaults: defaults) == nil)
     }
 
     @Test func nothingRegisteredWhileSettingIsOffAndAllElevenWhenOn() {
@@ -339,7 +426,7 @@ struct WindowManagementTests {
                 excluding: excluding,
                 nextID: { defer { nextID += 1 }; return nextID },
                 register: { shortcut, id in
-                    if let action = WindowAction.allCases.first(where: { $0.hotkeyShortcut == shortcut }),
+                    if let action = WindowAction.allCases.first(where: { $0.defaultShortcut == shortcut }),
                        refusing.contains(action) {
                         return nil
                     }
@@ -355,7 +442,7 @@ struct WindowManagementTests {
         sync(enabled: false)
         #expect(registry.entries.isEmpty)
         #expect(registry.statuses.isEmpty)
-        #expect(registry.issueMessages.isEmpty)
+        #expect(WindowAction.allCases.allSatisfy { registry.issueMessage(for: $0) == nil })
         #expect(registered.isEmpty)
         #expect(unregistered.isEmpty)
 
@@ -363,23 +450,23 @@ struct WindowManagementTests {
         sync(enabled: true)
         #expect(registry.entries.count == 11)
         #expect(registered.count == 11)
-        #expect(registry.issueMessages.isEmpty)
+        #expect(WindowAction.allCases.allSatisfy { registry.issueMessage(for: $0) == nil })
         for entry in registry.entries {
             #expect(registry.action(for: entry.id) == entry.action)
-            #expect(registry.activeShortcutLabel(for: entry.action) == entry.action.shortcutLabel)
+            #expect(registry.activeShortcutLabel(for: entry.action) == entry.shortcut.displayTokens.joined())
         }
 
         // Exact shortcut bindings match Unleash and never clash with Sukusho's default shortcuts.
         let sukushoDefaults = CaptureHotkeyAction.allCases.map(\.defaultShortcut)
         for action in WindowAction.allCases {
-            #expect(!sukushoDefaults.contains(where: action.hotkeyShortcut.overlaps),
-                    "\(action.title) (\(action.shortcutLabel)) must not clash with a default Sukusho shortcut")
+            #expect(!sukushoDefaults.contains(where: action.defaultShortcut.overlaps),
+                    "\(action.title) (\(action.defaultShortcut.displayString)) must not clash with a default Sukusho shortcut")
         }
-        #expect(WindowAction.leftHalf.hotkeyShortcut == HotkeyShortcut(modifiers: [.control, .option, .command], keyCode: Int(kVK_LeftArrow)))
-        #expect(WindowAction.topRight.hotkeyShortcut == HotkeyShortcut(modifiers: [.control, .option, .shift], keyCode: Int(kVK_UpArrow)))
-        #expect(WindowAction.maximize.hotkeyShortcut == HotkeyShortcut(modifiers: [.control, .option, .command], keyCode: Int(kVK_ANSI_M)))
-        #expect(WindowAction.center.hotkeyShortcut == HotkeyShortcut(modifiers: [.control, .option, .command], keyCode: Int(kVK_ANSI_C)))
-        #expect(WindowAction.nextDisplay.hotkeyShortcut == HotkeyShortcut(modifiers: [.control, .option, .command], keyCode: Int(kVK_ANSI_N)))
+        #expect(WindowAction.leftHalf.defaultShortcut == HotkeyShortcut(modifiers: [.control, .option, .command], keyCode: Int(kVK_LeftArrow)))
+        #expect(WindowAction.topRight.defaultShortcut == HotkeyShortcut(modifiers: [.control, .option, .shift], keyCode: Int(kVK_UpArrow)))
+        #expect(WindowAction.maximize.defaultShortcut == HotkeyShortcut(modifiers: [.control, .option, .command], keyCode: Int(kVK_ANSI_M)))
+        #expect(WindowAction.center.defaultShortcut == HotkeyShortcut(modifiers: [.control, .option, .command], keyCode: Int(kVK_ANSI_C)))
+        #expect(WindowAction.nextDisplay.defaultShortcut == HotkeyShortcut(modifiers: [.control, .option, .command], keyCode: Int(kVK_ANSI_N)))
 
         // Turning off unregisters all 11 and clears status/issues.
         sync(enabled: false)
@@ -390,7 +477,7 @@ struct WindowManagementTests {
         // Yielded capture shortcut & Carbon refusal hide advertised shortcut labels, report reasons, and keep Apps runnable.
         sync(
             enabled: true,
-            excluding: [.init(shortcut: WindowAction.maximize.hotkeyShortcut, owner: "Fullscreen")],
+            excluding: [.init(shortcut: WindowAction.maximize.defaultShortcut, owner: "Fullscreen")],
             refusing: [.center]
         )
         #expect(registry.entries.count == 9)
@@ -399,9 +486,10 @@ struct WindowManagementTests {
         #expect(registry.activeShortcutLabel(for: .maximize) == nil)
         #expect(registry.activeShortcutLabel(for: .center) == nil)
         #expect(registry.activeShortcutLabel(for: .leftHalf) == "⌃⌥⌘←")
-        #expect(registry.issueMessages.count == 2)
-        #expect(registry.issueMessages[0].contains("Maximize") && registry.issueMessages[0].contains("Fullscreen"))
-        #expect(registry.issueMessages[1].contains("Center") && registry.issueMessages[1].contains("couldn’t be registered"))
+        #expect(registry.issueMessage(for: .maximize)
+                == "⌃⌥⌘M is inactive because Fullscreen uses that shortcut. Choose a different shortcut. Still available in Apps.")
+        #expect(registry.issueMessage(for: .center)?.hasPrefix("⌃⌥⌘C couldn’t be registered") == true)
+        #expect(registry.issueMessage(for: .leftHalf) == nil)
 
         // Apps search still lists Maximize and Center without advertising their inactive shortcuts.
         let maxRows = LauncherList.sections(

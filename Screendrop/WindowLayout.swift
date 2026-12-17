@@ -103,22 +103,6 @@ nonisolated enum WindowAction: String, CaseIterable, Hashable, Sendable {
         }
     }
 
-    var shortcutLabel: String {
-        switch self {
-        case .leftHalf: "⌃⌥⌘←"
-        case .rightHalf: "⌃⌥⌘→"
-        case .topHalf: "⌃⌥⌘↑"
-        case .bottomHalf: "⌃⌥⌘↓"
-        case .topLeft: "⌃⌥⇧←"
-        case .topRight: "⌃⌥⇧↑"
-        case .bottomLeft: "⌃⌥⇧↓"
-        case .bottomRight: "⌃⌥⇧→"
-        case .maximize: "⌃⌥⌘M"
-        case .center: "⌃⌥⌘C"
-        case .nextDisplay: "⌃⌥⌘N"
-        }
-    }
-
     var symbolName: String {
         switch self {
         case .leftHalf: "rectangle.lefthalf.filled"
@@ -137,8 +121,8 @@ nonisolated enum WindowAction: String, CaseIterable, Hashable, Sendable {
 }
 
 extension WindowAction {
-    /// Carbon shortcut matching Unleash's 11 window management bindings.
-    var hotkeyShortcut: HotkeyShortcut {
+    /// Unleash's 11 window management bindings; keys recorded in Settings › Shortcuts replace them.
+    var defaultShortcut: HotkeyShortcut {
         let halfMods: HotkeyShortcut.Modifiers = [.control, .option, .command]
         let quarterMods: HotkeyShortcut.Modifiers = [.control, .option, .shift]
         switch self {
@@ -154,6 +138,52 @@ extension WindowAction {
         case .center: return HotkeyShortcut(modifiers: halfMods, keyCode: Int(kVK_ANSI_C))
         case .nextDisplay: return HotkeyShortcut(modifiers: halfMods, keyCode: Int(kVK_ANSI_N))
         }
+    }
+
+    var preferencesKey: String { "windowHotkey.\(rawValue)" }
+}
+
+/// Each window action's keys, kept as the capture shortcuts' are (`CaptureHotkeyPreferences`): nothing stored for the
+/// default, so a changed default reaches everyone who didn't record their own; "none" once cleared; else the recorded keys.
+enum WindowHotkeyPreferences {
+    /// The action's keys: recorded, else the default; nil once cleared.
+    static func shortcut(for action: WindowAction, defaults: UserDefaults = .standard) -> HotkeyShortcut? {
+        if defaults.string(forKey: action.preferencesKey) == CaptureHotkeyPreferences.clearedValue { return nil }
+        guard let data = defaults.data(forKey: action.preferencesKey),
+              let shortcut = try? JSONDecoder().decode(HotkeyShortcut.self, from: data), shortcut.isValid
+        else { return action.defaultShortcut }
+        return shortcut
+    }
+
+    /// Every action that has keys; cleared ones are left out.
+    static func shortcuts(defaults: UserDefaults = .standard) -> [WindowAction: HotkeyShortcut] {
+        WindowAction.allCases.reduce(into: [:]) { $0[$1] = shortcut(for: $1, defaults: defaults) }
+    }
+
+    /// Nil clears the action.
+    static func save(_ shortcut: HotkeyShortcut?, for action: WindowAction, defaults: UserDefaults = .standard) {
+        guard let shortcut else { return defaults.set(CaptureHotkeyPreferences.clearedValue, forKey: action.preferencesKey) }
+        guard shortcut != action.defaultShortcut else { return defaults.removeObject(forKey: action.preferencesKey) }
+        guard let data = try? JSONEncoder().encode(shortcut) else { return }
+        defaults.set(data, forKey: action.preferencesKey)
+    }
+
+    /// The window action already on these keys, other than `action`, while Window management is on: off, its keys aren't
+    /// Sukusho's, so a capture shortcut may take them and the window row says so once it's on.
+    static func action(using shortcut: HotkeyShortcut, excluding action: WindowAction? = nil,
+                       defaults: UserDefaults = .standard) -> WindowAction? {
+        guard defaults.bool(forKey: ScreendropPreferences.windowManagementEnabledKey) else { return nil }
+        return WindowAction.allCases.first { $0 != action && self.shortcut(for: $0, defaults: defaults)?.overlaps(shortcut) == true }
+    }
+
+    /// What a window action's new keys would clash with: a capture shortcut first, as it wins when they load, then another
+    /// window action. Its title, for the row's "already assigned" message.
+    static func conflict(for shortcut: HotkeyShortcut, excluding action: WindowAction,
+                         defaults: UserDefaults = .standard) -> String? {
+        let capture = CaptureHotkeyAction.allCases.first {
+            CaptureHotkeyPreferences.shortcut(for: $0, defaults: defaults)?.overlaps(shortcut) == true
+        }
+        return capture?.title ?? self.action(using: shortcut, excluding: action, defaults: defaults)?.title
     }
 }
 
@@ -482,13 +512,17 @@ final class WindowHotkeyRegistry<Handle> {
     }
 
     private(set) var entries: [Entry] = []
+    /// One per action that has keys; a cleared action has none.
     private(set) var statuses: [WindowAction: WindowHotkeyStatus] = [:]
+    /// The keys each status is about.
+    private(set) var shortcuts: [WindowAction: HotkeyShortcut] = [:]
 
     /// Registers every window shortcut not already taken by `excluding` when `enabled` is true;
     /// unregisters everything and leaves zero registrations when `enabled` is false.
     func sync(
         enabled: Bool,
         excluding: [Claim] = [],
+        shortcut: (WindowAction) -> HotkeyShortcut? = { $0.defaultShortcut },
         nextID: () -> UInt32,
         register: (HotkeyShortcut, UInt32) -> (handle: Handle, heldElsewhere: Bool)?,
         unregister: (Handle) -> Void
@@ -496,7 +530,8 @@ final class WindowHotkeyRegistry<Handle> {
         unregisterAll(unregister: unregister, clearStatuses: true)
         guard enabled else { return }
         for action in WindowAction.allCases {
-            let shortcut = action.hotkeyShortcut
+            guard let shortcut = shortcut(action) else { continue }
+            shortcuts[action] = shortcut
             if let claim = excluding.first(where: { $0.shortcut.overlaps(shortcut) }) {
                 statuses[action] = .yielded(to: claim.owner)
                 continue
@@ -514,7 +549,10 @@ final class WindowHotkeyRegistry<Handle> {
     func unregisterAll(unregister: (Handle) -> Void, clearStatuses: Bool = false) {
         for entry in entries { unregister(entry.handle) }
         entries.removeAll()
-        if clearStatuses { statuses.removeAll() }
+        if clearStatuses {
+            statuses.removeAll()
+            shortcuts.removeAll()
+        }
     }
 
     func action(for id: UInt32) -> WindowAction? {
@@ -523,27 +561,31 @@ final class WindowHotkeyRegistry<Handle> {
 
     /// Returns the shortcut label only when this action's binding is actively registered.
     func activeShortcutLabel(for action: WindowAction) -> String? {
-        statuses[action] == .registered ? action.shortcutLabel : nil
+        Self.activeLabel(statuses[action], keys: shortcuts[action])
     }
 
-    /// Human-readable reasons for any window shortcut that yielded to a capture shortcut, was refused by Carbon or goes to
-    /// another app.
-    var issueMessages: [String] {
-        Self.issueMessages(from: statuses)
+    func issueMessage(for action: WindowAction) -> String? {
+        Self.issueMessage(statuses[action], keys: shortcuts[action])
     }
 
-    static func issueMessages(from statuses: [WindowAction: WindowHotkeyStatus]) -> [String] {
-        WindowAction.allCases.compactMap { action in
-            switch statuses[action] {
-            case .yielded(let owner):
-                "\(action.title) (\(action.shortcutLabel)) is inactive because \(owner) uses that shortcut. Still available in Apps."
-            case .refused:
-                "\(action.title) (\(action.shortcutLabel)) couldn’t be registered — it may be used by another app. Still available in Apps."
-            case .heldElsewhere:
-                "\(action.title) (\(action.shortcutLabel)) is inactive because another app holds that shortcut. Change it in that app. Still available in Apps."
-            case .registered, nil:
-                nil
-            }
+    /// The keys as Apps shows them beside the action (⌃⌥⌘←), only while they reach Sukusho.
+    static func activeLabel(_ status: WindowHotkeyStatus?, keys: HotkeyShortcut?) -> String? {
+        status == .registered ? keys?.displayTokens.joined() : nil
+    }
+
+    /// Why the action's keys do nothing, for under its row in Settings: they yielded to a capture shortcut, macOS refused
+    /// them, or another app holds them.
+    static func issueMessage(_ status: WindowHotkeyStatus?, keys: HotkeyShortcut?) -> String? {
+        guard let keys = keys?.displayTokens.joined() else { return nil }
+        return switch status {
+        case .yielded(let owner):
+            "\(keys) is inactive because \(owner) uses that shortcut. Choose a different shortcut. Still available in Apps."
+        case .refused:
+            "\(keys) couldn’t be registered — it may be used by another app. Choose a different shortcut. Still available in Apps."
+        case .heldElsewhere:
+            "\(keys) is inactive because another app holds that shortcut. Change it in that app, or choose a different shortcut. Still available in Apps."
+        case .registered, nil:
+            nil
         }
     }
 }
