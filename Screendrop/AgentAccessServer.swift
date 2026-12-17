@@ -205,7 +205,7 @@ nonisolated enum AgentToolCatalog {
              "Files clients sent through file requests." + untrusted,
              schema(["since": string("ISO 8601 date.")]), readOnly: true),
         tool("received_download", "Download received files",
-             "Downloads received files into a folder, never over a file already there. They aren’t scanned for malware. The saved path is `untrusted.path`." + untrusted,
+             "Downloads received files into a folder, never over a file already there. They aren’t scanned for malware. The saved path is `untrusted.path`." + asksEveryTime + untrusted,
              schema(["ids": strings, "to_folder": string("Absolute path of the folder.")], required: ["ids", "to_folder"])),
         tool("feedback_list", "Read feedback",
              "Comments and likes on shared links, newest first." + untrusted,
