@@ -6,16 +6,18 @@ import QuartzCore
 import SwiftUI
 import Synchronization
 
-/// All Library grids use the slider as a preferred width. Every row, including a partial last
-/// row, shares the same columns. Only rounding and the maximum card width add to the margins.
+/// All Library grids take the slider as the real card width (clamped to the viewport when narrow),
+/// fit as many columns as 20 pt gaps and 24 pt minimum side margins allow, and centre the grid in
+/// the spare side margins.
 nonisolated struct LibraryGridMetrics: Equatable, Sendable {
     static let widthRange: ClosedRange<Double> = 140...320
+    static let step: Double = 30
     static let gap: CGFloat = 20
     let cellWidth: CGFloat
     let columns: Int
     let leftInset: CGFloat
     let rightInset: CGFloat
-    private let span: CGFloat
+    private let available: CGFloat
 
     /// The narrowest margin at either side, and above and below the grid.
     static let edgeMargin: CGFloat = 24
@@ -28,29 +30,27 @@ nonisolated struct LibraryGridMetrics: Equatable, Sendable {
         let maximum = CGFloat(Self.widthRange.upperBound)
         let preferred = min(maximum, max(minimum, cardWidth))
         let available = max(minimum, width - 2 * Self.edgeMargin)
+        self.available = available
+        // Snap to half-points (1 Retina pixel) so the row width and insets stay exact in floating
+        // point and NSCollectionViewFlowLayout never wraps a column on a rounding overshoot.
+        cellWidth = floor(min(available, preferred) * 2) / 2
         // Count a trailing gap in both spans so the last column needs no special case.
-        span = available + Self.gap
-        let count = Self.columnCount(span: span, preferred: preferred)
+        let span = available + Self.gap
+        let count = max(1, floor(span / (cellWidth + Self.gap)))
         columns = Int(count)
-        cellWidth = min(maximum, floor(span / count) - Self.gap)
-        let spare = span - count * (cellWidth + Self.gap)
+        let row = count * cellWidth + (count - 1) * Self.gap
+        let spare = max(0, available - row)
         let left = floor(spare / 2)
         leftInset = Self.edgeMargin + left
         rightInset = Self.edgeMargin + (spare - left)
     }
 
-    private static func columnCount(span: CGFloat, preferred: CGFloat) -> CGFloat {
-        let fitting = floor(span / (CGFloat(widthRange.lowerBound) + gap))
-        return max(1, min(fitting, (span / (preferred + gap)).rounded()))
-    }
-
-    // A slider endpoint can produce the same layout as the current preference.
     func preferredWidthForStep(by direction: Int) -> Double? {
-        let target = columns - direction
-        guard target > 0 else { return nil }
-        let width = Double(span / CGFloat(target) - Self.gap)
-        let next = min(Self.widthRange.upperBound, max(Self.widthRange.lowerBound, width))
-        return Self.columnCount(span: span, preferred: next) == CGFloat(target) ? next : nil
+        guard direction != 0 else { return nil }
+        let minimum = Self.widthRange.lowerBound
+        let maximum = floor(min(Self.widthRange.upperBound, Double(available)) * 2) / 2
+        let next = min(maximum, max(minimum, Double(cellWidth) + Double(direction.signum()) * Self.step))
+        return next == Double(cellWidth) ? nil : next
     }
 
     // Preserve the picture and its top inset as the caption grows.

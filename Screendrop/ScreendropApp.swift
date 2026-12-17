@@ -611,7 +611,8 @@ enum LibraryCardWidth {
 
     static func stepped(_ width: Double, by direction: Int) -> Double? {
         let viewport = CaptureLibraryModel.shared.cardViewportWidth
-        let grid = LibraryGridMetrics(width: viewport, cardWidth: width)
+        let effectiveViewport = viewport > 0 ? viewport : CGFloat(range.upperBound) + 2 * LibraryGridMetrics.edgeMargin
+        let grid = LibraryGridMetrics(width: effectiveViewport, cardWidth: width)
         return grid.preferredWidthForStep(by: direction)
     }
 }

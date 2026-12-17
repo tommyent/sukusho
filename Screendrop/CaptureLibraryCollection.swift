@@ -77,6 +77,7 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         scrollView.onWidthChange = { [weak coordinator = context.coordinator] width in
             coordinator?.listSheetState.detailWidth = width
             CaptureLibraryModel.shared.cardViewportWidth = width
+            coordinator?.syncGridHeaderLeading()
         }
         let collection = LibraryCollectionView()
         collection.takesInitialFocus = takesInitialFocus
@@ -172,6 +173,7 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
         if let flow = collection.collectionViewLayout as? LibraryCollectionLayout, flow.cardWidth != cardWidth {
             flow.cardWidth = cardWidth
             flow.invalidateLayout()
+            coordinator.syncGridHeaderLeading()
         }
         let paths = Set(selection.compactMap { id in
             coordinator.indices[id].map { coordinator.order.paths[$0] }
@@ -268,12 +270,22 @@ struct CaptureLibraryCollection<Entry: Identifiable>: NSViewRepresentable where 
             max(1, parent.sections.count)
         }
 
+        func syncGridHeaderLeading() {
+            guard parent.layout == .grid, let collection,
+                  let flow = collection.collectionViewLayout as? LibraryCollectionLayout else { return }
+            let leading = flow.gridLeadingInset
+            for case let header as LibrarySectionHeader in collection.visibleSupplementaryViews(ofKind: NSCollectionView.elementKindSectionHeader) {
+                header.setGridLeading(leading)
+            }
+        }
+
         func collectionView(_ collectionView: NSCollectionView, viewForSupplementaryElementOfKind kind: NSCollectionView.SupplementaryElementKind,
                             at indexPath: IndexPath) -> NSView {
             let header = collectionView.makeSupplementaryView(ofKind: kind, withIdentifier: LibrarySectionHeader.identifier, for: indexPath) as! LibrarySectionHeader
             let section = parent.sections[indexPath.section]
+            let gridLeading = (collectionView.collectionViewLayout as? LibraryCollectionLayout)?.gridLeadingInset ?? LibraryGridMetrics.edgeMargin
             header.configure(title: section.title, count: section.count, listMode: parent.layout == .list,
-                             showsPlate: headerPlates, usesGlass: glassHeaderPlates)
+                             showsPlate: headerPlates, usesGlass: glassHeaderPlates, gridLeading: gridLeading)
             return header
         }
 
@@ -704,7 +716,13 @@ private final class LibrarySectionHeader: NSView, NSCollectionViewElement {
         opaquePlate.isHidden = !(shown && !glass)
     }
 
-    func configure(title text: String, count: Int, listMode: Bool, showsPlate: Bool, usesGlass: Bool) {
+    func setGridLeading(_ leading: CGFloat) {
+        if leadingConstraint?.constant != leading {
+            leadingConstraint?.constant = leading
+        }
+    }
+
+    func configure(title text: String, count: Int, listMode: Bool, showsPlate: Bool, usesGlass: Bool, gridLeading: CGFloat) {
         setPlate(shown: showsPlate, glass: usesGlass)
         if listMode {
             leadingConstraint?.constant = LibraryListMetrics.sheetHorizontalMargin + 6
@@ -720,7 +738,7 @@ private final class LibrarySectionHeader: NSView, NSCollectionViewElement {
             ))
             title.attributedStringValue = attributed
         } else {
-            leadingConstraint?.constant = LibraryGridMetrics.edgeMargin
+            leadingConstraint?.constant = gridLeading
             title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
             title.textColor = .labelColor
             title.stringValue = text
@@ -752,6 +770,10 @@ final class LibraryCollectionLayout: NSCollectionViewFlowLayout {
 
     private var availableWidth: CGFloat {
         max(200, collectionView?.enclosingScrollView?.contentSize.width ?? 800)
+    }
+
+    var gridLeadingInset: CGFloat {
+        LibraryGridMetrics(width: availableWidth, cardWidth: cardWidth).leftInset
     }
 
     var listRowWidth: CGFloat {
