@@ -8,6 +8,7 @@
 import AppKit
 import Observation
 import Carbon.HIToolbox
+import OSLog
 
 /// Registers system-wide global keyboard shortcuts for capture actions.
 @Observable
@@ -37,6 +38,13 @@ final class HotkeyManager {
     var needsInputMonitoring: Bool { inputMonitoring != .none }
     /// macOS turned the event tap off and it couldn't come back on: modifier-key shortcuts wait for the next reload.
     @ObservationIgnored private var modifierTapsStopped = false
+    /// Capture actions whose key another app holds (`registerCarbonHotKey`).
+    @ObservationIgnored private var capturesHeldElsewhere: Set<CaptureHotkeyAction> = []
+    @ObservationIgnored private let logger = Logger(subsystem: "com.tommyent.Sukusho", category: "Hotkeys")
+    /// Switching to Sukusho checks these keys again, so Settings stops naming them once the other app lets go.
+    private var keysHeldElsewhere: Bool {
+        !capturesHeldElsewhere.isEmpty || windowHotkeyStatuses.values.contains(.heldElsewhere)
+    }
     /// The clashing actions Use Other Keys left on their keys, because another app holds the new ones: Settings names
     /// them, whether Use Other Keys ran there or from the launch notice.
     var keptKeys: [CaptureHotkeyAction] = []
@@ -49,15 +57,17 @@ final class HotkeyManager {
     @ObservationIgnored private let modifierTaps = ModifierTapMonitor()
     /// Registered Carbon hotkeys for Window Management (empty while the setting is off).
     @ObservationIgnored private let windowHotkeys = WindowHotkeyRegistry<EventHotKeyRef>()
-    /// Observed registration state for each window shortcut so Settings and Apps reflect reality.
+    /// Observed registration state for each window shortcut, and its keys, so Settings and Apps reflect reality.
     private(set) var windowHotkeyStatuses: [WindowAction: WindowHotkeyStatus] = [:]
+    private(set) var windowHotkeyKeys: [WindowAction: HotkeyShortcut] = [:]
 
     func activeWindowShortcutLabel(for action: WindowAction) -> String? {
-        windowHotkeyStatuses[action] == .registered ? action.shortcutLabel : nil
+        WindowHotkeyRegistry<EventHotKeyRef>.activeLabel(windowHotkeyStatuses[action], keys: windowHotkeyKeys[action])
     }
 
-    var windowHotkeyIssues: [String] {
-        WindowHotkeyRegistry<EventHotKeyRef>.issueMessages(from: windowHotkeyStatuses)
+    /// Under the action's row in Settings.
+    func windowHotkeyIssue(for action: WindowAction) -> String? {
+        WindowHotkeyRegistry<EventHotKeyRef>.issueMessage(windowHotkeyStatuses[action], keys: windowHotkeyKeys[action])
     }
     
     private init() {}
@@ -78,7 +88,9 @@ final class HotkeyManager {
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {
                 let manager = HotkeyManager.shared
-                if manager.needsInputMonitoring || manager.modifierTapsStopped { manager.reloadHotkeys() }
+                if manager.needsInputMonitoring || manager.modifierTapsStopped || manager.keysHeldElsewhere {
+                    manager.reloadHotkeys()
+                }
             }
         }
     }
@@ -87,6 +99,7 @@ final class HotkeyManager {
         defer { revision += 1 }
         unregisterHotkeys()
         registrationErrors.removeAll()
+        capturesHeldElsewhere.removeAll()
         modifierTapsStopped = false
         guard !isPaused else { return }
 
@@ -115,7 +128,12 @@ final class HotkeyManager {
             }
 
             do {
-                hotKeyRefs[action] = try registerHotKey(action: action, shortcut: shortcut)
+                let registered = try registerHotKey(action: action, shortcut: shortcut)
+                hotKeyRefs[action] = (registered.ref, registered.id)
+                if registered.heldElsewhere {
+                    registrationErrors[action] = Self.heldElsewhereMessage(shortcut)
+                    capturesHeldElsewhere.insert(action)
+                }
             } catch {
                 registrationErrors[action] = error.localizedDescription
             }
@@ -129,18 +147,37 @@ final class HotkeyManager {
         windowHotkeys.sync(
             enabled: enabled && !isPaused,
             excluding: claims,
+            shortcut: { WindowHotkeyPreferences.shortcut(for: $0) },
             nextID: newHotKeyID,
             register: { [self] shortcut, id in
-                guard eventHandlerRef != nil else { return nil }
-                return registerCarbonHotKey(shortcut, id: id)
+                guard eventHandlerRef != nil, let registered = registerCarbonHotKey(shortcut, id: id) else { return nil }
+                return (registered.ref, registered.heldElsewhere)
             },
             unregister: { _ = UnregisterEventHotKey($0) }
         )
         if !enabled {
             windowHotkeyStatuses = [:]
+            windowHotkeyKeys = [:]
         } else if !isPaused {
             windowHotkeyStatuses = windowHotkeys.statuses
+            windowHotkeyKeys = windowHotkeys.shortcuts
         }
+    }
+
+    /// Nil clears the window action's keys. As for a capture action, new keys another app holds would do nothing, so
+    /// they're refused and the old ones kept.
+    func setWindowShortcut(_ shortcut: HotkeyShortcut?, for action: WindowAction) throws {
+        endRecording?()
+        defer { revision += 1 }
+        let previous = UserDefaults.standard.object(forKey: action.preferencesKey)
+        WindowHotkeyPreferences.save(shortcut, for: action)
+        syncWindowHotkeys(excluding: activeCaptureClaims())
+        guard let shortcut, windowHotkeyStatuses[action] == .heldElsewhere else { return }
+        UserDefaults.standard.set(previous, forKey: action.preferencesKey)
+        syncWindowHotkeys(excluding: activeCaptureClaims())
+        throw NSError(domain: "Screendrop.Hotkeys", code: 3, userInfo: [
+            NSLocalizedDescriptionKey: Self.heldElsewhereMessage(shortcut)
+        ])
     }
 
     private func activeCaptureClaims() -> [WindowHotkeyRegistry<EventHotKeyRef>.Claim] {
@@ -219,7 +256,7 @@ final class HotkeyManager {
         for (handle, entry) in temporaryHotKeys where entry.ref == nil {
             let id = newHotKeyID()
             temporaryHotKeys[handle]?.carbonID = id
-            temporaryHotKeys[handle]?.ref = registerCarbonHotKey(entry.shortcut, id: id)
+            temporaryHotKeys[handle]?.ref = registerCarbonHotKey(entry.shortcut, id: id, exclusive: false)?.ref
         }
         reloadHotkeys()
     }
@@ -267,6 +304,7 @@ final class HotkeyManager {
             if let old = hotKeyRefs.removeValue(forKey: action) { UnregisterEventHotKey(old.ref) }
             CaptureHotkeyPreferences.saveShortcut(nil, for: action)
             registrationErrors[action] = nil
+            capturesHeldElsewhere.remove(action)
             stopWatchingTap(for: action)
             syncWindowHotkeys(excluding: activeCaptureClaims())
             return
@@ -300,15 +338,24 @@ final class HotkeyManager {
         let overlappingWindow = windowHotkeys.entries.contains { $0.shortcut.overlaps(shortcut) }
         if overlappingWindow { windowHotkeys.unregisterAll { _ = UnregisterEventHotKey($0) } }
         defer {
-            if overlappingWindow || (ScreendropPreferences.windowManagementEnabled && windowHotkeys.entries.count < WindowAction.allCases.count) {
+            // Some window keys yielded or were refused (cleared ones have no status): this change may free them.
+            if overlappingWindow || (ScreendropPreferences.windowManagementEnabled && windowHotkeys.entries.count < windowHotkeys.statuses.count) {
                 syncWindowHotkeys(excluding: activeCaptureClaims())
             }
         }
-        let newRef = try registerHotKey(action: action, shortcut: shortcut)
+        let registered = try registerHotKey(action: action, shortcut: shortcut)
+        // A new key another app holds would do nothing: the action keeps its old one (Use Other Keys relies on this).
+        guard !registered.heldElsewhere else {
+            UnregisterEventHotKey(registered.ref)
+            throw NSError(domain: "Screendrop.Hotkeys", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: Self.heldElsewhereMessage(shortcut)
+            ])
+        }
         if let old = hotKeyRefs[action] { UnregisterEventHotKey(old.ref) }
-        hotKeyRefs[action] = newRef
+        hotKeyRefs[action] = (registered.ref, registered.id)
         CaptureHotkeyPreferences.saveShortcut(shortcut, for: action)
         registrationErrors[action] = nil
+        capturesHeldElsewhere.remove(action)
         stopWatchingTap(for: action)
     }
 
@@ -324,25 +371,21 @@ final class HotkeyManager {
         return nextHotKeyID
     }
 
-    private func registerHotKey(action: CaptureHotkeyAction, shortcut: HotkeyShortcut) throws -> (ref: EventHotKeyRef, id: UInt32) {
+    private func registerHotKey(
+        action: CaptureHotkeyAction, shortcut: HotkeyShortcut
+    ) throws -> (ref: EventHotKeyRef, id: UInt32, heldElsewhere: Bool) {
         guard eventHandlerRef != nil else {
             throw NSError(domain: "Screendrop.Hotkeys", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "Keyboard shortcuts could not be initialized. Try reopening Sukusho."
             ])
         }
         let id = newHotKeyID()
-        let hotKeyID = EventHotKeyID(signature: Self.hotKeySignature, id: id)
-        var hotKeyRef: EventHotKeyRef?
-        let status = RegisterEventHotKey(
-            UInt32(shortcut.keyCode), shortcut.modifiers.carbonEventModifiers,
-            hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef
-        )
-        guard status == noErr, let hotKeyRef else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [
+        guard let registered = registerCarbonHotKey(shortcut, id: id) else {
+            throw NSError(domain: "Screendrop.Hotkeys", code: 2, userInfo: [
                 NSLocalizedDescriptionKey: "\(shortcut.displayString) could not be registered. It may be used by another app. Choose a different shortcut."
             ])
         }
-        return (hotKeyRef, id)
+        return (registered.ref, id, registered.heldElsewhere)
     }
 
     private func unregisterHotkeys() {
@@ -362,19 +405,42 @@ final class HotkeyManager {
         installEventHandlerIfNeeded()
         let handle = newHotKeyID()
         let id = newHotKeyID()
-        let ref = isPaused ? nil : registerCarbonHotKey(shortcut, id: id)
+        let ref = isPaused ? nil : registerCarbonHotKey(shortcut, id: id, exclusive: false)?.ref
         guard isPaused || ref != nil else { return nil }
         temporaryHotKeys[handle] = (ref, id, shortcut, action)
         return handle
     }
 
-    private func registerCarbonHotKey(_ shortcut: HotkeyShortcut, id: UInt32) -> EventHotKeyRef? {
-        var hotKeyRef: EventHotKeyRef?
-        let status = RegisterEventHotKey(
-            UInt32(shortcut.keyCode), shortcut.modifiers.carbonEventModifiers,
-            EventHotKeyID(signature: Self.hotKeySignature, id: id), GetApplicationEventTarget(), 0, &hotKeyRef
-        )
-        return status == noErr ? hotKeyRef : nil
+    /// Exclusive by default, so an app that asks for the key later gets an error instead of the key. macOS still accepts
+    /// a shared registration of a key another app holds exclusively, then gives every press to that app until it lets
+    /// go (Meantime's ⌃⌥⌘M on the Air, 2026-12-17): that one is kept, so the key works once the app lets go, and
+    /// `heldElsewhere` says why it does nothing until then.
+    private func registerCarbonHotKey(
+        _ shortcut: HotkeyShortcut, id: UInt32, exclusive: Bool = true
+    ) -> (ref: EventHotKeyRef, heldElsewhere: Bool)? {
+        func register(_ options: OptionBits) -> (status: OSStatus, ref: EventHotKeyRef?) {
+            var hotKeyRef: EventHotKeyRef?
+            let status = RegisterEventHotKey(
+                UInt32(shortcut.keyCode), shortcut.modifiers.carbonEventModifiers,
+                EventHotKeyID(signature: Self.hotKeySignature, id: id), GetApplicationEventTarget(), options, &hotKeyRef
+            )
+            return (status, hotKeyRef)
+        }
+        var heldElsewhere = false
+        if exclusive {
+            let first = register(OptionBits(kEventHotKeyExclusive))
+            if first.status == noErr, let ref = first.ref { return (ref, false) }
+            guard first.status == eventHotKeyExistsErr else { return nil }
+            heldElsewhere = true
+            logger.notice("\(shortcut.displayString, privacy: .public) is held by another app, which gets every press of it")
+        }
+        let shared = register(0)
+        guard shared.status == noErr, let ref = shared.ref else { return nil }
+        return (ref, heldElsewhere)
+    }
+
+    private static func heldElsewhereMessage(_ shortcut: HotkeyShortcut) -> String {
+        "\(shortcut.displayString) is held by another app, which gets every press of it. Change it in that app, or choose a different shortcut."
     }
 
     func unregisterTemporaryHotKey(_ id: UInt32) {

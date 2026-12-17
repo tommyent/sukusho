@@ -426,7 +426,7 @@ nonisolated enum LauncherList {
         folders: LauncherCatalog,
         favorites: LauncherFavorites,
         includeWindowCommands: Bool = false,
-        activeWindowShortcutLabel: (WindowAction) -> String? = { $0.shortcutLabel },
+        activeWindowShortcutLabel: (WindowAction) -> String? = { _ in nil },
         home: String = NSHomeDirectory()
     ) -> [LauncherSection] {
         let favSet = Set(favorites.paths)

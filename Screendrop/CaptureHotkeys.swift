@@ -351,7 +351,7 @@ enum CaptureHotkeyAction: String, CaseIterable, Identifiable {
 
 enum CaptureHotkeyPreferences {
     /// Stored for an action the user cleared, so it has no shortcut at all.
-    private static let clearedValue = "none"
+    static let clearedValue = "none"
 
     /// A shortcut with no modifier (a modifier key on its own, a function key alone) is kept here, with the action's own
     /// key saying cleared. Beta 1 can't read one: in its own key it would fall back to the default, which beta 1's launch

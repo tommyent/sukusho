@@ -81,9 +81,6 @@ struct LibrarySettingsPane: View {
 /// Settings › Shortcuts: every system-wide shortcut in one place, in the order 1 to 5, then O, L and V
 /// (the owner, 2026-11-17).
 struct ShortcutsSettingsPane: View {
-    @AppStorage(ScreendropPreferences.windowManagementEnabledKey) private var windowManagementEnabled = false
-    @State private var accessibilityGranted = false
-
     var body: some View {
         // The section scrolls a row's messages into view with this.
         ScrollViewReader { proxy in
@@ -92,61 +89,10 @@ struct ShortcutsSettingsPane: View {
                     actions: CaptureHotkeyAction.settingsOrder,
                     scroller: proxy
                 )
-                Section("Window Management") {
-                    SettingsControlLabel(
-                        "Window management",
-                        detail: "Halves ⌃⌥⌘ ← → ↑ ↓ · Quarters ⌃⌥⇧ ← ↑ ↓ → · Maximize ⌃⌥⌘M · Center ⌃⌥⌘C · Next display ⌃⌥⌘N."
-                    ).control { label in
-                        Toggle(isOn: $windowManagementEnabled) { label }
-                    }
-                    .toggleStyle(.switch)
-                    .onChange(of: windowManagementEnabled) { _, on in
-                        if on {
-                            accessibilityGranted = AccessibilityPermission.isGranted
-                        } else {
-                            WindowManager.shared.cancelPending()
-                        }
-                        HotkeyManager.shared.reloadHotkeys()
-                    }
-                    if windowManagementEnabled, !accessibilityGranted {
-                        HStack(alignment: .center, spacing: DS.Space.m) {
-                            Label {
-                                Text("Moving other apps’ windows uses Accessibility (the same permission clipboard paste and auto-scroll use).")
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            } icon: {
-                                Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
-                            }
-                            .font(.caption)
-                            Spacer(minLength: 0)
-                            Button("Open Accessibility…") { AccessibilityPermission.openSettings() }
-                                .controlSize(.small)
-                                .help("Allow Sukusho in Privacy & Security › Accessibility")
-                        }
-                    }
-                    if windowManagementEnabled {
-                        ForEach(HotkeyManager.shared.windowHotkeyIssues, id: \.self) { message in
-                            Label {
-                                Text(message)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            } icon: {
-                                Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
-                            }
-                            .font(.caption)
-                        }
-                    }
-                }
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
             .contentMargins(.top, 8, for: .scrollContent)
-            .onAppear {
-                if windowManagementEnabled { accessibilityGranted = AccessibilityPermission.isGranted }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                if windowManagementEnabled { accessibilityGranted = AccessibilityPermission.isGranted }
-            }
         }
     }
 }
