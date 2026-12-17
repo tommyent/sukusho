@@ -30,12 +30,13 @@ struct EditorInteractionTests {
         engine.replaceDocument(shapes: [])
         engine.tool = .freehand
         engine.currentSwatch = .blue
+        engine.currentDash = .draw
         engine.snapPause = .zero
         drawLoop(engine)
         let width = engine.shapes[0].drawProps?.strokeWidth
         await engine.snapTask?.value
         guard case let .geo(geo) = engine.shapes.first?.kind else { Issue.record("Held loop did not snap"); return }
-        #expect(geo.geo == .rectangle && geo.swatch == .blue && geo.strokeWidth == width && geo.fill == .none)
+        #expect(geo.geo == .rectangle && geo.swatch == .blue && geo.strokeWidth == width && geo.fill == .none && geo.dash == .draw)
         #expect(abs(geo.w - 240) < 10 && abs(geo.h - 140) < 10)
         let snapped = engine.shapes
         // Moving on while still held, then releasing, keeps the shape.

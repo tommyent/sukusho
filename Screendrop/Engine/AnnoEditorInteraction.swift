@@ -164,6 +164,9 @@ extension AnnoEditor {
         props.h = snap.rect.height
         props.swatch = draw.swatch
         props.strokeWidth = draw.strokeWidth
+        // Hand-drawn follows the user's style as for a dragged shape; never filled, which would
+        // cover what was circled.
+        props.dash = currentDash
         shape.x += snap.rect.minX
         shape.y += snap.rect.minY
         shape.kind = .geo(props)

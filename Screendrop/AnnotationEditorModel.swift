@@ -783,9 +783,12 @@ final class AnnotationEditorModel {
         isPointerDown = false
         guard !isCropping else { return }
         updateViewport(imageFrame: imageFrame)
+        // A shape snapped from a stroke is already in the current style, apart from its empty
+        // fill, which must not become the next rectangle's.
+        let snapped = if case .snapped = engine.interaction { true } else { false }
         engine.pointerUp(pointer(at: location))
         selectedTool = engine.tool
-        syncStyleFromSelection()
+        if !snapped { syncStyleFromSelection() }
     }
 
     func hoveredAnnotation(at location: CGPoint, imageFrame: CGRect, boundaryFrame: CGRect) -> AnnoShape? {
