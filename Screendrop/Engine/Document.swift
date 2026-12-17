@@ -333,6 +333,8 @@ enum AnnoShapeGeometry {
                 return Polygon2d(points: vertices, isFilled: isFilled)
             case .ellipse:
                 return Ellipse2d(width: props.w, height: props.h, isFilled: isFilled)
+            case .triangle, .star:
+                return Polygon2d(points: GeoPaths.path(for: props).vertices(), isFilled: isFilled)
             }
         case let .arrow(props):
             let body = arrowGeometry(shape, in: document)

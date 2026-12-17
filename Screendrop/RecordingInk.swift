@@ -266,6 +266,14 @@ nonisolated struct RecordingInkTimeline: Sendable {
     }
 }
 
+/// What a held Freehand stroke turns into.
+nonisolated enum FreehandSnap: Equatable {
+    /// A shape of `rect`'s size and center, turned `rotation` radians about that center.
+    case shape(GeoKind, rect: CGRect, rotation: Double = 0)
+    /// A straight line, or an arrow whose head is at `to`.
+    case line(from: CGPoint, to: CGPoint, arrow: Bool)
+}
+
 nonisolated enum RecordingInkPath {
     static func smoothed(_ samples: [CGPoint]) -> [CGPoint] {
         guard samples.count >= 3 else { return samples }
@@ -304,30 +312,113 @@ nonisolated enum RecordingInkPath {
 
     /// Receives top-left drawing coordinates from every output, including the live panel.
     static func fitsOval(_ points: [CGPoint]) -> Bool {
-        guard points.count >= 5, let first = points.first, let last = points.last else { return false }
+        guard closes(points), let first = points.first else { return false }
         let box = bounds(of: points)
-        guard min(box.width, box.height) >= 8,
-              hypot(first.x - last.x, first.y - last.y) <= min(box.width, box.height) * 0.35 else { return false }
         let twiceArea = zip(points, points.dropFirst() + [first]).reduce(0.0) { sum, pair in
             sum + (pair.0.x - first.x) * (pair.1.y - first.y) - (pair.1.x - first.x) * (pair.0.y - first.y)
         }
         return abs(twiceArea) >= box.width * box.height * 0.65
     }
 
-    /// The annotator's pause snap: the box or the oval a closed loop draws, and where it goes.
-    /// Stricter than `fitsOval`, which only asks for closure and area. Its limits are set on
-    /// synthetic loops.
-    static func snappedShape(_ points: [CGPoint]) -> (kind: GeoKind, rect: CGRect)? {
+    /// A loop big enough to be a shape that ends near where it started.
+    private static func closes(_ points: [CGPoint]) -> Bool {
+        guard points.count >= 5, let first = points.first, let last = points.last else { return false }
+        let box = bounds(of: points)
+        return min(box.width, box.height) >= 8
+            && hypot(first.x - last.x, first.y - last.y) <= min(box.width, box.height) * 0.35
+    }
+
+    /// The annotator's pause snap: the line, arrow or shape a stroke draws, and where it goes.
+    /// `minimum` is the shortest line worth snapping. Its limits are set on synthetic strokes.
+    static func snappedShape(_ points: [CGPoint], minimum: Double = 24) -> FreehandSnap? {
+        if let line = snappedLine(points, minimum: minimum) { return line }
         // Even spacing, so a slow corner counts for no more than a fast side.
         let samples = evenlySpaced(points, count: 200)
-        if let box = snappedBox(samples) { return (.rectangle, box) }
-        guard fitsOval(samples) else { return nil }
-        let box = bounds(of: points)
-        let error = samples.reduce(0.0) { sum, point in
-            sum + abs(hypot(2 * (point.x - box.midX) / box.width, 2 * (point.y - box.midY) / box.height) - 1)
+        if let box = snappedBox(samples) { return .shape(.rectangle, rect: box) }
+        if fitsOval(samples) {
+            let box = bounds(of: points)
+            let error = samples.reduce(0.0) { sum, point in
+                sum + abs(hypot(2 * (point.x - box.midX) / box.width, 2 * (point.y - box.midY) / box.height) - 1)
+            }
+            // A rough oval scores 0.071.
+            if error <= 0.075 * Double(samples.count) { return .shape(.ellipse, rect: box) }
         }
-        // A rough oval scores 0.071.
-        return error <= 0.075 * Double(samples.count) ? (.ellipse, box) : nil
+        // A triangle may point any of four ways; a star stands upright. Both forgive some tilt.
+        let tilts = Array(stride(from: -15, through: 15, by: 3))
+        return snappedPolygon(samples, .triangle, turns: [0, 90, 180, 270].flatMap { quarter in tilts.map { quarter + $0 } })
+            ?? snappedPolygon(samples, .star, turns: Array(stride(from: -18, through: 18, by: 3)))
+    }
+
+    /// A straight stroke, or a straight stroke ending in a short hook back from its tip.
+    private static func snappedLine(_ points: [CGPoint], minimum: Double) -> FreehandSnap? {
+        guard let first = points.first, let last = points.last else { return nil }
+        // Thinned, so the jitter of a resting hand doesn't add to the length.
+        var path = [first]
+        for point in points where hypot(point.x - path[path.count - 1].x, point.y - path[path.count - 1].y) >= minimum * 0.2 {
+            path.append(point)
+        }
+        if path[path.count - 1] != last { path.append(last) }
+
+        if isStraight(path), hypot(last.x - first.x, last.y - first.y) >= minimum {
+            return .line(from: first, to: last, arrow: false)
+        }
+        func reach(_ a: CGPoint, _ b: CGPoint) -> Double { hypot(a.x - b.x, a.y - b.y) }
+        guard let tipIndex = path.indices.max(by: { reach(path[$0], first) < reach(path[$1], first) }) else { return nil }
+        let tip = path[tipIndex], length = reach(tip, first), tail = path[(tipIndex + 1)...]
+        guard length >= minimum * 1.5, isStraight(Array(path[...tipIndex])),
+              let barb = tail.max(by: { reach($0, tip) < reach($1, tip) }) else { return nil }
+        let size = reach(barb, tip)
+        guard size >= length * 0.1, size <= length * 0.5 else { return nil }
+        /// How far a point lies from the tip back toward the start.
+        func back(_ p: CGPoint) -> Double { ((p.x - tip.x) * (first.x - tip.x) + (p.y - tip.y) * (first.y - tip.y)) / length }
+        // Between 12 and 80 degrees off the shaft, and nothing running on past the tip.
+        guard (0.17...0.978).contains(back(barb) / size), tail.allSatisfy({ back($0) >= -length * 0.05 }) else { return nil }
+        return .line(from: first, to: tip, arrow: true)
+    }
+
+    private static func isStraight(_ path: [CGPoint]) -> Bool {
+        guard let a = path.first, let b = path.last else { return false }
+        let chord = hypot(b.x - a.x, b.y - a.y)
+        let length = zip(path, path.dropFirst()).reduce(0.0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
+        return chord > 0 && length <= chord * 1.1 && path.allSatisfy { p in
+            abs((p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x)) <= chord * chord * 0.06
+        }
+    }
+
+    /// A triangle or a star: at the best turn, the loop runs along the shape's edges filling its
+    /// bounds and into all its corners. The star's edges are the pentagram's five lines, which an
+    /// outlined star runs along too. The turn is straightened to the nearest quarter.
+    private static func snappedPolygon(_ points: [CGPoint], _ kind: GeoKind, turns: [Int]) -> FreehandSnap? {
+        let corners = GeoPaths.corners(of: kind)
+        let edges = corners.indices.compactMap { i -> (CGPoint, CGPoint)? in
+            if kind != .star { return (corners[i], corners[(i + 1) % corners.count]) }
+            return i.isMultiple(of: 2) ? (corners[i], corners[(i + 4) % 10]) : nil
+        }
+        var best: (error: Double, snap: FreehandSnap)?
+        for degrees in turns {
+            let turn = CGAffineTransform(rotationAngle: Double(degrees) * .pi / 180)
+            let turned = points.map { $0.applying(turn.inverted()) }
+            guard closes(turned) else { continue }
+            let outer = bounds(of: turned)
+            let unit = turned.map { CGPoint(x: ($0.x - outer.minX) / outer.width, y: ($0.y - outer.minY) / outer.height) }
+            let error = 2 * unit.reduce(0.0) { sum, p in
+                sum + edges.reduce(Double.infinity) { nearest, edge in
+                    let dx = edge.1.x - edge.0.x, dy = edge.1.y - edge.0.y
+                    let t = max(0, min(1, ((p.x - edge.0.x) * dx + (p.y - edge.0.y) * dy) / (dx * dx + dy * dy)))
+                    return min(nearest, hypot(p.x - edge.0.x - dx * t, p.y - edge.0.y - dy * t))
+                }
+            } / Double(unit.count)
+            // Rough ones score up to 0.05 with corners within 0.07; a house or a pentagon 0.18 and up.
+            guard error <= 0.08, error < best?.error ?? .infinity,
+                  corners.allSatisfy({ corner in unit.contains { hypot($0.x - corner.x, $0.y - corner.y) <= 0.1 } })
+            else { continue }
+            let center = CGPoint(x: outer.midX, y: outer.midY).applying(turn)
+            let rect = CGRect(x: center.x - outer.width / 2, y: center.y - outer.height / 2,
+                              width: outer.width, height: outer.height)
+            let quarter = (Double(degrees) / 90).rounded() * .pi / 2
+            best = (error, .shape(kind, rect: rect, rotation: quarter))
+        }
+        return best?.snap
     }
 
     /// A box, tilted up to 15 degrees and with rounded or wobbly sides: turned straight, each side's

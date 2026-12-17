@@ -84,6 +84,31 @@ struct EditorInteractionTests {
         #expect(engine.shapes.count == 1 && engine.shapes[0].drawProps != nil)
     }
 
+    private static func held(_ stroke: [CGPoint]) async -> AnnoEditor {
+        let engine = editor()
+        engine.replaceDocument(shapes: [])
+        engine.tool = .freehand
+        engine.currentArrowheadEnd = .none
+        engine.snapPause = .zero
+        engine.pointerDown(pointer(stroke[0].x, stroke[0].y))
+        for p in stroke.dropFirst() { engine.pointerMove(pointer(p.x, p.y)) }
+        await engine.snapTask?.value
+        engine.pointerUp(pointer(stroke[stroke.count - 1].x, stroke[stroke.count - 1].y))
+        return engine
+    }
+
+    @Test static func pauseSnapsLinesArrowsAndTurnedTriangles() async {
+        let line = await held(FreehandShapeSnapTests.stroke([.init(x: 100, y: 100), .init(x: 340, y: 160)]))
+        #expect(line.shapes.first?.tool == .line && line.shapes.first?.arrowProps?.end.x == 240)
+        let arrow = await held(FreehandShapeSnapTests.stroke([.init(x: 100, y: 200), .init(x: 360, y: 200), .init(x: 312, y: 172)]))
+        #expect(arrow.shapes.first?.tool == .arrow && arrow.shapes.first?.arrowProps?.arrowheadEnd == .arrow)
+        // A turned shape keeps its place: its middle stays where it was drawn.
+        let down = await held(FreehandShapeSnapTests.loop([.init(x: 100, y: 100), .init(x: 320, y: 100), .init(x: 210, y: 290)]))
+        guard let shape = down.shapes.first, case let .geo(props) = shape.kind else { Issue.record("No triangle"); return }
+        let middle = shape.pageTransform.applyToPoint(Vec(props.w / 2, props.h / 2))
+        #expect(props.geo == .triangle && abs(middle.x - 210) < 8 && abs(middle.y - 195) < 8)
+    }
+
     @Test static func interaction() {
         regionGrabChecks()
         // Every armed tool can grab the stroke; pressing Command later cannot turn it into a draw.

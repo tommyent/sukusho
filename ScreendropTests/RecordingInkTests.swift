@@ -204,7 +204,7 @@ struct RecordingInkTests {
                                                                    degrees: b[4], overshoot: b[5], bow: b[6]))
             #expect(snap?.kind == .rectangle, "\(b)")
             // Straightened at the drawn size, not the larger upright bounds of the tilted loop.
-            if let size = snap?.rect.size {
+            if let size = snap?.rect?.size {
                 #expect(abs(size.width - b[0]) < 16 && abs(size.height - b[1]) < 16, "\(b) gave \(size)")
             }
         }
@@ -234,7 +234,7 @@ struct RecordingInkTests {
         #expect(RecordingInkPath.snappedShape(Self.handDrawnOval(width: 320, height: 90))?.kind == .ellipse)
         #expect(RecordingInkPath.snappedShape(Self.handDrawnOval(width: 200, height: 180, wobble: 0.1))?.kind == .ellipse)
         let triangle = Self.handDrawn([.init(x: 200, y: 100), .init(x: 320, y: 300), .init(x: 80, y: 300)])
-        #expect(RecordingInkPath.snappedShape(triangle) == nil)
+        #expect(RecordingInkPath.snappedShape(triangle)?.kind == .triangle)
         // Passes `fitsOval` (closed, area over 0.65 of its box) without being either shape.
         let house = Self.handDrawn([.init(x: 200, y: 100), .init(x: 300, y: 170), .init(x: 300, y: 300),
                                     .init(x: 100, y: 300), .init(x: 100, y: 170)])
@@ -286,5 +286,124 @@ struct RecordingInkTests {
         let dot = RecordingInkPath.path([CGPoint(x: 4, y: 4)])
         #expect(!dot.isEmpty && dot.currentPoint == CGPoint(x: 4, y: 4))
         #expect(RecordingInkPath.path([]).isEmpty)
+    }
+}
+
+extension FreehandSnap {
+    var kind: GeoKind? { if case let .shape(kind, _, _) = self { kind } else { nil } }
+    var rect: CGRect? { if case let .shape(_, rect, _) = self { rect } else { nil } }
+}
+
+@MainActor
+@Suite
+struct FreehandShapeSnapTests {
+    /// A pen path through `points`: each leg wobbling, the whole tilted about the first point.
+    static func stroke(_ points: [CGPoint], wobble: Double = 2.5, degrees: Double = 0) -> [CGPoint] {
+        let path = zip(points, points.dropFirst()).flatMap { a, b in
+            (0..<24).map { i in
+                let t = Double(i) / 24, length = hypot(b.x - a.x, b.y - a.y), off = wobble * sin(t * 7)
+                return CGPoint(x: a.x + (b.x - a.x) * t - (b.y - a.y) / length * off,
+                               y: a.y + (b.y - a.y) * t + (b.x - a.x) / length * off)
+            }
+        } + [points[points.count - 1]]
+        let o = points[0]
+        let turn = CGAffineTransform(translationX: o.x, y: o.y).rotated(by: degrees * .pi / 180)
+            .translatedBy(x: -o.x, y: -o.y)
+        return path.map { $0.applying(turn) }
+    }
+
+    /// A closed loop round `corners`, ending a little past its start.
+    static func loop(_ corners: [CGPoint], wobble: Double = 3, degrees: Double = 0) -> [CGPoint] {
+        let a = corners[0], b = corners[1]
+        return stroke(corners + [a, CGPoint(x: a.x + (b.x - a.x) * 0.04, y: a.y + (b.y - a.y) * 0.04)],
+                      wobble: wobble, degrees: degrees)
+    }
+
+    /// A five-point star with tips `radius` from the center: outlined with notches at `inner`,
+    /// or in one crossing stroke (`inner` nil).
+    static func star(radius: Double, inner: Double?, degrees: Double) -> [CGPoint] {
+        func point(_ i: Int, _ r: Double) -> CGPoint {
+            let a = (Double(i) / 5 - 0.5) * .pi
+            return CGPoint(x: 300 + r * cos(a), y: 300 + r * sin(a))
+        }
+        let corners = inner.map { inner in (0..<10).map { point($0, $0.isMultiple(of: 2) ? radius : radius * inner) } }
+            ?? [0, 4, 8, 2, 6].map { point($0, radius) }
+        return loop(corners, degrees: degrees)
+    }
+
+    @Test(arguments: [0.0, 6, -9, 38, 90, 155])
+    func straightStrokesBecomeLines(degrees: Double) throws {
+        let path = Self.stroke([.init(x: 100, y: 100), .init(x: 340, y: 100)], wobble: 4, degrees: degrees)
+        guard case let .line(from, to, arrow) = try #require(RecordingInkPath.snappedShape(path)) else {
+            Issue.record("Not a line"); return
+        }
+        #expect(!arrow && from == path.first && to == path.last)
+    }
+
+    @Test func hookedStrokesBecomeArrowsPointingTheWayTheyWereDrawn() throws {
+        let start = CGPoint(x: 100, y: 200), tip = CGPoint(x: 360, y: 200)
+        let hooks: [[CGPoint]] = [
+            [.init(x: 312, y: 172)], [.init(x: 312, y: 228)], [.init(x: 330, y: 160)], [.init(x: 290, y: 180)],
+            // Both sides of the head in the one stroke.
+            [.init(x: 315, y: 172), tip, .init(x: 315, y: 228)]
+        ]
+        for hook in hooks {
+            for degrees in [0.0, 7, -35, 180, 260] {
+                let path = Self.stroke([start, tip] + hook, degrees: degrees)
+                guard case let .line(from, to, arrow) = RecordingInkPath.snappedShape(path) else {
+                    Issue.record("\(hook) at \(degrees) is not an arrow"); continue
+                }
+                let turned = CGAffineTransform(translationX: start.x, y: start.y).rotated(by: degrees * .pi / 180)
+                    .translatedBy(x: -start.x, y: -start.y)
+                let expected = tip.applying(turned)
+                #expect(arrow && from == path.first && hypot(to.x - expected.x, to.y - expected.y) < 8, "\(hook) at \(degrees)")
+            }
+        }
+    }
+
+    @Test func roughTrianglesBecomeTriangles() {
+        let corners: [CGPoint] = [.init(x: 220, y: 100), .init(x: 330, y: 290), .init(x: 110, y: 290)]
+        for degrees in [0.0, 6, -8, 11] {
+            let snap = RecordingInkPath.snappedShape(Self.loop(corners, wobble: 5, degrees: degrees))
+            #expect(snap?.kind == .triangle, "\(degrees)")
+            if let size = snap?.rect?.size { #expect(abs(size.width - 220) < 20 && abs(size.height - 190) < 20, "\(size)") }
+        }
+        // Point down, drawn starting from the top left.
+        let down: [CGPoint] = [.init(x: 100, y: 100), .init(x: 320, y: 104), .init(x: 208, y: 290)]
+        guard case let .shape(kind, _, rotation) = RecordingInkPath.snappedShape(Self.loop(down)) else {
+            Issue.record("Not a shape"); return
+        }
+        #expect(kind == .triangle && abs(abs(rotation) - .pi) < 0.01)
+    }
+
+    @Test func outlinedAndCrossedStarsBecomeStars() {
+        for inner in [0.36, 0.42, 0.5, nil] as [Double?] {
+            for degrees in [0.0, 7, -9] {
+                let snap = RecordingInkPath.snappedShape(Self.star(radius: 130, inner: inner, degrees: degrees))
+                #expect(snap?.kind == .star, "\(String(describing: inner)) at \(degrees)")
+                if let size = snap?.rect?.size { #expect(abs(size.width - 247) < 30 && abs(size.height - 235) < 30, "\(size)") }
+            }
+        }
+    }
+
+    @Test func otherStrokesStayFreehand() {
+        let strokes: [String: [CGPoint]] = [
+            "L": Self.stroke([.init(x: 100, y: 100), .init(x: 100, y: 260), .init(x: 300, y: 260)]),
+            "check mark": Self.stroke([.init(x: 100, y: 200), .init(x: 150, y: 260), .init(x: 300, y: 100)]),
+            "underline and back": Self.stroke([.init(x: 100, y: 200), .init(x: 340, y: 200), .init(x: 120, y: 214)]),
+            "hook the wrong way": Self.stroke([.init(x: 100, y: 200), .init(x: 340, y: 200), .init(x: 400, y: 170)]),
+            "arc": (0...40).map { CGPoint(x: 100 + Double($0) * 6, y: 200 - 50 * sin(Double($0) / 40 * .pi)) },
+            "zigzag": Self.stroke([.init(x: 100, y: 100), .init(x: 160, y: 200), .init(x: 220, y: 100), .init(x: 280, y: 200)]),
+            "short dash": Self.stroke([.init(x: 100, y: 100), .init(x: 115, y: 100)], wobble: 0),
+            "bow tie": Self.loop([.init(x: 100, y: 100), .init(x: 320, y: 300), .init(x: 320, y: 100), .init(x: 100, y: 300)]),
+            "hexagon on end": Self.loop([.init(x: 200, y: 100), .init(x: 290, y: 150), .init(x: 290, y: 250),
+                                         .init(x: 200, y: 300), .init(x: 110, y: 250), .init(x: 110, y: 150)]),
+            "right triangle": Self.loop([.init(x: 100, y: 100), .init(x: 300, y: 300), .init(x: 100, y: 300)])
+        ]
+        for (name, path) in strokes {
+            // A hexagon is round enough to stay the oval it was before.
+            let snap = RecordingInkPath.snappedShape(path)
+            if name == "hexagon on end" { #expect(snap?.kind == .ellipse) } else { #expect(snap == nil, "\(name)") }
+        }
     }
 }

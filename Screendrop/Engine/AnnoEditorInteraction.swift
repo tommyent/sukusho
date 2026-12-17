@@ -153,25 +153,44 @@ extension AnnoEditor {
         }
     }
 
-    /// The pointer has rested mid-stroke: a loop that reads as an oval or a box becomes one,
-    /// under the stroke's own undo mark.
+    /// The pointer has rested mid-stroke: a stroke that reads as a line, an arrow or a shape
+    /// becomes one, under the stroke's own undo mark.
     private func pointerPaused() {
         guard case let .drawing(id, _) = interaction,
               var shape = document.shape(id), let draw = shape.drawProps,
-              let snap = RecordingInkPath.snappedShape(draw.points.map { CGPoint(x: $0.x, y: $0.y) })
+              let snap = RecordingInkPath.snappedShape(draw.points.map { CGPoint(x: $0.x, y: $0.y) },
+                                                       minimum: pageDistance(forScreen: 24))
         else { return }
-        var props = GeoProps()
-        props.geo = snap.kind
-        props.w = snap.rect.width
-        props.h = snap.rect.height
-        props.swatch = draw.swatch
-        props.strokeWidth = draw.strokeWidth
-        // Hand-drawn follows the user's style as for a dragged shape; never filled, which would
-        // cover what was circled.
-        props.dash = currentDash
-        shape.x += snap.rect.minX
-        shape.y += snap.rect.minY
-        shape.kind = .geo(props)
+        // Hand-drawn follows the user's style, as for a dragged shape.
+        switch snap {
+        case let .shape(kind, rect, rotation):
+            var props = GeoProps()
+            props.geo = kind
+            props.w = rect.width
+            props.h = rect.height
+            props.swatch = draw.swatch
+            props.strokeWidth = draw.strokeWidth
+            // Never filled, which would cover what was circled.
+            props.dash = currentDash
+            // The shape turns about its origin, so find the origin that keeps the center.
+            let half = Vec.rot(Vec(rect.width / 2, rect.height / 2), rotation)
+            shape.x += rect.midX - half.x
+            shape.y += rect.midY - half.y
+            shape.rotation = rotation
+            shape.kind = .geo(props)
+        case let .line(from, to, arrow):
+            var props = ArrowProps()
+            props.swatch = draw.swatch
+            props.strokeWidth = draw.strokeWidth
+            props.dash = currentDash
+            props.arrowheadStart = .none
+            props.arrowheadEnd = !arrow ? .none : currentArrowheadEnd == .none ? .arrow : currentArrowheadEnd
+            props.start = Vec(0, 0)
+            props.end = Vec(to.x - from.x, to.y - from.y)
+            shape.x += from.x
+            shape.y += from.y
+            shape.kind = .arrow(props)
+        }
         document.update(id) { $0 = shape }
         setSnapGuides([])
         setInteraction(.snapped(id: id))

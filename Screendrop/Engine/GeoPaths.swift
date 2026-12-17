@@ -3,10 +3,28 @@ import Foundation
 
 /// The path for each geo shape, ported from the drawing-app's `Paths/GeoPaths.swift`.
 ///
-/// Screendrop only draws rectangles and ellipses, so the polygon/star/cloud family is left behind;
-/// what matters is that the path is built once here and used for stroking, filling and flattening
+/// Screendrop draws rectangles, ellipses, triangles and stars; what matters is that the path is built once here and used for stroking, filling and flattening
 /// to hit-test vertices, so those three can never disagree about where an edge is.
 enum GeoPaths {
+    /// The corners of a triangle or a five-point star in a unit box, clockwise from the top. The
+    /// pause snap matches strokes against the same ones.
+    nonisolated static func corners(of kind: GeoKind) -> [CGPoint] {
+        switch kind {
+        case .triangle:
+            return [CGPoint(x: 0.5, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)]
+        case .star:
+            // A pentagram's proportions; the box holds the outer tips, not the circle around them.
+            let halfWidth = sin(2 * Double.pi / 5), below = cos(Double.pi / 5)
+            return (0..<10).map { i in
+                let angle = (Double(i) / 5 - 0.5) * .pi, radius = i.isMultiple(of: 2) ? 1.0 : 0.382
+                return CGPoint(x: (radius * cos(angle) + halfWidth) / (2 * halfWidth),
+                               y: (radius * sin(angle) + 1) / (1 + below))
+            }
+        case .rectangle, .ellipse:
+            return [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)]
+        }
+    }
+
     static func path(for props: GeoProps) -> PathBuilder {
         let w = Swift.max(1, props.w)
         let h = Swift.max(1, props.h)
@@ -40,6 +58,12 @@ enum GeoPaths {
             let path = PathBuilder().move(to: Vec(0, cy))
             path.arc(rx: cx, ry: cy, largeArc: false, sweep: true, xAxisRotation: 0, to: Vec(w, cy))
             path.arc(rx: cx, ry: cy, largeArc: false, sweep: true, xAxisRotation: 0, to: Vec(0, cy))
+            return path.close()
+
+        case .triangle, .star:
+            let points = corners(of: props.geo).map { Vec($0.x * w, $0.y * h) }
+            let path = PathBuilder().move(to: points[0])
+            for point in points.dropFirst() { path.line(to: point) }
             return path.close()
         }
     }
@@ -90,29 +114,41 @@ enum MarkerPaths {
     /// A rectangle in one stroke: corners placed a touch off, sides bowing, corners rounded (at
     /// least by the shape's own radius), and the end running a little past the start.
     static func rectangle(_ props: GeoProps, seed: String) -> CGPath {
+        let short = Swift.max(1, Swift.min(props.w, props.h))
+        let round = Swift.max(Swift.min(props.cornerRadius, short / 2), Swift.min(props.strokeWidth * 0.8, short / 6))
+        return loop(props, round: round, seed: seed + "rect")
+    }
+
+    /// A triangle or a star in the same stroke, its points kept sharper.
+    static func polygon(_ props: GeoProps, seed: String) -> CGPath {
+        let short = Swift.max(1, Swift.min(props.w, props.h))
+        return loop(props, round: Swift.min(props.strokeWidth * 0.5, short / 14), seed: seed + props.geo.rawValue)
+    }
+
+    private static func loop(_ props: GeoProps, round: Double, seed: String) -> CGPath {
         let w = Swift.max(1, props.w), h = Swift.max(1, props.h), sw = props.strokeWidth
         let short = Swift.min(w, h)
-        let random = makeRng(seed + "rect")
+        let random = makeRng(seed)
         let jitter = Swift.min(sw * 0.6, short * 0.03)
-        let corners = [Vec(0, 0), Vec(w, 0), Vec(w, h), Vec(0, h)]
-            .map { Vec($0.x + random() * jitter, $0.y + random() * jitter) }
-        let round = Swift.max(Swift.min(props.cornerRadius, short / 2), Swift.min(sw * 0.8, short / 6))
+        let corners = GeoPaths.corners(of: props.geo)
+            .map { Vec($0.x * w + random() * jitter, $0.y * h + random() * jitter) }
+        let n = corners.count
 
-        func direction(_ i: Int) -> Vec { Vec.sub(corners[(i + 1) % 4], corners[i]).uni }
+        func direction(_ i: Int) -> Vec { Vec.sub(corners[(i + 1) % n], corners[i]).uni }
         let first = Vec.add(corners[0], Vec.mul(direction(0), round))
         let path = CGMutablePath()
         path.move(to: first.cgPoint)
-        for i in 0..<4 {
-            let a = corners[i], b = corners[(i + 1) % 4], dir = direction(i)
+        for i in 0..<n {
+            let a = corners[i], b = corners[(i + 1) % n], dir = direction(i)
             let sideStart = Vec.add(a, Vec.mul(dir, round)), sideEnd = Vec.sub(b, Vec.mul(dir, round))
             let bow = random() * Swift.min(Vec.dist(a, b) * 0.03, sw * 1.5)
             addQuadratic(to: path, from: sideStart, control: bowControl(from: sideStart, to: sideEnd, bow: bow), to: sideEnd)
             // Round through the true corner into the next side.
-            path.addQuadCurve(to: Vec.add(b, Vec.mul(direction((i + 1) % 4), round)).cgPoint, control: b.cgPoint)
+            path.addQuadCurve(to: Vec.add(b, Vec.mul(direction((i + 1) % n), round)).cgPoint, control: b.cgPoint)
         }
-        // A marker closing a box runs on past where it started, drifting a little outside the
-        // line (`per` of the top side points up, out of the box), never into it.
-        let overlap = Swift.min(sw * 3, w * 0.12)
+        // A marker closing a shape runs on past where it started, drifting a little outside the
+        // line (`per` of the first side points out of it), never into it.
+        let overlap = Swift.min(sw * 3, (props.geo == .rectangle ? w : Vec.dist(corners[0], corners[1])) * 0.12)
         let drift = (0.5 + 0.5 * abs(random())) * Swift.min(sw * 0.7, short * 0.03)
         path.addLine(to: Vec.add(Vec.add(first, Vec.mul(direction(0), overlap)), Vec.mul(direction(0).per, drift)).cgPoint)
         return path

@@ -37,6 +37,8 @@ enum AnnoFillStyle: String, CaseIterable, Codable {
 enum GeoKind: String, CaseIterable, Codable {
     case rectangle
     case ellipse
+    case triangle
+    case star
 }
 
 // MARK: - Props
@@ -420,9 +422,10 @@ struct AnnoShape: Codable, Equatable, Identifiable {
         switch kind {
         case let .geo(p):
             switch (p.geo, p.fill) {
-            case (.rectangle, .none): .rectangle
-            case (.rectangle, .solid): .filledRectangle
             case (.ellipse, _): .ellipse
+            // Triangles and stars have no tool; they take the rectangle's options.
+            case (_, .none): .rectangle
+            case (_, .solid): .filledRectangle
             }
         case let .draw(props): props.isHighlighter == true ? .highlighter : .freehand
         case let .arrow(p):
