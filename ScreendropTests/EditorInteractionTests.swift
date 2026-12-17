@@ -82,9 +82,15 @@ struct EditorInteractionTests {
         await engine.snapTask?.value
         #expect(engine.shapes[0].geoProps != nil)
         engine.snapPause = .seconds(60)
+        // A lifting finger's nudge keeps the shape; moving clearly on brings the stroke back.
+        let rest = engine.snapRestPoint
+        engine.pointerMove(pointer(rest.x + 11, rest.y))
+        #expect(engine.shapes[0].geoProps != nil)
+        engine.pointerMove(pointer(rest.x + 13, rest.y))
+        #expect(engine.shapes[0].drawProps?.points.count == held.count + 1)
         engine.pointerMove(pointer(400, 300))
         let points = engine.shapes[0].drawProps?.points ?? []
-        #expect(engine.shapes.count == 1 && points.count == held.count + 1 && Array(points.dropLast()) == held)
+        #expect(engine.shapes.count == 1 && points.count == held.count + 2 && Array(points.dropLast(2)) == held)
         engine.pointerUp(pointer(400, 300))
         #expect(engine.shapes[0].drawProps != nil)
         engine.undo()

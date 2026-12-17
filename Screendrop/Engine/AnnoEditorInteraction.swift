@@ -272,10 +272,11 @@ extension AnnoEditor {
 
     func pointerMove(_ pointer: PointerInfo) {
         setSnapGuides([])
-        // A snap is provisional while the button is down: past a resting hand's jitter, the
-        // stroke comes back and drawing carries on, so a pause at a corner ends nothing.
+        // A snap is provisional while the button is down: when the pointer moves clearly on, the
+        // stroke comes back and drawing carries on, so a pause at a corner ends nothing. Further
+        // than a rest allows, so the nudge of a lifting finger keeps the shape.
         if case let .snapped(id, origin, stroke) = interaction {
-            guard !Vec.distMin(snapRestPoint, pointer.screenPoint, 4) else { return }
+            guard !Vec.distMin(snapRestPoint, pointer.screenPoint, 12) else { return }
             document.update(id) { $0 = stroke }
             setInteraction(.drawing(id: id, origin: origin))
         }
