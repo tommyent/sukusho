@@ -12,15 +12,25 @@ struct IOSurfaceLayerView: NSViewRepresentable {
     /// When false, participates in window visibility/occlusion tracking without assigning `layer.contents`
     /// (used when SwiftUI `Image` renders a blurred or derived view backed by `surface`).
     var drawsContents = true
+    /// A color the view lays over the surface itself (the wallpaper's Dim). As a SwiftUI overlay it came and went:
+    /// SwiftUI draws a plain fill into a layer of its own beside this view's, and AppKit put this view's layer back
+    /// over it whenever the window's views were rearranged, until SwiftUI next laid its layers out.
+    var dimming: Dimming? = nil
+
+    struct Dimming: Equatable {
+        /// May be a color that differs in light and dark; the view reads it in its own appearance.
+        var color: NSColor
+        var opacity: Double
+    }
 
     func makeNSView(context: Context) -> SurfaceView {
         let view = SurfaceView()
-        view.show(surface, gravity: gravity, drawsContents: drawsContents)
+        view.show(surface, gravity: gravity, drawsContents: drawsContents, dimming: dimming)
         return view
     }
 
     func updateNSView(_ view: SurfaceView, context: Context) {
-        view.show(surface, gravity: gravity, drawsContents: drawsContents)
+        view.show(surface, gravity: gravity, drawsContents: drawsContents, dimming: dimming)
     }
 
     static func dismantleNSView(_ view: SurfaceView, coordinator: ()) {
@@ -30,6 +40,9 @@ struct IOSurfaceLayerView: NSViewRepresentable {
     final class SurfaceView: NSView {
         private let holder = SurfaceHolder()
         private var drawsContents = true
+        private var dimming: Dimming?
+        /// A subview, so it is over the layer's contents whatever order the window's other layers are in.
+        private(set) var dimView: NSView?
         private var observers: [NSObjectProtocol] = []
         /// Runs only while AppKit calls the window visible but other windows cover all of it (`WindowCoverage`):
         /// nothing tells the app when they move away, so it looks again each second.
@@ -66,8 +79,13 @@ struct IOSurfaceLayerView: NSViewRepresentable {
             layer.contents = holder.surface?.surface
         }
 
-        func show(_ newSurface: PurgeableIOSurface?, gravity: CALayerContentsGravity, drawsContents: Bool = true) {
+        func show(_ newSurface: PurgeableIOSurface?, gravity: CALayerContentsGravity, drawsContents: Bool = true,
+                  dimming: Dimming? = nil) {
             if layer?.contentsGravity != gravity { layer?.contentsGravity = gravity }
+            if self.dimming != dimming {
+                self.dimming = dimming
+                applyDimming()
+            }
             let drawChanged = self.drawsContents != drawsContents
             self.drawsContents = drawsContents
             guard newSurface !== holder.surface || drawChanged else { return }
@@ -75,6 +93,31 @@ struct IOSurfaceLayerView: NSViewRepresentable {
             // Counted as visible first, so a purged surface is refilled before the layer reads it.
             updateVisibility()
             applyContents()
+        }
+
+        private func applyDimming() {
+            guard let dimming, dimming.opacity > 0 else {
+                dimView?.isHidden = true
+                return
+            }
+            let view = dimView ?? {
+                let view = NSView(frame: bounds)
+                view.wantsLayer = true
+                view.autoresizingMask = [.width, .height]
+                addSubview(view)
+                dimView = view
+                return view
+            }()
+            view.isHidden = false
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                let color = dimming.color.cgColor
+                view.layer?.backgroundColor = color.copy(alpha: color.alpha * dimming.opacity)
+            }
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            applyDimming()
         }
 
         override func viewDidMoveToWindow() {

@@ -51,4 +51,47 @@ struct IOSurfaceLayerViewTests {
         view.show(nil, gravity: .resize, drawsContents: false)
         #expect(shown() == nil)
     }
+
+    /// The wallpaper's Dim was a SwiftUI overlay on this view, and on screen it came and went with the order of the
+    /// window's layers (two seconds after the editor opened the photo was undimmed, and a later click dimmed it
+    /// again). The view lays it over the photo itself, as a subview that covers it.
+    @Test func theViewLaysTheDimOverItsOwnSurface() throws {
+        _ = NSApplication.shared
+        let view = IOSurfaceLayerView.SurfaceView(frame: NSRect(x: 0, y: 0, width: 120, height: 80))
+        let photo = try surface(width: 12, height: 8)
+        let ground = NSColor(srgbRed: 0.2, green: 0.4, blue: 0.6, alpha: 1)
+        func dimColor() -> [CGFloat]? {
+            guard let dim = view.dimView, !dim.isHidden else { return nil }
+            return dim.layer?.backgroundColor?.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent,
+                                                         options: nil)?.components?.map { ($0 * 100).rounded() / 100 }
+        }
+
+        view.show(photo, gravity: .resizeAspectFill)
+        #expect(dimColor() == nil, "no Dim was asked for")
+
+        view.show(photo, gravity: .resizeAspectFill, dimming: .init(color: ground, opacity: 0.5))
+        #expect(dimColor() == [0.2, 0.4, 0.6, 0.5])
+        #expect(view.subviews.last === view.dimView)
+        #expect(view.dimView?.frame == view.bounds)
+        #expect(view.layer?.contents as AnyObject? === photo.surface, "the photo is still shown under it")
+
+        // The window is resized: the Dim still covers the photo.
+        view.setFrameSize(NSSize(width: 300, height: 200))
+        #expect(view.dimView?.frame == NSRect(x: 0, y: 0, width: 300, height: 200))
+
+        // The slider moves with the same photo up.
+        view.show(photo, gravity: .resizeAspectFill, dimming: .init(color: ground, opacity: 0.8))
+        #expect(dimColor() == [0.2, 0.4, 0.6, 0.8])
+        // A ground that is itself see-through keeps its own share.
+        view.show(photo, gravity: .resizeAspectFill, dimming: .init(color: ground.withAlphaComponent(0.5), opacity: 0.5))
+        #expect(dimColor() == [0.2, 0.4, 0.6, 0.25])
+
+        view.show(photo, gravity: .resizeAspectFill, dimming: .init(color: ground, opacity: 0))
+        #expect(dimColor() == nil, "Dim at zero draws nothing")
+        view.show(photo, gravity: .resizeAspectFill, dimming: .init(color: ground, opacity: 0.3))
+        #expect(dimColor() == [0.2, 0.4, 0.6, 0.3])
+        #expect(view.subviews.count == 1)
+        // Never in the way of the pointer.
+        #expect(view.hitTest(NSPoint(x: 10, y: 10)) == nil)
+    }
 }
