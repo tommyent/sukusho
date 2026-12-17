@@ -304,6 +304,7 @@ final class HotkeyManager {
             if let old = hotKeyRefs.removeValue(forKey: action) { UnregisterEventHotKey(old.ref) }
             CaptureHotkeyPreferences.saveShortcut(nil, for: action)
             registrationErrors[action] = nil
+            capturesHeldElsewhere.remove(action)
             stopWatchingTap(for: action)
             syncWindowHotkeys(excluding: activeCaptureClaims())
             return
