@@ -767,7 +767,7 @@ final class AnnotationEditorModel {
         }
         engine.pointerDown(info)
         selectedTool = engine.tool
-        syncStyleFromSelection()
+        syncStyleFromSelection(includingFill: engine.choseSelection)
     }
 
     func updateInteraction(to location: CGPoint, imageFrame: CGRect, boundaryFrame: CGRect) {
@@ -788,7 +788,7 @@ final class AnnotationEditorModel {
         let snapped = if case .snapped = engine.interaction { true } else { false }
         engine.pointerUp(pointer(at: location))
         selectedTool = engine.tool
-        if !snapped { syncStyleFromSelection() }
+        if !snapped { syncStyleFromSelection(includingFill: engine.choseSelection) }
     }
 
     func hoveredAnnotation(at location: CGPoint, imageFrame: CGRect, boundaryFrame: CGRect) -> AnnoShape? {
@@ -976,7 +976,7 @@ final class AnnotationEditorModel {
     }
 
     /// Pull the inspector's values from whatever is selected, so selecting a shape shows its style.
-    private func syncStyleFromSelection() {
+    private func syncStyleFromSelection(includingFill: Bool = true) {
         guard let shape = engine.selectedShapes.first else { return }
         if shape.tool.supportsHandDrawnStyle, let dash = shape.geoProps?.dash ?? shape.arrowProps?.dash {
             handDrawn = dash == .draw
@@ -988,7 +988,8 @@ final class AnnotationEditorModel {
             magnifierShape = props.shape ?? .roundedSquare
             engine.currentMagnifierShape = magnifierShape
         }
-        if case let .geo(props) = shape.kind {
+        // Not on a move or resize: a snapped outline would turn Fill from Solid to Outline.
+        if includingFill, case let .geo(props) = shape.kind {
             geoFill = props.fill
             engine.currentGeoFill = props.fill
         }

@@ -47,6 +47,30 @@ struct EditorInteractionTests {
         #expect(engine.shapes.isEmpty)
     }
 
+    /// The inspector copies a shape's fill into the user's setting only for a selection the user
+    /// chose, so moving a snapped outline leaves Fill set to Solid alone.
+    @Test static func onlyAChosenSelectionHandsItsFillToTheSettings() async {
+        let engine = editor()
+        engine.replaceDocument(shapes: [])
+        engine.tool = .freehand
+        engine.snapPause = .zero
+        drawLoop(engine)
+        await engine.snapTask?.value
+        let end = RecordingInkTests.handDrawnBox.last!
+        engine.pointerUp(pointer(end.x, end.y))
+        #expect(!engine.choseSelection)
+        // Move the snapped shape by its stroke, still selected.
+        engine.pointerDown(pointer(100, 170))
+        #expect(!engine.choseSelection)
+        engine.pointerMove(pointer(130, 190))
+        engine.pointerUp(pointer(130, 190))
+        #expect(!engine.choseSelection)
+        // Deselecting and clicking it again is choosing it.
+        engine.selectedIds = []
+        engine.pointerDown(pointer(130, 190))
+        #expect(engine.choseSelection)
+    }
+
     @Test static func quickFreehandLoopStaysFreehand() async {
         let engine = editor()
         engine.replaceDocument(shapes: [])

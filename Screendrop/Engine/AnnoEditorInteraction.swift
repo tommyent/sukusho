@@ -7,6 +7,8 @@ extension AnnoEditor {
     // MARK: - Down
 
     func pointerDown(_ pointer: PointerInfo) {
+        let selected = selectedIds
+        defer { choseSelection = selectedIds != selected }
         setSnapGuides([])
         setHoveredShape(nil)
         // A press outside the active text box commits it. On empty canvas (or with Command held),
@@ -284,6 +286,9 @@ extension AnnoEditor {
     // MARK: - Up
 
     func pointerUp(_ pointer: PointerInfo) {
+        let selected = selectedIds
+        let snapped = if case .snapped = interaction { true } else { false }
+        defer { choseSelection = !snapped && selectedIds != selected }
         switch interaction {
         case let .creatingMagnifier(id, _), let .snapped(id):
             selectedIds = [id]

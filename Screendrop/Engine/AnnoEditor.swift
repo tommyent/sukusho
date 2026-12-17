@@ -174,6 +174,9 @@ final class AnnoEditor {
 
     private(set) var interaction: AnnoInteraction = .idle
     /// How long the pointer rests before a Freehand loop snaps; tests shorten it.
+    /// Whether the last press or release chose a different selection. A snapped stroke selecting
+    /// its own shape is not a choice.
+    var choseSelection = false
     var snapPause: Duration = .milliseconds(500)
     var snapTask: Task<Void, Never>?
     var snapRestPoint = Vec(0, 0)
