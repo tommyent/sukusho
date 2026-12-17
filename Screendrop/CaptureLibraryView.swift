@@ -150,6 +150,8 @@ struct CaptureLibraryView: View {
         .onAppear {
             AppActivationPolicy.enter()
             model.sortOrder = savedSort
+            // A Library window opened again after it was closed: the window became key before this view was in it.
+            history.adoptRowlessScreenshots()
             model.refresh()
             cloud.refresh()
             comments.refresh()

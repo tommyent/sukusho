@@ -527,9 +527,8 @@ final class ScreenshotHistoryStore {
     /// Undo of a Library Trash: the rows of captures whose files came back, as they were, their stars included, since
     /// the marks file is written from the rows.
     func restoreTrashedItems(_ rows: [ScreenshotHistoryItem]) {
-        let restored = rows.filter { row in !items.contains { $0.id == row.id } }
-        guard !restored.isEmpty else { return }
-        items = (items + restored).sorted { $0.createdAt > $1.createdAt }
+        guard let restored = TrashedRows.restored(rows, into: items) else { return }
+        items = restored
         saveMetadata()
     }
 
@@ -578,7 +577,9 @@ final class ScreenshotHistoryStore {
     /// main thread; the rows are made here, against the rows and reservations as they are by then, so a capture
     /// on its way in is never listed twice. Runs at launch, on the Library's refresh and when its window comes forward.
     func adoptRowlessScreenshots() {
-        guard adoption == nil else { return }
+        // While history.json can't be read whole it isn't written either: every file whose row this build can't read
+        // would get a stand-in under another id on each launch, and the index would fill with rows that never last.
+        guard adoption == nil, isFullyLoaded else { return }
         let directory = Self.historyDirectory
         let known = Set(items.map(\.fileName))
         adoption = Task {
@@ -586,6 +587,7 @@ final class ScreenshotHistoryStore {
             let found = await Task.detached(priority: .utility) {
                 RowlessScreenshots.find(in: directory, known: known, now: Date())
             }.value
+            guard !found.isEmpty, isFullyLoaded else { return }
             let listed = Set(items.map(\.fileName))
             let rows = found.filter { file in
                 let url = directory.appendingPathComponent(file.fileName)

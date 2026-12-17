@@ -60,4 +60,27 @@ struct RowlessScreenshotTests {
         // A folder that isn't there yet (a fresh install) is not an error.
         #expect(RowlessScreenshots.find(in: folder.appendingPathComponent("missing"), known: [], now: now).isEmpty)
     }
+
+    /// Deleted in the Library, put back in Finder (which gives the file a stand-in row), then Undo Move to Trash:
+    /// one card, the one with the screenshot's title, not two for the same file.
+    @MainActor @Test func undoingADeleteAfterPutBackLeavesOneRowForTheFile() throws {
+        let taken = Date(timeIntervalSince1970: 1_800_000_000)
+        func row(_ name: String, title: String? = nil, at date: Date) -> ScreenshotHistoryItem {
+            var row = ScreenshotHistoryItem(id: UUID(), createdAt: date, updatedAt: date, fileName: name,
+                                            pixelWidth: 40, pixelHeight: 30, hasEdits: false)
+            row.displayName = title
+            return row
+        }
+        let other = row("other.png", at: taken + 60)
+        let original = row("shot.png", title: "Invoice", at: taken)
+        let alsoDeleted = row("second.png", at: taken - 60)
+        let standIn = row("shot.png", at: taken)
+
+        let after = try #require(TrashedRows.restored([original, alsoDeleted], into: [other, standIn]))
+        #expect(after.map(\.fileName) == ["other.png", "shot.png", "second.png"])
+        #expect(after.first { $0.fileName == "shot.png" }?.id == original.id)
+        #expect(after.first { $0.fileName == "shot.png" }?.displayName == "Invoice")
+        // Nothing to do when the rows are all there.
+        #expect(TrashedRows.restored([original], into: after) == nil)
+    }
 }
