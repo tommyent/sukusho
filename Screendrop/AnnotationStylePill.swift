@@ -54,7 +54,7 @@ struct AnnotationStylePillButton: View {
                         TaperedSlider(
                             title: "Line width",
                             value: model.strokeWidth,
-                            stops: AnnotationSizeStops.lineWidths,
+                            stops: model.strokeWidthStops,
                             onEditing: model.setInspectorEditing
                         ) { model.setStrokeWidth($0) }
                     }

@@ -27,6 +27,18 @@ enum AnnotationTextMetrics {
 
 enum AnnotationSizeStops {
     static let lineWidths: [CGFloat] = [1, 2, 3, 4, 6, 8, 12, 16]
+    static let highlighterWidths: [CGFloat] = [4, 6, 8, 10, 12, 16, 24, 32]
+    static let defaultHighlighterWidth: CGFloat = 16
+
+    /// Highlighter strokes use wider stops when the slider styles the highlighter tool
+    /// or a selection of highlighter strokes; every other tool keeps `lineWidths`.
+    static func lineWidths(selectedTools: [AnnotationTool], armedTool: AnnotationTool) -> [CGFloat] {
+        let stroked = selectedTools.filter(\.supportsStrokeStyle)
+        if !stroked.isEmpty {
+            return stroked.allSatisfy { $0 == .highlighter } ? highlighterWidths : lineWidths
+        }
+        return armedTool == .highlighter ? highlighterWidths : lineWidths
+    }
 
     static func value(at fraction: CGFloat, in stops: [CGFloat]) -> CGFloat {
         guard stops.count > 1 else { return stops.first ?? 0 }

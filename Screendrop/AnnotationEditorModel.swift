@@ -83,7 +83,8 @@ final class AnnotationEditorModel {
     var selectedSwatch: AnnotationSwatch = .red
     var strokeWidth: CGFloat = 4
     private var penStyle = (swatch: AnnotationSwatch.red, width: CGFloat(4))
-    private var highlighterStyle = (swatch: AnnotationStylePreset.defaultHighlighterSwatch, width: CGFloat(16))
+    private var highlighterStyle = (swatch: AnnotationStylePreset.defaultHighlighterSwatch,
+                                    width: AnnotationSizeStops.defaultHighlighterWidth)
     /// Selection can display a marker's style while Select (or another tool) remains armed.
     private var isHighlighterStyle = false
     var geoFill: AnnoFillStyle = .none
@@ -253,6 +254,9 @@ final class AnnotationEditorModel {
 
     var isColorStyleAvailable: Bool { isStyleAvailable { $0.supportsColorStyle } }
     var isStrokeStyleAvailable: Bool { isStyleAvailable { $0.supportsStrokeStyle } }
+    var strokeWidthStops: [CGFloat] {
+        AnnotationSizeStops.lineWidths(selectedTools: engine.selectedShapes.map(\.tool), armedTool: selectedTool)
+    }
     var isHandDrawnStyleAvailable: Bool { isStyleAvailable { $0.supportsHandDrawnStyle } }
     var isRedactionStyleAvailable: Bool { isStyleAvailable { $0.supportsRedactionDensityStyle } }
     var isFillStyleAvailable: Bool {
@@ -1207,7 +1211,7 @@ final class AnnotationEditorModel {
         strokeWidth = CGFloat(preset.strokeWidth)
         penStyle = (selectedSwatch, strokeWidth)
         highlighterStyle = (preset.highlighterSwatch?.annotationSwatch ?? AnnotationStylePreset.defaultHighlighterSwatch,
-                            CGFloat(preset.highlighterStrokeWidth ?? 16))
+                            CGFloat(preset.highlighterStrokeWidth ?? Double(AnnotationSizeStops.defaultHighlighterWidth)))
         isHighlighterStyle = false
         geoFill = preset.geoFill
         handDrawn = preset.handDrawn ?? false
