@@ -10,7 +10,7 @@ import SwiftUI
         for scheme in [ColorScheme.light, .dark] {
             let name = scheme == .dark ? "dark" : "light"
             try render(ChromeFixture(scheme: scheme), "chrome-\(name)", to: out, scheme: scheme)
-            for width in [140, 220, 320] as [CGFloat] {
+            for width in [190, 220, 320] as [CGFloat] {
                 try render(LibraryGridCardPreview(width: width, scheme: scheme), "cards-\(Int(width))-\(name)", to: out, scheme: scheme)
             }
         }

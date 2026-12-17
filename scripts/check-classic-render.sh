@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Classic draws byte for byte as it did at BASE (1.5.0's look): check-classic-render.swift's fixture (every chrome
-# colour Classic holds, the workspace ground, list rows, marks, and the grid card previews at 140, 220 and 320 pt in
+# colour Classic holds, the workspace ground, list rows, marks, and the grid card previews at 190, 220 and 320 pt in
 # four states), rendered with the sources at BASE and with today's, must give identical RGBA bytes, light and dark,
 # at 1x and 2x. ImageRenderer can't draw materials or system controls, so the toolbar, sidebar list and Settings'
 # forms aren't in it. A deliberate change to Classic's look moves BASE to the commit that made it.

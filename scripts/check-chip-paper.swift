@@ -1,6 +1,6 @@
 // Chip's paper grain stays on the paper: built by check-chip-paper.sh with the app's sources and run twice, with the
 // grain tile beside the binary and without it (the app then draws none). Real cards whose picture is one flat colour,
-// in Chip and Classic, light and dark, at 140, 220 and 320 pt, rendered at 2x:
+// in Chip and Classic, light and dark, at 190, 220 and 320 pt, rendered at 2x:
 // - Chip: the picture's pixels are the same in both runs (no grain on a capture), and the strip under it and the
 //   margin round it (its inset) differ.
 // - Classic: every pixel is the same in both runs (no paper).
@@ -13,7 +13,7 @@ import SwiftUI
 
 @main enum CheckChipPaper {
     static let themes = ["chip-light", "chip-dark", "classic-light", "classic-dark"]
-    static let widths: [CGFloat] = [140, 220, 320]
+    static let widths: [CGFloat] = [190, 220, 320]
 
     @MainActor static func main() throws {
         let a = CommandLine.arguments

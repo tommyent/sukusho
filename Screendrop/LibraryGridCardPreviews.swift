@@ -104,8 +104,8 @@ struct LibraryGridCardPreview: View {
     }
 }
 
-#Preview("Card 140 dark", traits: .sizeThatFitsLayout) { LibraryGridCardPreview(width: 140, scheme: .dark) }
-#Preview("Card 140 light", traits: .sizeThatFitsLayout) { LibraryGridCardPreview(width: 140, scheme: .light) }
+#Preview("Card 190 dark", traits: .sizeThatFitsLayout) { LibraryGridCardPreview(width: 190, scheme: .dark) }
+#Preview("Card 190 light", traits: .sizeThatFitsLayout) { LibraryGridCardPreview(width: 190, scheme: .light) }
 #Preview("Card 220 dark", traits: .sizeThatFitsLayout) { LibraryGridCardPreview(width: 220, scheme: .dark) }
 #Preview("Card 220 light", traits: .sizeThatFitsLayout) { LibraryGridCardPreview(width: 220, scheme: .light) }
 #Preview("Card 320 dark", traits: .sizeThatFitsLayout) { LibraryGridCardPreview(width: 320, scheme: .dark) }
