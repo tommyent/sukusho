@@ -283,6 +283,10 @@ extension AnnoEditor {
                Vec.distMin(props.start, props.end, 4) {
                 // Too short to be an arrow.
                 document.delete([id])
+            } else if document.shape(id)?.arrowProps?.isHighlighter == true {
+                // Leave a newly drawn highlighter band unselected so its endpoint handles don't
+                // intercept the next row; Select still picks and edits it.
+                selectedIds.removeAll()
             } else {
                 selectedIds = [id]
             }
