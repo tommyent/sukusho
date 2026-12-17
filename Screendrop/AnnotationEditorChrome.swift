@@ -177,12 +177,12 @@ private struct WindowPicture: View {
     }
 
     var body: some View {
-        let ground = theme.ground.workspace.color
+        let ground = theme.ground.workspace
         ZStack {
-            Rectangle().fill(ground)
+            Rectangle().fill(ground.color)
             if let picture {
                 WorkspaceWallpaper(url: picture.url, version: picture.version, blur: choice.wallpaperBlurRadius,
-                                   dimming: ground.opacity(WorkspaceBackground.dimOpacity(choice.dim)),
+                                   ground: ground, dim: WorkspaceBackground.dimOpacity(choice.dim),
                                    compactPointSize: compactPointSize)
             }
         }
@@ -628,7 +628,9 @@ private struct WorkspaceWallpaper: View {
     var version = ""
     /// In points; 0 draws the photo sharp.
     let blur: CGFloat
-    let dimming: Color
+    /// The Dim: the theme's workspace ground at this opacity, over the photo.
+    let ground: ThemeColor
+    let dim: Double
     var compactPointSize: CGSize? = nil
     private var blurred: Bool { blur >= 8 }
 
@@ -650,10 +652,11 @@ private struct WorkspaceWallpaper: View {
         GeometryReader { proxy in
             Group {
                 if blur == 0, let surface, surface.isDisplayable {
-                    IOSurfaceLayerView(surface: surface, gravity: .resizeAspectFill)
+                    // The layer view lays the Dim over the photo itself; see `IOSurfaceLayerView.dimming`.
+                    IOSurfaceLayerView(surface: surface, gravity: .resizeAspectFill,
+                                       dimming: .init(color: ground.nsColor, opacity: dim))
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .clipped()
-                        .overlay(dimming)
                 } else if let image {
                     // SwiftUI's blur needs its own rendering of the image; a blurred decode is a quarter the size.
                     // Keep `surface` counted as visible while shown (e.g. `0 < blur < 8` shares the sharp surface).
@@ -663,7 +666,7 @@ private struct WorkspaceWallpaper: View {
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .clipped()
                         .blur(radius: blur, opaque: true)
-                        .overlay(dimming)
+                        .overlay(ground.color.opacity(dim))
                         .background {
                             if let surface {
                                 IOSurfaceLayerView(surface: surface, drawsContents: false)
