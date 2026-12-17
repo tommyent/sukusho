@@ -8,6 +8,7 @@
 import AppKit
 import Observation
 import Carbon.HIToolbox
+import OSLog
 
 /// Registers system-wide global keyboard shortcuts for capture actions.
 @Observable
@@ -39,6 +40,7 @@ final class HotkeyManager {
     @ObservationIgnored private var modifierTapsStopped = false
     /// Capture actions whose key another app holds (`registerCarbonHotKey`).
     @ObservationIgnored private var capturesHeldElsewhere: Set<CaptureHotkeyAction> = []
+    @ObservationIgnored private let logger = Logger(subsystem: "com.tommyent.Sukusho", category: "Hotkeys")
     /// Switching to Sukusho checks these keys again, so Settings stops naming them once the other app lets go.
     private var keysHeldElsewhere: Bool {
         !capturesHeldElsewhere.isEmpty || windowHotkeyStatuses.values.contains(.heldElsewhere)
@@ -407,7 +409,7 @@ final class HotkeyManager {
             if first.status == noErr, let ref = first.ref { return (ref, false) }
             guard first.status == eventHotKeyExistsErr else { return nil }
             heldElsewhere = true
-            NSLog("[Sukusho] %@ is held by another app, which gets every press of it", shortcut.displayString)
+            logger.notice("\(shortcut.displayString, privacy: .public) is held by another app, which gets every press of it")
         }
         let shared = register(0)
         guard shared.status == noErr, let ref = shared.ref else { return nil }
