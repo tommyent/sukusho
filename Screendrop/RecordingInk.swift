@@ -314,24 +314,74 @@ nonisolated enum RecordingInkPath {
         return abs(twiceArea) >= box.width * box.height * 0.65
     }
 
-    /// The annotator's pause snap: a closed loop that runs along the oval or the box filling its
-    /// bounds. Stricter than `fitsOval`, which only asks for closure and area.
-    static func snappedShape(_ points: [CGPoint]) -> GeoKind? {
-        guard fitsOval(points) else { return nil }
+    /// The annotator's pause snap: the box or the oval a closed loop draws, and where it goes.
+    /// Stricter than `fitsOval`, which only asks for closure and area. Its limits are set on
+    /// synthetic loops.
+    static func snappedShape(_ points: [CGPoint]) -> (kind: GeoKind, rect: CGRect)? {
+        // Even spacing, so a slow corner counts for no more than a fast side.
+        let samples = evenlySpaced(points, count: 200)
+        if let box = snappedBox(samples) { return (.rectangle, box) }
+        guard fitsOval(samples) else { return nil }
         let box = bounds(of: points)
-        var oval = 0.0, square = 0.0, length = 0.0
-        // How far each stretch of the loop is from either outline, with the bounds scaled to -1...1.
-        for (a, b) in zip(points, points.dropFirst()) {
-            let weight = hypot(b.x - a.x, b.y - a.y)
-            let u = (a.x + b.x - 2 * box.midX) / box.width
-            let v = (a.y + b.y - 2 * box.midY) / box.height
-            oval += abs(hypot(u, v) - 1) * weight
-            square += abs(max(abs(u), abs(v)) - 1) * weight
-            length += weight
+        let error = samples.reduce(0.0) { sum, point in
+            sum + abs(hypot(2 * (point.x - box.midX) / box.width, 2 * (point.y - box.midY) / box.height) - 1)
         }
-        // Set on synthetic loops: a rough oval scores 0.071, a house-shaped outline 0.093.
-        guard min(oval, square) <= length * 0.075 else { return nil }
-        return square < oval ? .rectangle : .ellipse
+        // A rough oval scores 0.071.
+        return error <= 0.075 * Double(samples.count) ? (.ellipse, box) : nil
+    }
+
+    /// A box, tilted up to 15 degrees and with rounded or wobbly sides: turned straight, each side's
+    /// median gives a rectangle the loop runs along and into all four corners of, which a house or a
+    /// trapezoid does not. Returned upright, about the same center.
+    private static func snappedBox(_ points: [CGPoint]) -> CGRect? {
+        var best: (error: Double, rect: CGRect)?
+        for degrees in -15...15 {
+            let turn = CGAffineTransform(rotationAngle: Double(degrees) * .pi / 180)
+            let turned = points.map { $0.applying(turn) }
+            guard fitsOval(turned) else { continue }
+            let outer = bounds(of: turned)
+            var sides = [[Double]](repeating: [], count: 4) // left, right, top, bottom
+            for point in turned {
+                let gaps = [(point.x - outer.minX) / outer.width, (outer.maxX - point.x) / outer.width,
+                            (point.y - outer.minY) / outer.height, (outer.maxY - point.y) / outer.height]
+                let side = gaps.indices.min { gaps[$0] < gaps[$1] }!
+                sides[side].append(side < 2 ? point.x : point.y)
+            }
+            guard sides.allSatisfy({ !$0.isEmpty }) else { continue }
+            let edges = sides.map { $0.sorted()[$0.count / 2] }
+            guard edges[1] > edges[0], edges[3] > edges[2] else { continue }
+            let rect = CGRect(x: edges[0], y: edges[2], width: edges[1] - edges[0], height: edges[3] - edges[2])
+            // Both measures with the rectangle scaled to -1...1.
+            let scaled = turned.map { CGPoint(x: 2 * ($0.x - rect.midX) / rect.width, y: 2 * ($0.y - rect.midY) / rect.height) }
+            let error = scaled.reduce(0.0) { $0 + abs(max(abs($1.x), abs($1.y)) - 1) } / Double(scaled.count)
+            // Rough boxes score up to 0.05 and 0.27; a flat-roofed house 0.056 and 0.33.
+            let corners = [CGPoint(x: -1, y: -1), CGPoint(x: 1, y: -1), CGPoint(x: -1, y: 1), CGPoint(x: 1, y: 1)]
+            guard error <= 0.053, error < best?.error ?? .infinity,
+                  corners.allSatisfy({ corner in scaled.contains { hypot($0.x - corner.x, $0.y - corner.y) <= 0.31 } })
+            else { continue }
+            let center = CGPoint(x: rect.midX, y: rect.midY).applying(turn.inverted())
+            best = (error, CGRect(x: center.x - rect.width / 2, y: center.y - rect.height / 2,
+                                  width: rect.width, height: rect.height))
+        }
+        return best?.rect
+    }
+
+    /// `count` steps of equal length along the path.
+    private static func evenlySpaced(_ points: [CGPoint], count: Int) -> [CGPoint] {
+        let segments = zip(points, points.dropFirst())
+        let step = segments.reduce(0.0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) } / Double(count)
+        guard step > 0, let last = points.last else { return points }
+        var result = [points[0]], next = step, walked = 0.0
+        for (a, b) in segments {
+            let length = hypot(b.x - a.x, b.y - a.y)
+            while next < walked + length {
+                let t = (next - walked) / length
+                result.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+                next += step
+            }
+            walked += length
+        }
+        return result + [last]
     }
 
     private static func bounds(of points: [CGPoint]) -> CGRect {

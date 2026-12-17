@@ -154,13 +154,85 @@ struct RecordingInkTests {
         }
     }
 
+    /// A box as a mouse draws one: rounded corners, wobbly and maybe bowed sides, tilted, clockwise
+    /// from the top edge, and ending past its start (`overshoot` > 0) or short of it (< 0).
+    static func roughBox(width: Double, height: Double, radius r: Double, wobble: Double, degrees: Double,
+                         overshoot: Double = 0, bow: Double = 0) -> [CGPoint] {
+        var points: [CGPoint] = []
+        func side(_ a: CGPoint, _ b: CGPoint) {
+            let length = hypot(b.x - a.x, b.y - a.y)
+            for i in 0..<30 {
+                let t = Double(i) / 30, off = wobble * sin(t * 7 + a.x + a.y) + bow * sin(.pi * t)
+                points.append(CGPoint(x: a.x + (b.x - a.x) * t - (b.y - a.y) / length * off,
+                                      y: a.y + (b.y - a.y) * t + (b.x - a.x) / length * off))
+            }
+        }
+        func corner(_ x: Double, _ y: Double, from start: Double) {
+            for i in 0..<8 {
+                let a = (start + Double(i) / 8 / 2) * .pi
+                points.append(CGPoint(x: x + r * cos(a), y: y + r * sin(a)))
+            }
+        }
+        side(.init(x: r, y: 0), .init(x: width - r, y: 0)); corner(width - r, r, from: -0.5)
+        side(.init(x: width, y: r), .init(x: width, y: height - r)); corner(width - r, height - r, from: 0)
+        side(.init(x: width - r, y: height), .init(x: r, y: height)); corner(r, height - r, from: 0.5)
+        side(.init(x: 0, y: height - r), .init(x: 0, y: r)); corner(r, r, from: 1)
+        if overshoot >= 0 {
+            points += (0...10).map { CGPoint(x: r + Double($0) * overshoot / 10, y: 2) }
+        } else {
+            var cut = 0.0
+            while cut < -overshoot {
+                let last = points.removeLast()
+                cut += hypot(last.x - points[points.count - 1].x, last.y - points[points.count - 1].y)
+            }
+        }
+        let turn = CGAffineTransform(translationX: 100, y: 100).rotated(by: degrees * .pi / 180)
+        return points.map { $0.applying(turn) }
+    }
+
+    @Test func annotatorSnapsRoughTiltedBoxes() {
+        // width, height, corner radius, wobble, tilt in degrees, overshoot, bow
+        let boxes: [[Double]] = [
+            [240, 140, 30, 4, 0, 0, 0], [240, 140, 20, 6, 4, 0, 0], [240, 140, 30, 5, 7, 0, 0],
+            [240, 140, 20, 5, 10, 0, 0], [200, 200, 40, 5, -8, 0, 0], [300, 80, 20, 4, 6, 0, 0],
+            [240, 140, 20, 5, 3, 40, 0], [240, 140, 20, 5, -3, -40, 0], [240, 140, 55, 4, 5, 0, 0],
+            [160, 220, 25, 8, -9, 20, 0], [240, 140, 25, 6, 13, 0, 0], [100, 60, 15, 3, 5, 0, 0],
+            [240, 140, 30, 3, 5, 0, 8]
+        ]
+        for b in boxes {
+            let snap = RecordingInkPath.snappedShape(Self.roughBox(width: b[0], height: b[1], radius: b[2], wobble: b[3],
+                                                                   degrees: b[4], overshoot: b[5], bow: b[6]))
+            #expect(snap?.kind == .rectangle, "\(b)")
+            // Straightened at the drawn size, not the larger upright bounds of the tilted loop.
+            if let size = snap?.rect.size {
+                #expect(abs(size.width - b[0]) < 16 && abs(size.height - b[1]) < 16, "\(b) gave \(size)")
+            }
+        }
+    }
+
+    @Test func annotatorLeavesOtherOutlinesFreehand() {
+        let outlines: [String: [CGPoint]] = [
+            "flat house": [.init(x: 200, y: 120), .init(x: 300, y: 170), .init(x: 300, y: 300), .init(x: 100, y: 300), .init(x: 100, y: 170)],
+            "trapezoid": [.init(x: 140, y: 100), .init(x: 260, y: 100), .init(x: 320, y: 300), .init(x: 80, y: 300)],
+            "right triangle": [.init(x: 100, y: 100), .init(x: 300, y: 300), .init(x: 100, y: 300)],
+            "diamond": [.init(x: 200, y: 100), .init(x: 300, y: 200), .init(x: 200, y: 300), .init(x: 100, y: 200)],
+            "pentagon": [.init(x: 200, y: 100), .init(x: 295, y: 169), .init(x: 259, y: 281), .init(x: 141, y: 281), .init(x: 105, y: 169)]
+        ]
+        for (name, corners) in outlines {
+            #expect(RecordingInkPath.snappedShape(Self.handDrawn(corners)) == nil, "\(name)")
+        }
+        // Three sides of a box, the fourth left open.
+        let open = Array(Self.roughBox(width: 240, height: 140, radius: 20, wobble: 4, degrees: 4).prefix(114))
+        #expect(RecordingInkPath.snappedShape(open) == nil)
+    }
+
     static let handDrawnBox = handDrawn([.init(x: 100, y: 100), .init(x: 340, y: 104), .init(x: 336, y: 240), .init(x: 102, y: 236)])
 
     @Test func annotatorSnapsOnlyOvalsAndBoxes() {
-        #expect(RecordingInkPath.snappedShape(Self.handDrawnBox) == .rectangle)
-        #expect(RecordingInkPath.snappedShape(Self.handDrawnOval(width: 200, height: 200)) == .ellipse)
-        #expect(RecordingInkPath.snappedShape(Self.handDrawnOval(width: 320, height: 90)) == .ellipse)
-        #expect(RecordingInkPath.snappedShape(Self.handDrawnOval(width: 200, height: 180, wobble: 0.1)) == .ellipse)
+        #expect(RecordingInkPath.snappedShape(Self.handDrawnBox)?.kind == .rectangle)
+        #expect(RecordingInkPath.snappedShape(Self.handDrawnOval(width: 200, height: 200))?.kind == .ellipse)
+        #expect(RecordingInkPath.snappedShape(Self.handDrawnOval(width: 320, height: 90))?.kind == .ellipse)
+        #expect(RecordingInkPath.snappedShape(Self.handDrawnOval(width: 200, height: 180, wobble: 0.1))?.kind == .ellipse)
         let triangle = Self.handDrawn([.init(x: 200, y: 100), .init(x: 320, y: 300), .init(x: 80, y: 300)])
         #expect(RecordingInkPath.snappedShape(triangle) == nil)
         // Passes `fitsOval` (closed, area over 0.65 of its box) without being either shape.

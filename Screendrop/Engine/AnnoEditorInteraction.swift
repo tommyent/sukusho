@@ -156,17 +156,16 @@ extension AnnoEditor {
     private func pointerPaused() {
         guard case let .drawing(id, _) = interaction,
               var shape = document.shape(id), let draw = shape.drawProps,
-              let kind = RecordingInkPath.snappedShape(draw.points.map { CGPoint(x: $0.x, y: $0.y) })
+              let snap = RecordingInkPath.snappedShape(draw.points.map { CGPoint(x: $0.x, y: $0.y) })
         else { return }
-        let box = Box.fromPoints(draw.points)
         var props = GeoProps()
-        props.geo = kind
-        props.w = box.w
-        props.h = box.h
+        props.geo = snap.kind
+        props.w = snap.rect.width
+        props.h = snap.rect.height
         props.swatch = draw.swatch
         props.strokeWidth = draw.strokeWidth
-        shape.x += box.x
-        shape.y += box.y
+        shape.x += snap.rect.minX
+        shape.y += snap.rect.minY
         shape.kind = .geo(props)
         document.update(id) { $0 = shape }
         setSnapGuides([])
