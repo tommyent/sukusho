@@ -156,11 +156,24 @@ extension AnnoEditor {
     /// The pointer has rested mid-stroke: a stroke that reads as a line, an arrow or a shape
     /// becomes one, under the stroke's own undo mark.
     private func pointerPaused() {
-        guard case let .drawing(id, origin) = interaction,
-              var shape = document.shape(id), let draw = shape.drawProps,
+        let id: AnnoShapeID, origin: Vec, anchor: Vec, stroke: AnnoShape
+        var headOnly = false
+        switch interaction {
+        case let .drawing(drawing, from):
+            guard let shape = document.shape(drawing) else { return }
+            (id, origin, anchor, stroke) = (drawing, from, snapRestPoint, shape)
+        // A shape already showing changes only one way: a Line gains the head drawn since.
+        case let .snapped(snapped, from, kept, at) where document.shape(snapped)?.arrowProps?.arrowheadEnd == Arrowhead.none:
+            (id, origin, anchor, stroke, headOnly) = (snapped, from, at, kept, true)
+        default:
+            return
+        }
+        var shape = stroke
+        guard let draw = shape.drawProps,
               let snap = RecordingInkPath.snappedShape(draw.points.map { CGPoint(x: $0.x, y: $0.y) },
                                                        minimum: pageDistance(forScreen: 24))
         else { return }
+        if headOnly { guard case .line(_, _, arrow: true) = snap else { return } }
         // Hand-drawn follows the user's style, as for a dragged shape.
         switch snap {
         case let .shape(kind, rect, rotation):
@@ -191,10 +204,9 @@ extension AnnoEditor {
             shape.y += from.y
             shape.kind = .arrow(props)
         }
-        guard let stroke = document.shape(id) else { return }
         document.update(id) { $0 = shape }
         setSnapGuides([])
-        setInteraction(.snapped(id: id, origin: origin, stroke: stroke))
+        setInteraction(.snapped(id: id, origin: origin, stroke: stroke, anchor: anchor))
         notifyChanged()
     }
 
@@ -275,8 +287,20 @@ extension AnnoEditor {
         // A snap is provisional while the button is down: when the pointer moves clearly on, the
         // stroke comes back and drawing carries on, so a pause at a corner ends nothing. Further
         // than a rest allows, so the nudge of a lifting finger keeps the shape.
-        if case let .snapped(id, origin, stroke) = interaction {
-            guard !Vec.distMin(snapRestPoint, pointer.screenPoint, 12) else { return }
+        if case .snapped(let id, let origin, var stroke, let anchor) = interaction {
+            // Kept with the stroke: an arrow's head can be shorter than the move that brings
+            // the stroke back.
+            if case var .draw(props) = stroke.kind {
+                let local = Vec(pointer.pagePoint.x - origin.x, pointer.pagePoint.y - origin.y,
+                                pointer.isPen ? pointer.pressure : 0.5)
+                if props.points.last.map({ !Vec.distMin($0, local, 0.5) }) ?? true { props.points.append(local) }
+                stroke.kind = .draw(props)
+            }
+            if Vec.distMin(anchor, pointer.screenPoint, 12) {
+                setInteraction(.snapped(id: id, origin: origin, stroke: stroke, anchor: anchor))
+                if !Vec.distMin(snapRestPoint, pointer.screenPoint, 4) { armSnapPause(at: pointer.screenPoint) }
+                return
+            }
             document.update(id) { $0 = stroke }
             setInteraction(.drawing(id: id, origin: origin))
         }
@@ -318,7 +342,7 @@ extension AnnoEditor {
         let snapped = if case .snapped = interaction { true } else { false }
         defer { choseSelection = !snapped && selectedIds != selected }
         switch interaction {
-        case let .creatingMagnifier(id, _), let .snapped(id, _, _):
+        case let .creatingMagnifier(id, _), let .snapped(id, _, _, _):
             selectedIds = [id]
         case let .drawing(id, _):
             document.update(id) { shape in

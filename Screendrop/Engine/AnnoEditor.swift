@@ -79,7 +79,7 @@ enum AnnoInteraction {
     case drawing(id: AnnoShapeID, origin: Vec)
     /// A held stroke that has turned into its shape. Releasing keeps it; moving on brings the
     /// stroke back.
-    case snapped(id: AnnoShapeID, origin: Vec, stroke: AnnoShape)
+    case snapped(id: AnnoShapeID, origin: Vec, stroke: AnnoShape, anchor: Vec)
     case creatingGeo(id: AnnoShapeID, origin: Vec)
     case creatingArrow(id: AnnoShapeID)
     case creatingMagnifier(id: AnnoShapeID, origin: Vec)
@@ -203,7 +203,10 @@ final class AnnoEditor {
 
     func setInteraction(_ interaction: AnnoInteraction) {
         self.interaction = interaction
-        if case .drawing = interaction {} else { snapTask?.cancel() }
+        switch interaction {
+        case .drawing, .snapped: break
+        default: snapTask?.cancel()
+        }
         if case .idle = interaction {
             snapGuides = []
             textSizeReadout = nil

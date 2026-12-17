@@ -363,7 +363,13 @@ nonisolated enum RecordingInkPath {
             return .line(from: first, to: last, arrow: false)
         }
         func reach(_ a: CGPoint, _ b: CGPoint) -> Double { hypot(a.x - b.x, a.y - b.y) }
-        guard let tipIndex = path.indices.max(by: { reach(path[$0], first) < reach(path[$1], first) }) else { return nil }
+        // The tip is the peak of the first visit that far out: a head drawn in both directions
+        // comes back to it, and may land a little past.
+        let farthest = path.map { reach($0, first) }.max() ?? 0
+        let near = farthest - max(minimum * 0.25, farthest * 0.04)
+        guard let arrival = path.indices.first(where: { reach(path[$0], first) >= near }),
+              let tipIndex = path[arrival...].prefix(while: { reach($0, first) >= near }).indices
+                  .max(by: { reach(path[$0], first) < reach(path[$1], first) }) else { return nil }
         let tip = path[tipIndex], length = reach(tip, first), tail = path[(tipIndex + 1)...]
         guard length >= minimum * 1.5, isStraight(Array(path[...tipIndex])),
               let barb = tail.max(by: { reach($0, tip) < reach($1, tip) }) else { return nil }

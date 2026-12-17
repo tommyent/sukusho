@@ -361,6 +361,15 @@ struct FreehandShapeSnapTests {
         }
     }
 
+    @Test(arguments: [-6.0, 2, 4, 8])
+    func bothBarbsSurviveAReturnThatMissesTheTip(past: Double) {
+        let tip = CGPoint(x: 360, y: 200)
+        let path = Self.stroke([.init(x: 100, y: 200), tip, .init(x: 315, y: 172), .init(x: 360 + past, y: 200),
+                                .init(x: 315, y: 228)], wobble: 0)
+        guard case let .line(_, to, arrow) = RecordingInkPath.snappedShape(path) else { Issue.record("Not snapped"); return }
+        #expect(arrow && abs(to.x - tip.x) <= 8 && abs(to.y - tip.y) < 2)
+    }
+
     @Test func roughTrianglesBecomeTriangles() {
         let corners: [CGPoint] = [.init(x: 220, y: 100), .init(x: 330, y: 290), .init(x: 110, y: 290)]
         for degrees in [0.0, 6, -8, 11] {

@@ -87,10 +87,10 @@ struct EditorInteractionTests {
         engine.pointerMove(pointer(rest.x + 11, rest.y))
         #expect(engine.shapes[0].geoProps != nil)
         engine.pointerMove(pointer(rest.x + 13, rest.y))
-        #expect(engine.shapes[0].drawProps?.points.count == held.count + 1)
+        #expect(engine.shapes[0].drawProps?.points.count == held.count + 2)
         engine.pointerMove(pointer(400, 300))
         let points = engine.shapes[0].drawProps?.points ?? []
-        #expect(engine.shapes.count == 1 && points.count == held.count + 2 && Array(points.dropLast(2)) == held)
+        #expect(engine.shapes.count == 1 && points.count == held.count + 3 && Array(points.dropLast(3)) == held)
         engine.pointerUp(pointer(400, 300))
         #expect(engine.shapes[0].drawProps != nil)
         engine.undo()
@@ -160,6 +160,24 @@ struct EditorInteractionTests {
         guard let shape = down.shapes.first, case let .geo(props) = shape.kind else { Issue.record("No triangle"); return }
         let middle = shape.pageTransform.applyToPoint(Vec(props.w / 2, props.h / 2))
         #expect(props.geo == .triangle && abs(middle.x - 210) < 8 && abs(middle.y - 195) < 8)
+    }
+
+    /// The head is shorter than the move that would bring the stroke back.
+    @Test static func aShortHeadDrawnAfterRestingAtTheTipMakesAnArrow() async {
+        let engine = editor()
+        engine.replaceDocument(shapes: [])
+        engine.tool = .freehand
+        engine.snapPause = .zero
+        engine.pointerDown(pointer(100, 200))
+        for x in stride(from: 104.0, through: 180, by: 4) { engine.pointerMove(pointer(x, 200)) }
+        await engine.snapTask?.value
+        #expect(engine.shapes[0].tool == .line)
+        for step in 1...3 { engine.pointerMove(pointer(180 - 3 * Double(step), 200 - 1.7 * Double(step))) }
+        await engine.snapTask?.value
+        engine.pointerUp(pointer(171, 194.9))
+        #expect(engine.shapes.count == 1 && engine.shapes[0].tool == .arrow && engine.shapes[0].arrowProps?.end.x == 80)
+        engine.undo()
+        #expect(engine.shapes.isEmpty)
     }
 
     @Test static func interaction() {
