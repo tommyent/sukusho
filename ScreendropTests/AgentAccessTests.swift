@@ -882,4 +882,76 @@ struct AgentGrantTests {
         #expect(harness.toolbox.log.entries.first?.result == "denied")
         #expect(harness.toolbox.log.entries.first?.agent == "example-agent")
     }
+
+    @Test func theLogRecordsResourceReadsWithoutPathsOrTitles() async throws {
+        let harness = AgentHarness()
+        let secretTitle = "SECRET-CAPTURE-TITLE"
+        let secretPath = "/Users/example/Private/SECRET-PATH-FILE.png"
+        harness.backend.items.append(AgentItem(id: "cap1", title: secretTitle, kind: "screenshot",
+                                               createdAt: Date(timeIntervalSince1970: 1_000), width: 10, height: 10,
+                                               fileURL: URL(fileURLWithPath: secretPath)))
+        let opaqueID = AgentItem.opaqueID(for: "cap1")
+
+        // Allowed capture reads (latest and by opaque ID).
+        _ = try await harness.toolbox.handle(method: "resources/read", params: ["uri": "sukusho://capture/latest"],
+                                             session: harness.session).get()
+        _ = try await harness.toolbox.handle(method: "resources/read", params: ["uri": "sukusho://capture/\(opaqueID)"],
+                                             session: harness.session).get()
+        // Refused/failed capture read with unknown ID.
+        let missing = await harness.toolbox.handle(method: "resources/read", params: ["uri": "sukusho://capture/UNKNOWN-ID-ARG"],
+                                                   session: harness.session)
+        #expect((try? missing.get()) == nil)
+
+        // Agent prompt read: denied by owner, allowed with export, allowed with no export.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SECRET-PROMPT-FOLDER-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let promptInfo = AgentPromptInfo(folder: folder, title: "SECRET-PROMPT-TITLE", time: Date(timeIntervalSince1970: 0))
+        let document = RecordingAgentPromptPlan(title: promptInfo.title, timeline: .full(sourceDuration: 1),
+                                                cues: [], words: [], capture: nil).markdown(frameTimes: [])
+        try document.write(to: folder.appendingPathComponent("prompt.md"), atomically: true, encoding: .utf8)
+        harness.backend.agentPrompt = promptInfo
+
+        harness.asker.reply = .deny
+        let deniedPrompt = await harness.toolbox.handle(method: "resources/read", params: ["uri": "sukusho://agent-prompt/latest"],
+                                                        session: harness.session)
+        #expect((try? deniedPrompt.get()) == nil)
+
+        harness.asker.reply = .allow(.session)
+        _ = try await harness.toolbox.handle(method: "resources/read", params: ["uri": "sukusho://agent-prompt/latest"],
+                                             session: harness.session).get()
+
+        harness.backend.agentPrompt = nil
+        let nonePrompt = await harness.toolbox.handle(method: "resources/read", params: ["uri": "sukusho://agent-prompt/latest"],
+                                                      session: harness.session)
+        #expect((try? nonePrompt.get()) == nil)
+
+        // Unknown resource URI carrying a path.
+        let unknown = await harness.toolbox.handle(method: "resources/read", params: ["uri": "file:///Users/example/SECRET-URI.png"],
+                                                   session: harness.session)
+        #expect((try? unknown.get()) == nil)
+
+        // Capture read refused because agent access was turned off.
+        harness.grants.setEnabled(false)
+        let disabled = await harness.toolbox.handle(method: "resources/read", params: ["uri": "sukusho://capture/latest"],
+                                                    session: harness.session)
+        #expect((try? disabled.get()) == nil)
+
+        let entries = harness.toolbox.log.entries.reversed()
+        #expect(entries.map(\.tool) == [
+            "resource:capture", "resource:capture", "resource:capture",
+            "resource:agent-prompt", "resource:agent-prompt", "resource:agent-prompt",
+            "resources/read", "resource:capture",
+        ])
+        #expect(entries.map(\.result) == [
+            "read", "read", "error",
+            "denied", "read", "none",
+            "error", "denied",
+        ])
+        #expect(entries.allSatisfy { $0.agent == "example-agent" })
+        for entry in entries {
+            let line = entry.tool + " " + entry.result
+            #expect(!line.contains("SECRET") && !line.contains("/Users/") && !line.contains("UNKNOWN-ID-ARG") && !line.contains(opaqueID))
+        }
+    }
 }
