@@ -110,7 +110,9 @@ struct EditorInteractionTests {
             }
             #expect(engine.shapes.count == 1, "\(tool) creates one shape")
             guard let shape = engine.shapes.first else { continue }
-            #expect(engine.tool == tool && engine.selectedIds == [shape.id], "\(tool) stays armed with the newest shape selected")
+            let expectedSelection: Set<AnnoShapeID> = tool == .highlighter ? [] : [shape.id]
+            #expect(engine.tool == tool && engine.selectedIds == expectedSelection,
+                    "\(tool) stays armed with expected post-draw selection")
             engine.undo()
             #expect(engine.shapes.isEmpty)
             engine.redo()
@@ -129,7 +131,8 @@ struct EditorInteractionTests {
                 engine.pointerMove(pointer(x + 40, 140))
                 engine.pointerUp(pointer(x + 40, 140))
                 #expect(engine.shapes.count == index && engine.tool == tool)
-                #expect(engine.selectedIds == [engine.shapes[index - 1].id])
+                let expectedSelection: Set<AnnoShapeID> = tool == .highlighter ? [] : [engine.shapes[index - 1].id]
+                #expect(engine.selectedIds == expectedSelection)
             }
             if tool == .numberedCircle {
                 #expect(engine.shapes.compactMap { $0.numberedProps?.value } == [1, 2, 3])
@@ -373,11 +376,54 @@ struct EditorInteractionTests {
         engine.pointerUp(pointer(300, 104))
         let marker = try #require(engine.shapes.last)
         #expect(marker.arrowProps?.end == Vec(200, 0) && engine.document.bindings.isEmpty)
+        engine.selectedIds = [marker.id]
         engine.pointerDown(pointer(300, 100))
         engine.pointerMove(pointer(300, 258))
         engine.pointerUp(pointer(300, 258))
         #expect(engine.document.shape(marker.id)?.arrowProps?.end == Vec(200, 0))
         #expect(engine.document.bindings.isEmpty)
+    }
+
+    @Test static func highlighterLeavesBandUnselectedWhileOtherToolsSelect() throws {
+        let engine = editor()
+        engine.replaceDocument(shapes: [])
+        engine.tool = .highlighter
+        engine.currentStrokeWidth = 16
+        engine.pointerDown(pointer(100, 100))
+        engine.pointerMove(pointer(300, 102))
+        engine.pointerUp(pointer(300, 102))
+        let first = try #require(engine.shapes.first)
+        #expect(engine.selectedIds.isEmpty)
+        #expect(engine.handle(at: Vec(100, 100)) == nil && engine.handle(at: Vec(300, 100)) == nil)
+
+        // Pressing right below the first band starts a fresh band rather than grabbing handles.
+        engine.pointerDown(pointer(100, 118))
+        engine.pointerMove(pointer(260, 118))
+        engine.pointerUp(pointer(260, 118))
+        #expect(engine.shapes.count == 2)
+        #expect(engine.shapes[0] == first && engine.selectedIds.isEmpty)
+
+        // Select still picks and edits the band.
+        engine.tool = .select
+        engine.pointerDown(pointer(200, 100))
+        engine.pointerUp(pointer(200, 100))
+        #expect(engine.selectedIds == [first.id])
+        #expect(engine.handle(at: Vec(100, 100)) == .arrowStart && engine.handle(at: Vec(300, 100)) == .arrowEnd)
+
+        // Other tools keep selecting the shape they just drew.
+        engine.tool = .arrow
+        engine.pointerDown(pointer(100, 220))
+        engine.pointerMove(pointer(260, 220))
+        engine.pointerUp(pointer(260, 220))
+        let arrow = try #require(engine.shapes.last)
+        #expect(engine.selectedIds == [arrow.id])
+
+        engine.tool = .rectangle
+        engine.pointerDown(pointer(100, 260))
+        engine.pointerMove(pointer(220, 320))
+        engine.pointerUp(pointer(220, 320))
+        let rect = try #require(engine.shapes.last)
+        #expect(engine.selectedIds == [rect.id])
     }
 
     @Test(arguments: [false, true])
