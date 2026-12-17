@@ -3812,11 +3812,13 @@ final class RecordingStudioModel {
     }
 
     /// Writes the working copy immediately, bypassing the debounce. Used on
-    /// teardown and on quit so no edit is left only in memory.
-    func flushDraft() {
+    /// teardown and on quit so no edit is left only in memory. False when the
+    /// draft couldn't be written.
+    @discardableResult
+    func flushDraft() -> Bool {
         commitPendingOverlayEdits()
         projectSaveTask?.cancel()
-        writeDraftNow()
+        return writeDraftNow()
     }
 
     func flushDraftForDelivery() throws {

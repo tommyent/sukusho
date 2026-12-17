@@ -2298,6 +2298,30 @@ struct RecordingExportRegressionChecks {
         print("PASS: registry aliases share one identity and a second Studio model cannot mutate the draft")
     }
 
+    /// Quit's flush names each project whose unsaved edits couldn't be written, and only those (sd-amnt).
+    static func quitFlushReportsUnwrittenDrafts(in directory: URL) async throws {
+        let session = RecordingSession(directoryURL: directory.appendingPathComponent("quit-flush.sukushorec"))
+        try FileManager.default.createDirectory(at: session.directoryURL, withIntermediateDirectories: false)
+        try await movie(at: session.screenURL)
+        let registry = StudioProjectRegistry.shared
+        let package = ScreendropApp.canonicalEditorURL(session.directoryURL)
+        let primary = RecordingStudioModel(url: session.directoryURL)
+        await primary.load()
+        defer { primary.teardown() }
+        try check(registry.flushDrafts().isEmpty, "Control: an unedited project was reported unwritten")
+        primary.zoomEnabled.toggle()
+        try check(registry.flushDrafts().isEmpty && primary.hasUnsavedChanges, "Control: a written draft was reported unwritten")
+        // A second Studio window on the same recording: neither may write the draft, so both report it (one recording).
+        let second = RecordingStudioModel(url: session.directoryURL)
+        await second.load()
+        primary.zoomEnabled.toggle()
+        let unwritten = registry.flushDrafts()
+        try check(Set(unwritten) == [package], "The flush did not report the draft it couldn't write: \(unwritten)")
+        second.teardown()
+        try check(registry.flushDrafts().isEmpty, "Closing the second window still left the draft unwritten")
+        print("PASS: Quit's flush reports a project whose draft couldn't be written, and nothing once it can be")
+    }
+
     static func importedEvidence(in directory: URL) async throws {
         let master = directory.appendingPathComponent("evidence-master.mov")
         try await movie(at: master)
@@ -2799,6 +2823,7 @@ struct RecordingExportRegressionChecks {
         try await revertResolvesReadableConflict(in: directory)
         try await rolledBackRedactionBlocksDelivery(in: directory)
         try await canonicalStudioRegistry(in: directory)
+        try await quitFlushReportsUnwrittenDrafts(in: directory)
         try await importedEvidence(in: directory)
         try await packageWallpaper(in: directory)
         try await externalWallpaperStaysOut(in: directory)

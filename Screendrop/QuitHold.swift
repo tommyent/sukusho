@@ -68,3 +68,39 @@ enum QuitHold {
         override var currentProgress: NSAnimation.Progress { didSet { step(CGFloat(currentProgress)) } }
     }
 }
+
+/// The last warning before Sukusho quits, nil to quit at once (sd-amnt). `unsavedProjects` counts the recording
+/// projects with unsaved edits; `unwrittenDrafts` holds the package of each of those whose draft couldn't be written on
+/// the way out, so its latest edits go with the quit. Only the others are said to be kept.
+struct QuitWarning: Equatable {
+    let title: String
+    let text: String
+
+    init?(unsavedCaptures: Int, unsavedProjects: Int, unwrittenDrafts: [URL]) {
+        // Two Studio windows on one recording fail together.
+        let lost = Set(unwrittenDrafts).count
+        let kept = max(0, unsavedProjects - unwrittenDrafts.count)
+        guard unsavedCaptures > 0 || lost > 0 else { return nil }
+        let lostEdits = lost == 1 ? "The latest edits to a recording" : "The latest edits to \(lost) recordings"
+        var paragraphs: [String] = []
+        if unsavedCaptures > 0 {
+            title = unsavedCaptures == 1 ? "You have 1 unsaved capture" : "You have \(unsavedCaptures) unsaved captures"
+            paragraphs.append("""
+                These captures haven't been saved to your Mac and will be lost if you quit. \
+                Turn on Auto Save in Settings to keep every capture automatically.
+                """)
+            if lost > 0 { paragraphs.append("\(lostEdits) couldn't be saved and will be lost too.") }
+        } else {
+            title = "\(lostEdits) couldn't be saved"
+            paragraphs.append("They'll be lost if Sukusho quits. Choose Cancel to keep Sukusho open and try saving in Studio.")
+        }
+        if kept > 0 {
+            // Unlike captures, these are safe - say so, so the warning above doesn't read as covering them too.
+            paragraphs.append("""
+                \(kept)\(lost > 0 ? " other" : "") recording project\(kept == 1 ? " has" : "s have") \
+                unsaved edits. Those are kept and restored the next time you open them.
+                """)
+        }
+        text = paragraphs.joined(separator: "\n\n")
+    }
+}
