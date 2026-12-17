@@ -122,6 +122,35 @@ struct PurgeableIOSurfaceTests {
         #expect(surface.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.nonVolatile)
     }
 
+    /// A refill that fails once (the file was briefly unreadable) used to count as done: the surface stayed blank for
+    /// the rest of the visit. It reports no new pixels and is tried again the next time the surface is seen or read.
+    @Test func aFailedRefillIsTriedAgain() throws {
+        let source = try image([[12, 34, 56, 255], [78, 90, 123, 255]], width: 2)
+        for seenAgain in [true, false] {
+            let surface = try #require(PurgeableIOSurface(copying: source))
+            let refills = Counter()
+            surface.refill = { surface in
+                refills.add()
+                return refills.count > 1 && surface.fill(with: source)
+            }
+            surface.holderBecameVisible()
+            surface.holderBecameHidden()
+            surface.setPurgeable(PurgeableIOSurface.empty)
+            let generation = surface.currentRefillGeneration
+            #expect(!surface.holderBecameVisible(), "nothing was decoded, so there are no pixels for a layer to take")
+            #expect(surface.currentRefillGeneration == generation)
+            surface.holderBecameHidden()
+            if seenAgain {
+                #expect(surface.holderBecameVisible(), "the second try fills it")
+            } else {
+                surface.withBytes { _ in }
+            }
+            #expect(refills.count == 2)
+            #expect(surface.currentRefillGeneration == generation &+ 1)
+            #expect(rgba(surface.image, space: Self.sRGB) == rgba(source, space: Self.sRGB))
+        }
+    }
+
     @Test func sharedSurfaceIsVolatileOnlyWhenNoHolderIsVisible() throws {
         let surface = try #require(PurgeableIOSurface(copying: image([[1, 2, 3, 255]], width: 1)))
         func state() -> UInt32 { surface.setPurgeable(PurgeableIOSurface.keepCurrent) }

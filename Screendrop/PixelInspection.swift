@@ -43,6 +43,8 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
     private var readPins = 0
     private var restoreVolatileAfterRead = false
     private var refillGeneration: UInt64 = 0
+    /// The kernel purged the pixels and the last refill couldn't put them back.
+    private var refillFailed = false
     private var refillPixels: (@Sendable (PurgeableIOSurface) -> Bool)?
 
     private final class DirectBridge: @unchecked Sendable {
@@ -146,11 +148,24 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
         lock.withLock {
             visibleHolders += 1
             restoreVolatileAfterRead = false
-            guard visibleHolders == 1, readPins == 0, !makeNonVolatile() else { return false }
-            _ = refillPixels?(self)
-            refillGeneration &+= 1
-            return true
+            guard visibleHolders == 1, readPins == 0 else { return false }
+            let purged = !makeNonVolatile()
+            guard purged || refillFailed else { return false }
+            return refillAfterPurge()
         }
+    }
+
+    /// Puts purged pixels back; call with `lock` held. A refill that fails (the file couldn't be read just then)
+    /// leaves `refillFailed` set, so the next show or read tries again rather than leaving the surface blank.
+    /// True when the pixels changed.
+    private func refillAfterPurge() -> Bool {
+        if let refillPixels, !refillPixels(self) {
+            refillFailed = true
+            return false
+        }
+        refillFailed = false
+        refillGeneration &+= 1
+        return true
     }
 
     /// A window showing the surface left the screen or was covered; the last one makes it volatile once no CPU read is active.
@@ -173,10 +188,7 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
             readPins += 1
             guard visibleHolders == 0, readPins == 1 else { return }
             let old = setPurgeable(Self.nonVolatile)
-            if old == Self.empty {
-                _ = refillPixels?(self)
-                refillGeneration &+= 1
-            }
+            if old == Self.empty || refillFailed { _ = refillAfterPurge() }
             // Keep the surface's prior purgeability: a surface that was never made volatile
             // (or has no refill callback, such as a lazy PixelProbe buffer) must stay non-volatile.
             restoreVolatileAfterRead = (old == Self.volatile || old == Self.empty) && refillPixels != nil
