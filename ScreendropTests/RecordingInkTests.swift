@@ -136,6 +136,48 @@ struct RecordingInkTests {
         #expect(!RecordingInkPath.fitsOval([.zero, .init(x: 55, y: 48), .zero]))
     }
 
+    /// A hand-drawn closed path through `corners`, or round an oval: wobbly, ending a little past its start.
+    static func handDrawn(_ corners: [CGPoint]) -> [CGPoint] {
+        let closed = corners + [corners[0]]
+        return zip(closed, closed.dropFirst()).flatMap { a, b in
+            (0..<20).map { i in
+                let t = Double(i) / 20, wobble = 3 * sin(t * 9)
+                return CGPoint(x: a.x + (b.x - a.x) * t + wobble, y: a.y + (b.y - a.y) * t - wobble)
+            }
+        } + [CGPoint(x: corners[0].x + 6, y: corners[0].y + 2)]
+    }
+
+    static func handDrawnOval(width: Double, height: Double, wobble: Double = 0.04) -> [CGPoint] {
+        (0...80).map { i in
+            let a = Double(i) / 80 * 2 * .pi * 1.05, r = 1 + wobble * sin(a * 5)
+            return CGPoint(x: 300 + width / 2 * r * cos(a), y: 200 + height / 2 * r * sin(a))
+        }
+    }
+
+    static let handDrawnBox = handDrawn([.init(x: 100, y: 100), .init(x: 340, y: 104), .init(x: 336, y: 240), .init(x: 102, y: 236)])
+
+    @Test func annotatorSnapsOnlyOvalsAndBoxes() {
+        #expect(RecordingInkPath.snappedShape(Self.handDrawnBox) == .rectangle)
+        #expect(RecordingInkPath.snappedShape(Self.handDrawnOval(width: 200, height: 200)) == .ellipse)
+        #expect(RecordingInkPath.snappedShape(Self.handDrawnOval(width: 320, height: 90)) == .ellipse)
+        #expect(RecordingInkPath.snappedShape(Self.handDrawnOval(width: 200, height: 180, wobble: 0.1)) == .ellipse)
+        let triangle = Self.handDrawn([.init(x: 200, y: 100), .init(x: 320, y: 300), .init(x: 80, y: 300)])
+        #expect(RecordingInkPath.snappedShape(triangle) == nil)
+        // Passes `fitsOval` (closed, area over 0.65 of its box) without being either shape.
+        let house = Self.handDrawn([.init(x: 200, y: 100), .init(x: 300, y: 170), .init(x: 300, y: 300),
+                                    .init(x: 100, y: 300), .init(x: 100, y: 170)])
+        #expect(RecordingInkPath.fitsOval(house))
+        #expect(RecordingInkPath.snappedShape(house) == nil)
+        let eight = (0...80).map { i in
+            let a = Double(i) / 80 * 2 * .pi
+            return CGPoint(x: 200 + 60 * sin(2 * a), y: 200 + 120 * cos(a))
+        }
+        #expect(RecordingInkPath.snappedShape(eight) == nil)
+        #expect(RecordingInkPath.snappedShape(Array(Self.handDrawnBox.prefix(50))) == nil)
+        let scribble = (0...40).map { CGPoint(x: 100 + Double($0) * 6, y: $0.isMultiple(of: 2) ? 100.0 : 180.0) }
+        #expect(RecordingInkPath.snappedShape(scribble) == nil)
+    }
+
     @Test func clearAndUndoKeepOriginalTimelineAndNumbers() {
         var history = RecordingInkHistory()
         var captures: [RecordingInkCapture] = []

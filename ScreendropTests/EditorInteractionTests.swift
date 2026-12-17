@@ -19,6 +19,46 @@ struct EditorInteractionTests {
         return editor
     }
 
+    private static func drawLoop(_ editor: AnnoEditor) {
+        let loop = RecordingInkTests.handDrawnBox
+        editor.pointerDown(pointer(loop[0].x, loop[0].y))
+        for p in loop.dropFirst() { editor.pointerMove(pointer(p.x, p.y)) }
+    }
+
+    @Test static func pauseSnapsFreehandLoop() async {
+        let engine = editor()
+        engine.replaceDocument(shapes: [])
+        engine.tool = .freehand
+        engine.currentSwatch = .blue
+        engine.snapPause = .zero
+        drawLoop(engine)
+        let width = engine.shapes[0].drawProps?.strokeWidth
+        await engine.snapTask?.value
+        guard case let .geo(geo) = engine.shapes.first?.kind else { Issue.record("Held loop did not snap"); return }
+        #expect(geo.geo == .rectangle && geo.swatch == .blue && geo.strokeWidth == width && geo.fill == .none)
+        #expect(abs(geo.w - 240) < 10 && abs(geo.h - 140) < 10)
+        let snapped = engine.shapes
+        // Moving on while still held, then releasing, keeps the shape.
+        engine.pointerMove(pointer(500, 500))
+        engine.pointerUp(pointer(500, 500))
+        #expect(engine.shapes == snapped && engine.selectedIds == [snapped[0].id])
+        engine.undo()
+        #expect(engine.shapes.isEmpty)
+    }
+
+    @Test static func quickFreehandLoopStaysFreehand() async {
+        let engine = editor()
+        engine.replaceDocument(shapes: [])
+        engine.tool = .freehand
+        engine.snapPause = .seconds(60)
+        drawLoop(engine)
+        let pause = engine.snapTask
+        engine.pointerUp(pointer(106, 102))
+        #expect(pause?.isCancelled == true)
+        await pause?.value
+        #expect(engine.shapes.count == 1 && engine.shapes[0].drawProps != nil)
+    }
+
     @Test static func interaction() {
         regionGrabChecks()
         // Every armed tool can grab the stroke; pressing Command later cannot turn it into a draw.

@@ -139,6 +139,39 @@ extension AnnoEditor {
         let shape = AnnoShape(x: pointer.pagePoint.x, y: pointer.pagePoint.y, kind: .draw(props))
         document.add(shape)
         setInteraction(.drawing(id: shape.id, origin: pointer.pagePoint))
+        armSnapPause(at: pointer.screenPoint)
+    }
+
+    private func armSnapPause(at screenPoint: Vec) {
+        snapRestPoint = screenPoint
+        snapTask?.cancel()
+        snapTask = Task { [weak self, snapPause] in
+            try? await Task.sleep(for: snapPause)
+            if !Task.isCancelled { self?.pointerPaused() }
+        }
+    }
+
+    /// The pointer has rested mid-stroke: a loop that reads as an oval or a box becomes one,
+    /// under the stroke's own undo mark.
+    private func pointerPaused() {
+        guard case let .drawing(id, _) = interaction,
+              var shape = document.shape(id), let draw = shape.drawProps,
+              let kind = RecordingInkPath.snappedShape(draw.points.map { CGPoint(x: $0.x, y: $0.y) })
+        else { return }
+        let box = Box.fromPoints(draw.points)
+        var props = GeoProps()
+        props.geo = kind
+        props.w = box.w
+        props.h = box.h
+        props.swatch = draw.swatch
+        props.strokeWidth = draw.strokeWidth
+        shape.x += box.x
+        shape.y += box.y
+        shape.kind = .geo(props)
+        document.update(id) { $0 = shape }
+        setSnapGuides([])
+        setInteraction(.snapped(id: id))
+        notifyChanged()
     }
 
     /// Rectangles, ellipses, redactions and the spotlight highlight all create by dragging a box.
@@ -216,10 +249,12 @@ extension AnnoEditor {
     func pointerMove(_ pointer: PointerInfo) {
         setSnapGuides([])
         switch interaction {
-        case .idle:
+        case .idle, .snapped:
             return
         case let .drawing(id, origin):
             appendDrawPoint(id: id, origin: origin, pointer: pointer)
+            // Held still means within 4 view points of where it last moved to, so a hand's jitter counts.
+            if !Vec.distMin(snapRestPoint, pointer.screenPoint, 4) { armSnapPause(at: pointer.screenPoint) }
         case let .creatingGeo(id, origin):
             resizeBoxWhileCreating(id: id, origin: origin, pointer: pointer)
         case let .creatingArrow(id):
@@ -248,7 +283,7 @@ extension AnnoEditor {
 
     func pointerUp(_ pointer: PointerInfo) {
         switch interaction {
-        case let .creatingMagnifier(id, _):
+        case let .creatingMagnifier(id, _), let .snapped(id):
             selectedIds = [id]
         case let .drawing(id, _):
             document.update(id) { shape in

@@ -314,6 +314,26 @@ nonisolated enum RecordingInkPath {
         return abs(twiceArea) >= box.width * box.height * 0.65
     }
 
+    /// The annotator's pause snap: a closed loop that runs along the oval or the box filling its
+    /// bounds. Stricter than `fitsOval`, which only asks for closure and area.
+    static func snappedShape(_ points: [CGPoint]) -> GeoKind? {
+        guard fitsOval(points) else { return nil }
+        let box = bounds(of: points)
+        var oval = 0.0, square = 0.0, length = 0.0
+        // How far each stretch of the loop is from either outline, with the bounds scaled to -1...1.
+        for (a, b) in zip(points, points.dropFirst()) {
+            let weight = hypot(b.x - a.x, b.y - a.y)
+            let u = (a.x + b.x - 2 * box.midX) / box.width
+            let v = (a.y + b.y - 2 * box.midY) / box.height
+            oval += abs(hypot(u, v) - 1) * weight
+            square += abs(max(abs(u), abs(v)) - 1) * weight
+            length += weight
+        }
+        // Set on synthetic loops: a rough oval scores 0.071, a house-shaped outline 0.093.
+        guard min(oval, square) <= length * 0.075 else { return nil }
+        return square < oval ? .rectangle : .ellipse
+    }
+
     private static func bounds(of points: [CGPoint]) -> CGRect {
         points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
     }

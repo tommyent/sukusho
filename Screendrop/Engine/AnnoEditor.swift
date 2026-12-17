@@ -77,6 +77,8 @@ struct AnnoSelectionBounds {
 enum AnnoInteraction {
     case idle
     case drawing(id: AnnoShapeID, origin: Vec)
+    /// A held Freehand loop that has turned into its shape; the pointer no longer changes it.
+    case snapped(id: AnnoShapeID)
     case creatingGeo(id: AnnoShapeID, origin: Vec)
     case creatingArrow(id: AnnoShapeID)
     case creatingMagnifier(id: AnnoShapeID, origin: Vec)
@@ -171,6 +173,10 @@ final class AnnoEditor {
     var onEditingTextChanged: ((AnnoShapeID?) -> Void)?
 
     private(set) var interaction: AnnoInteraction = .idle
+    /// How long the pointer rests before a Freehand loop snaps; tests shorten it.
+    var snapPause: Duration = .milliseconds(500)
+    var snapTask: Task<Void, Never>?
+    var snapRestPoint = Vec(0, 0)
     /// The brush rectangle while box-selecting, in page space.
     private(set) var brush: Box?
     /// The shape an arrow terminal would bind to if the pointer were released now.
@@ -193,6 +199,7 @@ final class AnnoEditor {
 
     func setInteraction(_ interaction: AnnoInteraction) {
         self.interaction = interaction
+        if case .drawing = interaction {} else { snapTask?.cancel() }
         if case .idle = interaction {
             snapGuides = []
             textSizeReadout = nil
