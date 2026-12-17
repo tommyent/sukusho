@@ -30,7 +30,13 @@ enum CloudShareLinks {
     static func shown(_ url: String, uploadID: String? = nil, encrypted: Bool = false,
                       context: Context) -> (link: String, missingKey: Bool) {
         guard let target = CloudShareTarget(url, worker: context.worker, uploadID: uploadID) else {
-            return (CloudShareSeal.withoutFragment(url), encrypted)
+            // A link to another address than Settings names never gets a key. When this Mac sealed it there, such as
+            // before the Worker's address changed, say the key is missing: the alert points at Settings.
+            let sealedElsewhere = CloudShareTarget(url, worker: url, uploadID: uploadID).map { elsewhere in
+                context.sealed.contains(CloudShareKeys.account(for: elsewhere.id))
+                    || (context.sealed.contains(elsewhere.id.uploadID) && context.keys.legacyAccount(for: elsewhere.id) != nil)
+            } ?? false
+            return (CloudShareSeal.withoutFragment(url), encrypted || sealedElsewhere)
         }
         if let key = context.key(for: target.id) { return (target.link(key: key), false) }
         let needsKey = encrypted || context.sealed.contains(CloudShareKeys.account(for: target.id))
