@@ -48,7 +48,12 @@ struct IOSurfaceLayerView: NSViewRepresentable {
         // Pointer events belong to the canvas's gestures and the workspace beneath.
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-        override func updateLayer() {
+        override func updateLayer() { applyContents() }
+
+        /// Gives the layer the surface held now. With `layerContentsRedrawPolicy = .never` AppKit calls
+        /// `updateLayer()` for the first display only and ignores `needsDisplay` after it, so `show` calls this itself:
+        /// left to AppKit, the layer kept the surface from before a crop, stretched into the cropped image's frame.
+        private func applyContents() {
             guard let layer else { return }
             guard drawsContents else {
                 layer.contents = nil
@@ -67,8 +72,9 @@ struct IOSurfaceLayerView: NSViewRepresentable {
             self.drawsContents = drawsContents
             guard newSurface !== holder.surface || drawChanged else { return }
             holder.hold(newSurface)
-            needsDisplay = true
+            // Counted as visible first, so a purged surface is refilled before the layer reads it.
             updateVisibility()
+            applyContents()
         }
 
         override func viewDidMoveToWindow() {
