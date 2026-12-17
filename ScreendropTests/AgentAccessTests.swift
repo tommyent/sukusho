@@ -1122,6 +1122,21 @@ struct AgentReceivedDownloadTests {
         #expect(refused.isError)
         #expect(harness.asker.asks.count == asked)
 
+        // A joiner or a combining mark straight after a `/` makes one Swift character of the two; the file system
+        // still sees the `/`, so a path split by character hid the link behind `<link>/<joiner>/..`.
+        for hidden in ["\u{200D}", "\u{0301}", "\u{FE0F}"] {
+            harness.asker.reply = .deny
+            _ = await harness.call("received_download", ["ids": ["rcv1"], "to_folder": work.path + "/client-files/\(hidden)/../batch2"])
+            #expect(harness.asker.asks.last?.details.contains("Into “\(real)/elsewhere/deep/batch2”") == true,
+                    "shown: \(harness.asker.asks.last?.details ?? [])")
+            let before = harness.asker.asks.count
+            let viaDangling = await harness.call("received_download", ["ids": ["rcv1"], "to_folder": work.path + "/dangling/\(hidden)/../in"])
+            #expect(viaDangling.isError)
+            #expect(harness.asker.asks.count == before)
+        }
+        let withNUL = await harness.call("received_download", ["ids": ["rcv1"], "to_folder": work.path + "/a\u{0}b"])
+        #expect(withNUL.isError)
+
         // `..` after a link climbs out of where the link leads, not out of where it sits.
         harness.asker.reply = .deny
         _ = await harness.call("received_download", ["ids": ["rcv1"], "to_folder": work.path + "/client-files/../sibling"])

@@ -982,26 +982,32 @@ final class AgentToolbox {
     /// path exists, so a folder still to be made beneath a link kept the link's own path, while making the folder
     /// follows the link.
     nonisolated static func realFolder(_ path: String) throws -> URL {
-        var real = "/"
-        for part in path.split(separator: "/") where part != "." {
-            if part == ".." {
-                real = (real as NSString).deletingLastPathComponent
+        guard !path.utf8.contains(0) else { throw AgentToolError("to_folder isn’t a usable path.") }
+        // Split at the byte, as the file system does. A Swift character joins a `/` with a combining mark or joiner
+        // after it, so splitting by character kept `link/<joiner>` whole, found no such file, and never followed the link.
+        func parts(_ path: String) -> [String] {
+            path.utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }
+        }
+        var real: [String] = []
+        for part in parts(path) where part.utf8.elementsEqual(".".utf8) == false {
+            if part.utf8.elementsEqual("..".utf8) {
+                _ = real.popLast()
                 continue
             }
-            let next = (real as NSString).appendingPathComponent(String(part))
+            let next = "/" + (real + [part]).joined(separator: "/")
             var info = stat()
             guard lstat(next, &info) == 0 else {
                 // Not there, so nothing to follow.
-                real = next
+                real.append(part)
                 continue
             }
             guard let resolved = realpath(next, nil) else {
                 throw AgentToolError("to_folder goes through a link that leads nowhere.")
             }
-            real = String(cString: resolved)
+            real = parts(String(cString: resolved))
             free(resolved)
         }
-        return URL(fileURLWithPath: real, isDirectory: true)
+        return URL(fileURLWithPath: "/" + real.joined(separator: "/"), isDirectory: true)
     }
 
     /// Files clients sent, into a folder the agent names: the owner sees the names and the folder and allows each
