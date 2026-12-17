@@ -150,6 +150,8 @@ struct CaptureLibraryView: View {
         .onAppear {
             AppActivationPolicy.enter()
             model.sortOrder = savedSort
+            // A Library window opened again after it was closed: the window became key before this view was in it.
+            history.adoptRowlessScreenshots()
             model.refresh()
             cloud.refresh()
             comments.refresh()
@@ -192,6 +194,8 @@ struct CaptureLibraryView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             if let window = notification.object as? NSWindow, window === hostWindow.window {
+                // A screenshot put back from the Trash in Finder while the Library was behind it.
+                history.adoptRowlessScreenshots()
                 model.refresh()
                 if cloud.isShown { cloud.refresh() }
                 // The sidebar's unread counts, whichever page is open. No timer: only here, on open and on ⌘R.
