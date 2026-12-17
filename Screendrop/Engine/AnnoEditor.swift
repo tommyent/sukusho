@@ -77,6 +77,9 @@ struct AnnoSelectionBounds {
 enum AnnoInteraction {
     case idle
     case drawing(id: AnnoShapeID, origin: Vec)
+    /// A held stroke that has turned into its shape. Releasing keeps it; moving on brings the
+    /// stroke back.
+    case snapped(id: AnnoShapeID, origin: Vec, stroke: AnnoShape, anchor: Vec)
     case creatingGeo(id: AnnoShapeID, origin: Vec)
     case creatingArrow(id: AnnoShapeID)
     case creatingMagnifier(id: AnnoShapeID, origin: Vec)
@@ -171,6 +174,13 @@ final class AnnoEditor {
     var onEditingTextChanged: ((AnnoShapeID?) -> Void)?
 
     private(set) var interaction: AnnoInteraction = .idle
+    /// Whether the last press or release chose a different selection. A snapped stroke selecting
+    /// its own shape is not a choice.
+    var choseSelection = false
+    /// How long the pointer rests before a Freehand stroke snaps; tests shorten it.
+    var snapPause: Duration = .milliseconds(500)
+    var snapTask: Task<Void, Never>?
+    var snapRestPoint = Vec(0, 0)
     /// The brush rectangle while box-selecting, in page space.
     private(set) var brush: Box?
     /// The shape an arrow terminal would bind to if the pointer were released now.
@@ -193,6 +203,10 @@ final class AnnoEditor {
 
     func setInteraction(_ interaction: AnnoInteraction) {
         self.interaction = interaction
+        switch interaction {
+        case .drawing, .snapped: break
+        default: snapTask?.cancel()
+        }
         if case .idle = interaction {
             snapGuides = []
             textSizeReadout = nil

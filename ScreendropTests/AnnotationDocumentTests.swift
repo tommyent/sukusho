@@ -24,6 +24,19 @@ struct AnnotationDocumentTests {
         try body(display, base, display.appendingPathExtension(SukushoFileNames.editDocumentExtension))
     }
 
+    /// What an older build does with a triangle or a star: the whole document is refused, so
+    /// saving is blocked and nothing in it is dropped or written over.
+    @Test func aShapeKindThisBuildLacksRefusesTheWholeDocument() throws {
+        let saved = AnnotationDocument(shapes: [AnnoShape(x: 1, y: 2, kind: .geo(.init()))],
+                                       background: AnnotationBackgroundSettings())
+        let json = try #require(String(data: JSONEncoder().encode(saved), encoding: .utf8))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(json.replacingOccurrences(of: "\"rectangle\"", with: "\"cloud\"").utf8).write(to: url)
+        #expect(json.contains("\"rectangle\""))
+        #expect(throws: AnnotationDocumentReadError.self) { try AnnotationDocument.load(from: url) }
+    }
+
     @Test func absentSidecarIsDifferentFromAnUnreadableOne() throws {
         try withFiles { _, _, sidecar in
             let document = try AnnotationDocument.load(from: sidecar)

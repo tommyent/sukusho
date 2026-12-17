@@ -242,7 +242,7 @@ final class AnnotationEditorModel {
         }
     }
 
-    private var selectedShape: AnnoShape? {
+    var selectedShape: AnnoShape? {
         engine.selectedIds.count == 1 ? engine.selectedShapes.first : nil
     }
 
@@ -771,7 +771,7 @@ final class AnnotationEditorModel {
         }
         engine.pointerDown(info)
         selectedTool = engine.tool
-        syncStyleFromSelection()
+        syncStyleFromSelection(includingFill: engine.choseSelection)
     }
 
     func updateInteraction(to location: CGPoint, imageFrame: CGRect, boundaryFrame: CGRect) {
@@ -787,9 +787,12 @@ final class AnnotationEditorModel {
         isPointerDown = false
         guard !isCropping else { return }
         updateViewport(imageFrame: imageFrame)
+        // A shape snapped from a stroke is already in the current style, apart from its empty
+        // fill, which must not become the next rectangle's.
+        let snapped = if case .snapped = engine.interaction { true } else { false }
         engine.pointerUp(pointer(at: location))
         selectedTool = engine.tool
-        syncStyleFromSelection()
+        if !snapped { syncStyleFromSelection(includingFill: engine.choseSelection) }
     }
 
     func hoveredAnnotation(at location: CGPoint, imageFrame: CGRect, boundaryFrame: CGRect) -> AnnoShape? {
@@ -977,7 +980,7 @@ final class AnnotationEditorModel {
     }
 
     /// Pull the inspector's values from whatever is selected, so selecting a shape shows its style.
-    private func syncStyleFromSelection() {
+    private func syncStyleFromSelection(includingFill: Bool = true) {
         guard let shape = engine.selectedShapes.first else { return }
         if shape.tool.supportsHandDrawnStyle, let dash = shape.geoProps?.dash ?? shape.arrowProps?.dash {
             handDrawn = dash == .draw
@@ -989,7 +992,8 @@ final class AnnotationEditorModel {
             magnifierShape = props.shape ?? .roundedSquare
             engine.currentMagnifierShape = magnifierShape
         }
-        if case let .geo(props) = shape.kind {
+        // Not on a move or resize: a snapped outline would turn Fill from Solid to Outline.
+        if includingFill, case let .geo(props) = shape.kind {
             geoFill = props.fill
             engine.currentGeoFill = props.fill
         }

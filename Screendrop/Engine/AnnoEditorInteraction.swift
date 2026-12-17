@@ -7,6 +7,8 @@ extension AnnoEditor {
     // MARK: - Down
 
     func pointerDown(_ pointer: PointerInfo) {
+        let selected = selectedIds
+        defer { choseSelection = selectedIds != selected }
         setSnapGuides([])
         setHoveredShape(nil)
         // A press outside the active text box commits it. On empty canvas (or with Command held),
@@ -139,6 +141,74 @@ extension AnnoEditor {
         let shape = AnnoShape(x: pointer.pagePoint.x, y: pointer.pagePoint.y, kind: .draw(props))
         document.add(shape)
         setInteraction(.drawing(id: shape.id, origin: pointer.pagePoint))
+        armSnapPause(at: pointer.screenPoint)
+    }
+
+    private func armSnapPause(at screenPoint: Vec) {
+        snapRestPoint = screenPoint
+        snapTask?.cancel()
+        snapTask = Task { [weak self, snapPause] in
+            try? await Task.sleep(for: snapPause)
+            if !Task.isCancelled { self?.pointerPaused() }
+        }
+    }
+
+    /// The pointer has rested mid-stroke: a stroke that reads as a line, an arrow or a shape
+    /// becomes one, under the stroke's own undo mark.
+    private func pointerPaused() {
+        let id: AnnoShapeID, origin: Vec, anchor: Vec, stroke: AnnoShape
+        var headOnly = false
+        switch interaction {
+        case let .drawing(drawing, from):
+            guard let shape = document.shape(drawing) else { return }
+            (id, origin, anchor, stroke) = (drawing, from, snapRestPoint, shape)
+        // A shape already showing changes only one way: a Line gains the head drawn since.
+        // Its ring moves to where the pointer rests now, at the end of the head.
+        case let .snapped(snapped, from, kept, _) where document.shape(snapped)?.arrowProps?.arrowheadEnd == Arrowhead.none:
+            (id, origin, anchor, stroke, headOnly) = (snapped, from, snapRestPoint, kept, true)
+        default:
+            return
+        }
+        var shape = stroke
+        guard let draw = shape.drawProps,
+              let snap = RecordingInkPath.snappedShape(draw.points.map { CGPoint(x: $0.x, y: $0.y) },
+                                                       minimum: pageDistance(forScreen: 24))
+        else { return }
+        if headOnly { guard case .line(_, _, arrow: true) = snap else { return } }
+        // Hand-drawn follows the user's style, as for a dragged shape.
+        switch snap {
+        case let .shape(kind, rect, rotation):
+            var props = GeoProps()
+            props.geo = kind
+            props.w = rect.width
+            props.h = rect.height
+            props.swatch = draw.swatch
+            props.strokeWidth = draw.strokeWidth
+            // Never filled, which would cover what was circled.
+            props.dash = currentDash
+            // The shape turns about its origin, so find the origin that keeps the center.
+            let half = Vec.rot(Vec(rect.width / 2, rect.height / 2), rotation)
+            shape.x += rect.midX - half.x
+            shape.y += rect.midY - half.y
+            shape.rotation = rotation
+            shape.kind = .geo(props)
+        case let .line(from, to, arrow):
+            var props = ArrowProps()
+            props.swatch = draw.swatch
+            props.strokeWidth = draw.strokeWidth
+            props.dash = currentDash
+            props.arrowheadStart = .none
+            props.arrowheadEnd = !arrow ? .none : currentArrowheadEnd == .none ? .arrow : currentArrowheadEnd
+            props.start = Vec(0, 0)
+            props.end = Vec(to.x - from.x, to.y - from.y)
+            shape.x += from.x
+            shape.y += from.y
+            shape.kind = .arrow(props)
+        }
+        document.update(id) { $0 = shape }
+        setSnapGuides([])
+        setInteraction(.snapped(id: id, origin: origin, stroke: stroke, anchor: anchor))
+        notifyChanged()
     }
 
     /// Rectangles, ellipses, redactions and the spotlight highlight all create by dragging a box.
@@ -215,11 +285,35 @@ extension AnnoEditor {
 
     func pointerMove(_ pointer: PointerInfo) {
         setSnapGuides([])
+        // A snap is provisional while the button is down: when the pointer moves clearly on, the
+        // stroke comes back and drawing carries on, so a pause at a corner ends nothing. Further
+        // than a rest allows, so the nudge of a lifting finger keeps the shape.
+        if case .snapped(let id, let origin, var stroke, let anchor) = interaction {
+            // Kept with the stroke: an arrow's head can be shorter than the move that brings
+            // the stroke back.
+            if case var .draw(props) = stroke.kind {
+                let local = Vec(pointer.pagePoint.x - origin.x, pointer.pagePoint.y - origin.y,
+                                pointer.isPen ? pointer.pressure : 0.5)
+                if props.points.last.map({ !Vec.distMin($0, local, 0.5) }) ?? true { props.points.append(local) }
+                stroke.kind = .draw(props)
+            }
+            if Vec.distMin(anchor, pointer.screenPoint, 12) {
+                setInteraction(.snapped(id: id, origin: origin, stroke: stroke, anchor: anchor))
+                if !Vec.distMin(snapRestPoint, pointer.screenPoint, 4) { armSnapPause(at: pointer.screenPoint) }
+                return
+            }
+            document.update(id) { $0 = stroke }
+            setInteraction(.drawing(id: id, origin: origin))
+            // Always: the timer armed by a rest inside the ring may have run out already.
+            armSnapPause(at: pointer.screenPoint)
+        }
         switch interaction {
-        case .idle:
+        case .idle, .snapped:
             return
         case let .drawing(id, origin):
             appendDrawPoint(id: id, origin: origin, pointer: pointer)
+            // Held still means within 4 view points of where it last moved to, so a hand's jitter counts.
+            if !Vec.distMin(snapRestPoint, pointer.screenPoint, 4) { armSnapPause(at: pointer.screenPoint) }
         case let .creatingGeo(id, origin):
             resizeBoxWhileCreating(id: id, origin: origin, pointer: pointer)
         case let .creatingArrow(id):
@@ -247,8 +341,11 @@ extension AnnoEditor {
     // MARK: - Up
 
     func pointerUp(_ pointer: PointerInfo) {
+        let selected = selectedIds
+        let snapped = if case .snapped = interaction { true } else { false }
+        defer { choseSelection = !snapped && selectedIds != selected }
         switch interaction {
-        case let .creatingMagnifier(id, _):
+        case let .creatingMagnifier(id, _), let .snapped(id, _, _, _):
             selectedIds = [id]
         case let .drawing(id, _):
             document.update(id) { shape in

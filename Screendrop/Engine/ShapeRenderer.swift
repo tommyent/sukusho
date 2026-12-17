@@ -145,10 +145,13 @@ enum AnnoShapeRenderer {
             if props.dash != .draw { return elements }
         }
         if props.dash == .draw {
+            let marker = switch props.geo {
+            case .ellipse: MarkerPaths.ellipse(props, seed: seed)
+            case .rectangle: MarkerPaths.rectangle(props, seed: seed)
+            case .triangle, .star: MarkerPaths.polygon(props, seed: seed)
+            }
             elements.append(RenderElement(
-                content: .path(props.geo == .ellipse
-                    ? MarkerPaths.ellipse(props, seed: seed)
-                    : MarkerPaths.rectangle(props, seed: seed)),
+                content: .path(marker),
                 fill: nil,
                 stroke: props.swatch.nsColor,
                 strokeWidth: props.strokeWidth
