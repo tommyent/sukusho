@@ -295,6 +295,33 @@ struct WindowManagementTests {
         #expect(zResults.allSatisfy { $0.kind == .folder })
     }
 
+    /// macOS accepts a shared registration of a key another app holds exclusively, then delivers that key only to the
+    /// other app (Meantime's ⌃⌥⌘M on the Air, 2026-12-17). The registration stays, so the key works once that app lets
+    /// go, but Settings says why it does nothing and the Apps launcher stops advertising it.
+    @Test func shortcutHeldByAnotherAppStaysRegisteredAndIsReported() {
+        let registry = WindowHotkeyRegistry<Int>()
+        var nextID: UInt32 = 1
+        var unregistered: [Int] = []
+        registry.sync(
+            enabled: true,
+            nextID: { defer { nextID += 1 }; return nextID },
+            register: { shortcut, id in (Int(id), shortcut == WindowAction.maximize.hotkeyShortcut) },
+            unregister: { unregistered.append($0) }
+        )
+        #expect(registry.entries.count == 11)
+        #expect(registry.statuses[.maximize] == .heldElsewhere)
+        #expect(registry.statuses[.center] == .registered)
+        let maximize = registry.entries.first { $0.action == .maximize }
+        #expect(maximize.map { registry.action(for: $0.id) } == .maximize)
+        #expect(registry.activeShortcutLabel(for: .maximize) == nil)
+        #expect(registry.activeShortcutLabel(for: .center) == "⌃⌥⌘C")
+        #expect(registry.issueMessages == [
+            "Maximize (⌃⌥⌘M) is inactive because another app holds that shortcut. Change it in that app. Still available in Apps."
+        ])
+        registry.unregisterAll(unregister: { unregistered.append($0) })
+        #expect(unregistered.count == 11)
+    }
+
     @Test func nothingRegisteredWhileSettingIsOffAndAllElevenWhenOn() {
         let registry = WindowHotkeyRegistry<Int>()
         var nextID: UInt32 = 100
@@ -318,7 +345,7 @@ struct WindowManagementTests {
                     }
                     registered.append((shortcut, id))
                     handleCounter += 1
-                    return handleCounter
+                    return (handleCounter, false)
                 },
                 unregister: { unregistered.append($0) }
             )

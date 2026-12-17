@@ -462,6 +462,8 @@ nonisolated enum WindowHotkeyStatus: Equatable, Sendable {
     case registered
     case yielded(to: String)
     case refused
+    /// Registered, but another app holds the key exclusively, so macOS gives every press to that app until it lets go.
+    case heldElsewhere
 }
 
 /// Manages active registrations for the 11 window management hotkeys.
@@ -488,7 +490,7 @@ final class WindowHotkeyRegistry<Handle> {
         enabled: Bool,
         excluding: [Claim] = [],
         nextID: () -> UInt32,
-        register: (HotkeyShortcut, UInt32) -> Handle?,
+        register: (HotkeyShortcut, UInt32) -> (handle: Handle, heldElsewhere: Bool)?,
         unregister: (Handle) -> Void
     ) {
         unregisterAll(unregister: unregister, clearStatuses: true)
@@ -500,9 +502,9 @@ final class WindowHotkeyRegistry<Handle> {
                 continue
             }
             let id = nextID()
-            if let handle = register(shortcut, id) {
-                entries.append(Entry(action: action, shortcut: shortcut, id: id, handle: handle))
-                statuses[action] = .registered
+            if let registered = register(shortcut, id) {
+                entries.append(Entry(action: action, shortcut: shortcut, id: id, handle: registered.handle))
+                statuses[action] = registered.heldElsewhere ? .heldElsewhere : .registered
             } else {
                 statuses[action] = .refused
             }
@@ -524,7 +526,8 @@ final class WindowHotkeyRegistry<Handle> {
         statuses[action] == .registered ? action.shortcutLabel : nil
     }
 
-    /// Human-readable reasons for any window shortcut that yielded to a capture shortcut or was refused by Carbon.
+    /// Human-readable reasons for any window shortcut that yielded to a capture shortcut, was refused by Carbon or goes to
+    /// another app.
     var issueMessages: [String] {
         Self.issueMessages(from: statuses)
     }
@@ -536,6 +539,8 @@ final class WindowHotkeyRegistry<Handle> {
                 "\(action.title) (\(action.shortcutLabel)) is inactive because \(owner) uses that shortcut. Still available in Apps."
             case .refused:
                 "\(action.title) (\(action.shortcutLabel)) couldn’t be registered — it may be used by another app. Still available in Apps."
+            case .heldElsewhere:
+                "\(action.title) (\(action.shortcutLabel)) is inactive because another app holds that shortcut. Change it in that app. Still available in Apps."
             case .registered, nil:
                 nil
             }
