@@ -655,13 +655,33 @@ struct CloudGalleryTests {
     }
 
     @Test func deletingAGalleryUsesItsOwnRoute() async throws {
-        GalleryURLProtocol.configure { call, _ in call.method == "DELETE" ? (404, "") : (500, "") }
+        GalleryURLProtocol.configure { call, _ in call.method == "DELETE" ? (404, #"{"error":"Gallery not found"}"#) : (500, "") }
         // One already gone counts as deleted.
         try await CloudGalleryAPI.delete(galleryID: Self.galleryID, workerBase: base, token: "secret", session: GalleryURLProtocol.session)
         #expect(GalleryURLProtocol.calls.map(\.line) == ["DELETE /api/galleries/\(Self.galleryID)"])
         #expect(CloudGalleryAPI.deleteRequest(workerBase: base, token: "secret", galleryID: "../uploads") == nil)
         GalleryURLProtocol.configure { _, _ in (500, #"{"error":"D1 is down"}"#) }
         await #expect(throws: (any Error).self) {
+            try await CloudGalleryAPI.delete(galleryID: Self.galleryID, workerBase: base, token: "secret", session: GalleryURLProtocol.session)
+        }
+    }
+
+    @Test func deletingAGalleryAcceptsOnlyTheWorkersNotFound() async throws {
+        GalleryURLProtocol.configure { _, _ in (404, #"{"error":"Gallery not found"}"#) }
+        try await CloudGalleryAPI.delete(galleryID: Self.galleryID, workerBase: base, token: "secret", session: GalleryURLProtocol.session)
+
+        for body in ["", "Not Found", #"{"error":"Not found"}"#, #"{"error":"Upload not found"}"#] {
+            GalleryURLProtocol.configure { _, _ in (404, body) }
+            await #expect(throws: CloudUploadError.self, "404 \(body)") {
+                try await CloudGalleryAPI.delete(galleryID: Self.galleryID, workerBase: base, token: "secret", session: GalleryURLProtocol.session)
+            }
+        }
+
+        let redirected = try #require(URL(string: base + "/other"))
+        GalleryURLProtocol.configure(responseURLs: ["DELETE /api/galleries/\(Self.galleryID)": redirected]) { _, _ in
+            (404, #"{"error":"Gallery not found"}"#)
+        }
+        await #expect(throws: CloudUploadError.self) {
             try await CloudGalleryAPI.delete(galleryID: Self.galleryID, workerBase: base, token: "secret", session: GalleryURLProtocol.session)
         }
     }

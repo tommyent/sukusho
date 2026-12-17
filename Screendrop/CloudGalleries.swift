@@ -145,13 +145,17 @@ nonisolated enum CloudGalleryAPI {
         return authorized(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60), "DELETE", token)
     }
 
-    /// Deletes a gallery and its images. One that's already gone counts as deleted.
+    /// Deletes a gallery and its images. One the Worker says is already gone counts as deleted; any other 404 throws.
     static func delete(galleryID: String, workerBase: String, token: String, session: URLSession = .shared) async throws {
         guard let request = deleteRequest(workerBase: workerBase, token: token, galleryID: galleryID) else {
             throw CloudUploadError.invalidURL
         }
         let (data, response) = try await CloudTransport.data(for: request, session: session)
-        if (response as? HTTPURLResponse)?.statusCode == 404 { return }
+        struct Reply: Decodable { let error: String? }
+        if let http = response as? HTTPURLResponse, http.statusCode == 404, http.url == request.url,
+           (try? JSONDecoder().decode(Reply.self, from: data))?.error == "Gallery not found" {
+            return
+        }
         try expect(200, data, response)
     }
 
