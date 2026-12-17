@@ -174,12 +174,15 @@ final class AgentLiveBackend: AgentBackend {
     }
 
     /// The Library's gallery path.
-    func shareGallery(_ items: [AgentItem], settings: AgentShareSettings) async throws -> AgentShareResult {
+    func shareGallery(_ items: [AgentItem], settings: AgentShareSettings,
+                      shouldUpload: @MainActor @Sendable () -> Bool) async throws -> AgentShareResult {
+        guard shouldUpload() else { throw AgentApprovalEnded() }
         guard let share = CloudGalleryShare.configured() else { throw CloudUploadError.notConfigured }
         // Each image is named as its Library card is, as the Library's gallery share names them.
         let shared = try await share.share(items.map { CloudGalleryShare.Image(fileURL: $0.fileURL, title: $0.shownTitle) },
                                            settings: .init(title: settings.title, expiresAt: settings.expiry.date(), password: settings.password,
-                                                           socialEnabled: settings.comments, allowAnonymousComments: settings.anonymousComments)) { _ in }
+                                                           socialEnabled: settings.comments, allowAnonymousComments: settings.anonymousComments),
+                                           shouldUpload: shouldUpload) { _ in }
         let library = Dictionary(CaptureLibraryModel.shared.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (item, uploaded) in zip(items, shared.items) where item.cloudURL == nil {
             if let id = library[item.id]?.historyIDs.first { ScreenshotHistoryStore.shared.setLibraryCloudURL(id: id, cloudURL: uploaded.url) }

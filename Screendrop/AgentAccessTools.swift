@@ -104,7 +104,8 @@ protocol AgentBackend: AnyObject {
     /// A capture's or a clip's image file, downscaled.
     func jpeg(of file: URL, maxPixels: Int) async -> Data?
     func shareOne(_ item: AgentItem, settings: AgentShareSettings, shouldUpload: () -> Bool) async throws -> AgentShareResult
-    func shareGallery(_ items: [AgentItem], settings: AgentShareSettings) async throws -> AgentShareResult
+    func shareGallery(_ items: [AgentItem], settings: AgentShareSettings,
+                      shouldUpload: @MainActor @Sendable () -> Bool) async throws -> AgentShareResult
     func createFileRequest(_ draft: CloudFileRequestDraft) async throws -> CloudFileRequest
     /// After links changed or went (`deleted`: upload and gallery IDs): the Library's cards and Cloud pages catch up.
     func cloudDidChange(deleted: Set<String>, worker: String)
@@ -288,7 +289,7 @@ final class AgentToolbox {
 
     /// One request from the helper: the MCP result object, or an error message.
     func handle(method: String, params: [String: Any], session: AgentSession) async -> Result<[String: Any], AgentToolError> {
-        guard !session.isClosed, method == "tools/call" || grants.checkAccess() else {
+        guard !session.isClosed, method == "tools/call" || method == "resources/read" || grants.checkAccess() else {
             return .failure(AgentToolError("Agent access has ended."))
         }
         switch method {
@@ -297,7 +298,9 @@ final class AgentToolbox {
         case "resources/templates/list": return .success(["resourceTemplates": AgentToolCatalog.resourceTemplates])
         case "resources/read":
             guard let uri = params["uri"] as? String else { return .failure(AgentToolError("uri is required.")) }
-            return await readResource(uri, session: session)
+            let outcome = await readResource(uri, session: session)
+            log.add(agent: session.agent.displayName, tool: Self.resourceLogName(for: uri), result: outcome.summary, now: now())
+            return outcome.result
         case "tools/call":
             guard let name = params["name"] as? String else { return .failure(AgentToolError("name is required.")) }
             let arguments = params["arguments"] as? [String: Any] ?? [:]
@@ -710,10 +713,12 @@ final class AgentToolbox {
     private func performShare(_ items: [AgentItem], _ settings: AgentShareSettings, approval: Approval,
                               cloud: AgentCloud) async throws -> ToolResult {
         guard cloud.matchesAccount(backend.cloud) else { throw Self.cloudChanged }
-        let shared = items.count == 1 ? try await backend.shareOne(items[0], settings: settings, shouldUpload: {
+        let shouldUpload: @MainActor @Sendable () -> Bool = {
             self.isCurrent(approval) && self.grants.checkAccess() && cloud.matchesAccount(self.backend.cloud)
-        })
-            : try await backend.shareGallery(items, settings: settings)
+        }
+        let shared = items.count == 1
+            ? try await backend.shareOne(items[0], settings: settings, shouldUpload: shouldUpload)
+            : try await backend.shareGallery(items, settings: settings, shouldUpload: shouldUpload)
         backend.cloudDidChange(deleted: [], worker: cloud.workerBase)
         var object: [String: Any] = [
             "status": "shared", "kind": shared.isGallery ? "gallery" : "upload",
@@ -1185,26 +1190,35 @@ final class AgentToolbox {
 
     // MARK: Resources
 
-    private func readResource(_ uri: String, session: AgentSession) async -> Result<[String: Any], AgentToolError> {
+    private static func resourceLogName(for uri: String) -> String {
+        if uri == "sukusho://agent-prompt/latest" { return "resource:agent-prompt" }
+        if uri.hasPrefix("sukusho://capture/") { return "resource:capture" }
+        return "resources/read"
+    }
+
+    private func readResource(_ uri: String, session: AgentSession) async -> (result: Result<[String: Any], AgentToolError>, summary: String) {
+        guard !session.isClosed, grants.checkAccess() else {
+            return (.failure(AgentToolError("Agent access has ended.")), "denied")
+        }
         if uri == "sukusho://agent-prompt/latest" {
             guard let (approval, snapshot) = await approveAgentPromptRead(session), isCurrent(approval), grants.checkAccess() else {
-                return .failure(AgentToolError("Sukusho’s owner didn’t allow this."))
+                return (.failure(AgentToolError("Sukusho’s owner didn’t allow this.")), "denied")
             }
             guard let latest = backend.latestAgentPrompt(), latest == snapshot,
                   let text = RecordingAgentPromptWriter.markdown(in: latest.folder) else {
-                return .failure(AgentToolError("Export an Agent Prompt to make evidence available."))
+                return (.failure(AgentToolError("Export an Agent Prompt to make evidence available.")), "none")
             }
-            return .success(["contents": [["uri": uri, "mimeType": "text/markdown", "text": text]]])
+            return (.success(["contents": [["uri": uri, "mimeType": "text/markdown", "text": text]]]), "read")
         }
         let prefix = "sukusho://capture/"
-        guard uri.hasPrefix(prefix) else { return .failure(AgentToolError("Unknown resource \(uri).")) }
+        guard uri.hasPrefix(prefix) else { return (.failure(AgentToolError("Unknown resource \(uri).")), "error") }
         let id = String(uri.dropFirst(prefix.count))
         let item = id == "latest" ? backend.libraryItems().filter(\.isImage).max { $0.createdAt < $1.createdAt }
             : backend.libraryItem(opaqueID: id)
         guard let item, item.isImage, let jpeg = await backend.jpeg(of: item.fileURL, maxPixels: 1568) else {
-            return .failure(AgentToolError(id == "latest" ? "The Library has no screenshots." : "Screenshot ID is unknown or expired. Run library_search again."))
+            return (.failure(AgentToolError(id == "latest" ? "The Library has no screenshots." : "Screenshot ID is unknown or expired. Run library_search again.")), "error")
         }
-        return .success(["contents": [["uri": uri, "mimeType": "image/jpeg", "blob": jpeg.base64EncodedString()]]])
+        return (.success(["contents": [["uri": uri, "mimeType": "image/jpeg", "blob": jpeg.base64EncodedString()]]]), "read")
     }
 
     static func iso(_ date: Date) -> String { date.formatted(.iso8601) }
