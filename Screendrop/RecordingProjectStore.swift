@@ -198,10 +198,15 @@ final class StudioProjectRegistry {
     }
 
     /// Called before the app goes away. The draft is debounced, so without
-    /// this a quit can drop the last fraction of a second of edits.
-    func flushDrafts() {
-        for model in models.values.compactMap(\.model) {
-            model.flushDraft()
+    /// this a quit can drop the last fraction of a second of edits. Returns
+    /// the package, canonical, of each project whose unsaved edits couldn't be
+    /// written: a quit loses them.
+    @discardableResult
+    func flushDrafts() -> [URL] {
+        models.values.compactMap(\.model).compactMap { model in
+            let written = model.flushDraft()
+            guard !written, model.isProject, model.hasUnsavedChanges else { return nil }
+            return ScreendropApp.canonicalEditorURL(model.sessionURL)
         }
     }
 

@@ -3812,11 +3812,17 @@ final class RecordingStudioModel {
     }
 
     /// Writes the working copy immediately, bypassing the debounce. Used on
-    /// teardown and on quit so no edit is left only in memory.
-    func flushDraft() {
+    /// teardown and on quit so no edit is left only in memory. False when the
+    /// draft couldn't be written.
+    @discardableResult
+    func flushDraft() -> Bool {
         commitPendingOverlayEdits()
         projectSaveTask?.cancel()
-        writeDraftNow()
+        // A write that fails marks the project unsaved whether or not anything was waiting (a package moved in
+        // Finder, a second window on the same recording), so what was waiting is read first: with nothing unsaved
+        // before the attempt, nothing is lost by its failing.
+        let hadUnsavedChanges = hasUnsavedChanges
+        return writeDraftNow() || !hadUnsavedChanges
     }
 
     func flushDraftForDelivery() throws {

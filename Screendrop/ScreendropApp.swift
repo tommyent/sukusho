@@ -498,8 +498,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Studio's draft is debounced. Flushing here means quitting never
-        // costs the last edit - the project reopens on its draft.
-        StudioProjectRegistry.shared.flushDrafts()
+        // costs the last edit - the project reopens on its draft. A draft that
+        // can't be written is lost, and the warning below says so.
+        let unwrittenDrafts = StudioProjectRegistry.shared.flushDrafts()
         if StudioProjectRegistry.shared.hasUnsavedMovieEdits {
             showQuitWindows()
             NSApp.activate(ignoringOtherApps: true)
@@ -517,6 +518,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let unsavedProjectCount = StudioProjectRegistry.shared.unsavedProjectCount
         let unsavedCount = ScreenshotPreviewStack.shared.unsavedItems.count
+        let warning = QuitWarning(unsavedCaptures: unsavedCount, unsavedProjects: unsavedProjectCount,
+                                  unwrittenDrafts: unwrittenDrafts)
         if StudioProjectRegistry.shared.hasRunningWork {
             showQuitWindows()
             NSApp.activate(ignoringOtherApps: true)
@@ -531,6 +534,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard alert.runModal() == .alertSecondButtonReturn else {
                 return .terminateCancel
             }
+        }
+        // Lost edits are warned about before the paths below that quit without asking.
+        if !unwrittenDrafts.isEmpty, let warning, !confirmQuit(warning) {
+            return .terminateCancel
         }
         if ScreenRecordingManager.shared.isActive {
             showQuitWindows()
@@ -569,36 +576,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return .terminateLater
         }
 
-        guard unsavedCount > 0 else { return .terminateNow }
+        // Already asked above when a draft couldn't be written.
+        guard unwrittenDrafts.isEmpty, let warning else { return .terminateNow }
+        return confirmQuit(warning) ? .terminateNow : .terminateCancel
+    }
 
+    /// Shows the warning over the windows a held ⌘Q faded out; true for Quit Anyway.
+    private func confirmQuit(_ warning: QuitWarning) -> Bool {
         showQuitWindows()
         NSApp.activate(ignoringOtherApps: true)
 
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = unsavedCount == 1
-            ? "You have 1 unsaved capture"
-            : "You have \(unsavedCount) unsaved captures"
-        var informativeText = """
-        These captures haven't been saved to your Mac and will be lost if you quit. \
-        Turn on Auto Save in Settings to keep every capture automatically.
-        """
-        if unsavedProjectCount > 0 {
-            // Unlike captures, these are safe - say so, so the warning above
-            // doesn't read as covering them too.
-            informativeText += """
-            \n\n\(unsavedProjectCount) recording project\(unsavedProjectCount == 1 ? " has" : "s have") \
-            unsaved edits. Those are kept and restored the next time you open them.
-            """
-        }
-        alert.informativeText = informativeText
+        alert.messageText = warning.title
+        alert.informativeText = warning.text
 
         // Cancel is the default (and leftmost-safe) action so an accidental
         // Return never discards work.
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Quit Anyway")
 
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        return alert.runModal() == .alertSecondButtonReturn
     }
 }
 

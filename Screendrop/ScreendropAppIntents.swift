@@ -22,6 +22,7 @@ import ScreenCaptureKit
 
 nonisolated enum ScreendropIntentError: Error, CustomLocalizedStringResourceConvertible {
     case captureCancelled
+    case captureFailed(String)
     case noTextRecognized
     case recognitionFailed
     case recordingAlreadyActive
@@ -33,6 +34,8 @@ nonisolated enum ScreendropIntentError: Error, CustomLocalizedStringResourceConv
         switch self {
         case .captureCancelled:
             "The screenshot was canceled before it could be captured."
+        case .captureFailed(let reason):
+            "Couldn't take the screenshot. \(reason)"
         case .recognitionFailed:
             "Text recognition failed. Try again in a moment."
         case .noTextRecognized:
@@ -59,10 +62,14 @@ nonisolated struct TakeFullScreenScreenshotIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> {
-        guard let url = await CaptureCoordinator.shared.captureFullscreenAwaiting() else {
+        switch await CaptureCoordinator.shared.captureFullscreenAwaiting() {
+        case .done(let url):
+            return .result(value: IntentFile(fileURL: url))
+        case .cancelled:
             throw ScreendropIntentError.captureCancelled
+        case .failed(let reason):
+            throw ScreendropIntentError.captureFailed(reason)
         }
-        return .result(value: IntentFile(fileURL: url))
     }
 }
 
@@ -74,10 +81,14 @@ nonisolated struct TakeWindowScreenshotIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> {
-        guard let url = await CaptureCoordinator.shared.captureWindowAwaiting() else {
+        switch await CaptureCoordinator.shared.captureWindowAwaiting() {
+        case .done(let url):
+            return .result(value: IntentFile(fileURL: url))
+        case .cancelled:
             throw ScreendropIntentError.captureCancelled
+        case .failed(let reason):
+            throw ScreendropIntentError.captureFailed(reason)
         }
-        return .result(value: IntentFile(fileURL: url))
     }
 }
 
@@ -89,10 +100,14 @@ nonisolated struct TakeAreaScreenshotIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> {
-        guard let url = await CaptureCoordinator.shared.captureAreaAwaiting() else {
+        switch await CaptureCoordinator.shared.captureAreaAwaiting() {
+        case .done(let url):
+            return .result(value: IntentFile(fileURL: url))
+        case .cancelled:
             throw ScreendropIntentError.captureCancelled
+        case .failed(let reason):
+            throw ScreendropIntentError.captureFailed(reason)
         }
-        return .result(value: IntentFile(fileURL: url))
     }
 }
 
@@ -107,6 +122,8 @@ nonisolated struct CaptureTextIntent: AppIntent {
         switch await CaptureCoordinator.shared.captureTextAwaiting() {
         case .cancelled:
             throw ScreendropIntentError.captureCancelled
+        case .captureFailed(let reason):
+            throw ScreendropIntentError.captureFailed(reason)
         case .recognitionFailed:
             throw ScreendropIntentError.recognitionFailed
         case .noTextFound:
