@@ -11,7 +11,8 @@ struct ColorPickerTests {
     @Test func theShortcutIsShiftCommandSeven() {
         let picker = CaptureHotkeyAction.colorPicker
         #expect(picker.defaultShortcut == HotkeyShortcut(modifiers: [.shift, .command], keyCode: Int(kVK_ANSI_7)))
-        #expect(picker.defaultShortcut.displayString == "⇧⌘7")
+        #expect(picker.defaultShortcut.displayString == "⇧ ⌘ 7")
+        #expect(picker.defaultShortcut.displayTokens.joined() == "⇧⌘7")
         #expect(CaptureHotkeyAction.settingsOrder.contains(picker))
         #expect(picker.isGlobal)
         #expect(!picker.isBeta)

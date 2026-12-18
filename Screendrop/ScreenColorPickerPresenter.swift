@@ -287,6 +287,9 @@ final class ScreenColorPickerPresenter {
                                               queue: .main, using: end)),
             (.default, NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                               object: nil, queue: .main, using: end)),
+            // Synchronous (`queue: nil`) so our panels close and cursor pops before the area picker pushes its own.
+            (.default, NotificationCenter.default.addObserver(forName: RecordingAreaSelectionPresenter.willBeginSelectionNotification,
+                                                              object: nil, queue: nil, using: end)),
         ]
     }
 }

@@ -15,6 +15,9 @@ import ScreenCaptureKit
 @MainActor
 final class RecordingAreaSelectionPresenter {
     static let shared = RecordingAreaSelectionPresenter()
+    /// Posted before the area picker opens its panels so another full-screen overlay (such as Color Picker) can close
+    /// synchronously without linking into the hostless test target.
+    static let willBeginSelectionNotification = Notification.Name("com.tommyent.Sukusho.areaSelectionWillBegin")
 
     private var panels: [NSPanel] = []
     private var completion: ((CGRect?) -> Void)?
@@ -58,7 +61,7 @@ final class RecordingAreaSelectionPresenter {
                     windowSelection: ScrollingCaptureWindowSelection? = nil,
                     completion: @escaping (CGRect?) -> Void) {
         cancel()
-        ScreenColorPickerPresenter.shared.finish()
+        NotificationCenter.default.post(name: Self.willBeginSelectionNotification, object: nil)
 
         guard let screen = ActiveDisplayResolver.screen(for: display.displayID) ?? NSScreen.main else {
             completion(nil)
@@ -88,7 +91,7 @@ final class RecordingAreaSelectionPresenter {
     /// `windows` are the on-screen app windows, front to back, in the same space.
     func selectScreenshotArea(windows: [CGRect]) async -> CGRect? {
         cancel()
-        ScreenColorPickerPresenter.shared.finish()
+        NotificationCenter.default.post(name: Self.willBeginSelectionNotification, object: nil)
 
         let showsHint = ScreendropPreferences.takeAreaPickerHint()
         return await withCheckedContinuation { continuation in
