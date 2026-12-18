@@ -194,6 +194,7 @@ struct AnnotationCanvas: View {
             .background(
                 AnnotationCanvasInputHandler(
                     tracksPointer: probe?.isPicking == true || probe?.isMeasuringTool == true,
+                    dockWidth: { probe?.dockWidth ?? 0 },
                     onPointerMove: { location in
                         updateHover(
                             at: location,

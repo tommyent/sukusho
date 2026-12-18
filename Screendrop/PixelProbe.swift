@@ -43,6 +43,9 @@ final class PixelProbe {
             }
         }
     }
+    /// The tool dock's width, centred over the top of the canvas: the editor's pointer monitor leaves that strip to
+    /// the dock's own hover and cursor.
+    @ObservationIgnored var dockWidth: CGFloat = 0
     /// Shift's circular loupe while the eyedropper is armed: held, or tapped to keep it until the pick.
     private(set) var loupeShift = PixelLoupeShift()
     /// The pick was made through the loupe, which stays up with "Copied #…" while that shows.

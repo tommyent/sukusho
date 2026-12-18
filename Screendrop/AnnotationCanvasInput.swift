@@ -5,6 +5,8 @@ import SwiftUI
 /// handles scrolling only; it never interprets magnification events or phases.
 struct AnnotationCanvasInputHandler: NSViewRepresentable {
     let tracksPointer: Bool
+    /// The tool dock's width, read as the pointer moves: it floats over the canvas's top centre.
+    let dockWidth: () -> CGFloat
     let onPointerMove: (CGPoint?) -> Void
     let onPan: (CGFloat, CGFloat) -> Void
     let onZoom: (CGFloat, CGPoint) -> Void
@@ -19,6 +21,7 @@ struct AnnotationCanvasInputHandler: NSViewRepresentable {
     }
 
     func updateNSView(_ view: InputView, context: Context) {
+        view.dockWidth = dockWidth
         view.onPointerMove = onPointerMove
         view.onPan = onPan
         view.onZoom = onZoom
@@ -31,6 +34,7 @@ struct AnnotationCanvasInputHandler: NSViewRepresentable {
     static func dismantleNSView(_ view: InputView, coordinator: ()) { view.detach() }
 
     final class InputView: NSView, NSGestureRecognizerDelegate {
+        var dockWidth: () -> CGFloat = { 0 }
         var onPointerMove: ((CGPoint?) -> Void)?
         var onPan: ((CGFloat, CGFloat) -> Void)?
         var onZoom: ((CGFloat, CGPoint) -> Void)?
@@ -101,7 +105,12 @@ struct AnnotationCanvasInputHandler: NSViewRepresentable {
         private func handleMouseMoved(_ event: NSEvent) {
             guard tracksPointer, let window, event.window == window, window.isKeyWindow else { return }
             let point = convert(event.locationInWindow, from: nil)
-            onPointerMove?(bounds.contains(point) ? point : nil)
+            // Over the dock, an image zoomed in under it isn't hovered: the dock's own hover and cursor win, as they
+            // did before this monitor, when SwiftUI's hover ended at the dock's edge.
+            let width = dockWidth()
+            let dock = CGRect(x: bounds.midX - width / 2, y: AnnotationToolDock.topPadding, width: width,
+                              height: AnnotationToolDock.height)
+            onPointerMove?(bounds.contains(point) && !dock.contains(point) ? point : nil)
         }
 
         func detach() {

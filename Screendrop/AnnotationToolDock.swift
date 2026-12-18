@@ -83,6 +83,7 @@ struct AnnotationToolDock: View {
         .padding(.horizontal, 5)
         .frame(height: Self.height)
         .floatingGlass(in: Capsule())
+        .onGeometryChange(for: CGFloat.self, of: \.size.width) { probe.dockWidth = $0 }
         .disabled(isDisabled)
         .motion(.morphQuick, value: model.selectedTool)
     }
