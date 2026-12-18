@@ -458,6 +458,7 @@ final class AppCommandPaletteHost: CommandPaletteHost {
         case "capture.area": return { CaptureCoordinator.shared.captureArea() }
         case "capture.scrolling": return { CaptureCoordinator.shared.captureScrolling() }
         case "capture.text": return { CaptureCoordinator.shared.captureText() }
+        case "capture.colors": return { CaptureCoordinator.shared.pickColors() }
         case "capture.record":
             return {
                 if ScreenRecordingManager.shared.isActive { ScreenRecordingManager.shared.stopRecording() }

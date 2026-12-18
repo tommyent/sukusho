@@ -163,6 +163,8 @@ nonisolated extension PaletteCommand {
               keys: .hotkey(.scrollingCapture), isBeta: true),
         .init("capture.record", "Record Screen", .capture, symbol: "record.circle", scope: .anywhere, keys: .hotkey(.screenRecording)),
         .init("capture.text", "Capture Text", .capture, symbol: "text.viewfinder", scope: .anywhere, keys: .hotkey(.textCapture)),
+        .init("capture.colors", "Pick Colors from Screen", .capture, symbol: "eyedropper", scope: .anywhere,
+              keys: .hotkey(.colorPicker)),
         .init("capture.draw", "Draw While Recording", .capture, symbol: "pencil.tip", scope: .anywhere, keys: .hotkey(.drawing)),
 
         // The Library's selection

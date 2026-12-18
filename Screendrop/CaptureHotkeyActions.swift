@@ -30,6 +30,8 @@ extension CaptureHotkeyAction {
             CaptureCoordinator.shared.captureText()
         case .scrollingCapture:
             CaptureCoordinator.shared.captureScrolling()
+        case .colorPicker:
+            CaptureCoordinator.shared.pickColors()
         case .library:
             CaptureLibraryModel.shared.show()
         case .clipboardHistory:

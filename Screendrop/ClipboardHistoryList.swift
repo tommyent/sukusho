@@ -75,7 +75,10 @@ nonisolated enum ClipboardList {
         case .images: entry.kind == .image || entry.referencedImage != nil
         case .text: textForm(of: entry) == .plain
         case .links: textForm(of: entry) == .link
-        case .colors: if case .color = textForm(of: entry) { true } else { false }
+        case .colors: switch textForm(of: entry) {
+            case .color, .palette: true
+            case .plain, .link, nil: false
+            }
         case .files: entry.kind == .files
         case .saved: entry.isArchived
         case .snippets: entry.kind == .snippet
@@ -286,7 +289,11 @@ nonisolated enum ClipboardList {
                 .first { !$0.allSatisfy(\.isWhitespace) }.map { $0.trimmingCharacters(in: .whitespaces) }
             return line.map { String($0.prefix(300)) } ?? "Untitled Snippet"
         case .text:
-            if case .color(let hex) = textForm(of: entry) { return hex }
+            switch textForm(of: entry) {
+            case .color(let hex): return hex
+            case .palette(let hexes): return hexes.joined(separator: ", ")
+            case .plain, .link, nil: break
+            }
             let line = (entry.text ?? "").split(whereSeparator: \.isNewline)
                 .first { !$0.allSatisfy(\.isWhitespace) }.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
             return String(line.prefix(300))
@@ -387,8 +394,11 @@ nonisolated enum ClipboardList {
     static func cardTitle(of entry: ClipboardEntry) -> String? {
         switch entry.kind {
         case .text:
-            if case .color = textForm(of: entry) { return (entry.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
-            return nil
+            switch textForm(of: entry) {
+            case .color: return (entry.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            case .palette(let hexes): return "\(hexes.count) colors"
+            case .plain, .link, nil: return nil
+            }
         case .image:
             if let name = entry.capture?.name, !name.isEmpty { return name }
             if let title = entry.modelTitle, !title.isEmpty { return title }
@@ -415,12 +425,13 @@ nonisolated enum ClipboardList {
         case .text:
             switch textForm(of: entry) {
             case .color: return body
+            case .palette(let hexes): return "\(hexes.count) colors"
             case .link:
                 if let url = URL(string: body), let host = url.host {
                     let tail = url.lastPathComponent
                     return tail.isEmpty || tail == "/" ? host : host + "/" + tail
                 }
-            default: break
+            case .plain, nil: break
             }
             let lines = body.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
             if looksLikeCode(entry) {
@@ -439,7 +450,7 @@ nonisolated enum ClipboardList {
         switch textForm(of: entry) {
         case .plain: looksLikeCode(entry) ? .code : .text
         case .link: .link
-        default: nil
+        case .color, .palette, nil: nil
         }
     }
 
@@ -459,7 +470,8 @@ nonisolated enum ClipboardList {
             switch textForm(of: entry) {
             case .link: return "Link"
             case .color: return "Color"
-            default: return "Text"
+            case .palette: return "Palette"
+            case .plain, nil: return "Text"
             }
         }
     }

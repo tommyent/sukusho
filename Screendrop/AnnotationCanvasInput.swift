@@ -4,6 +4,10 @@ import SwiftUI
 /// Native magnification recognition owns the pinch lifecycle. The event monitor
 /// handles scrolling only; it never interprets magnification events or phases.
 struct AnnotationCanvasInputHandler: NSViewRepresentable {
+    let tracksPointer: Bool
+    /// The tool dock's width, read as the pointer moves: it floats over the canvas's top centre.
+    let dockWidth: () -> CGFloat
+    let onPointerMove: (CGPoint?) -> Void
     let onPan: (CGFloat, CGFloat) -> Void
     let onZoom: (CGFloat, CGPoint) -> Void
     let onBeginPinch: (CGPoint) -> Void
@@ -17,16 +21,21 @@ struct AnnotationCanvasInputHandler: NSViewRepresentable {
     }
 
     func updateNSView(_ view: InputView, context: Context) {
+        view.dockWidth = dockWidth
+        view.onPointerMove = onPointerMove
         view.onPan = onPan
         view.onZoom = onZoom
         view.onBeginPinch = onBeginPinch
         view.onPinch = onPinch
         view.onEndPinch = onEndPinch
+        view.setTracksPointer(tracksPointer)
     }
 
     static func dismantleNSView(_ view: InputView, coordinator: ()) { view.detach() }
 
     final class InputView: NSView, NSGestureRecognizerDelegate {
+        var dockWidth: () -> CGFloat = { 0 }
+        var onPointerMove: ((CGPoint?) -> Void)?
         var onPan: ((CGFloat, CGFloat) -> Void)?
         var onZoom: ((CGFloat, CGPoint) -> Void)?
         var onBeginPinch: ((CGPoint) -> Void)?
@@ -39,6 +48,8 @@ struct AnnotationCanvasInputHandler: NSViewRepresentable {
             return recognizer
         }()
         private var scrollMonitor: Any?
+        private var mouseMovedMonitor: Any?
+        private var tracksPointer = false
         private var suppressScrollMomentum = false
 
         override var isFlipped: Bool { true }
@@ -55,18 +66,71 @@ struct AnnotationCanvasInputHandler: NSViewRepresentable {
             scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
                 self?.handleScroll(event) ?? event
             }
+            updatePointerMonitor(syncImmediately: tracksPointer)
+        }
+
+        func setTracksPointer(_ enabled: Bool) {
+            let changed = enabled != tracksPointer
+            tracksPointer = enabled
+            updatePointerMonitor(syncImmediately: changed && enabled)
+        }
+
+        private func updatePointerMonitor(syncImmediately: Bool) {
+            guard tracksPointer, let window else {
+                if let mouseMovedMonitor { NSEvent.removeMonitor(mouseMovedMonitor) }
+                mouseMovedMonitor = nil
+                return
+            }
+            // Remote desktop sessions can deliver mouseMoved without re-triggering
+            // SwiftUI's NSTrackingArea after clicking the floating tool dock.
+            window.acceptsMouseMovedEvents = true
+            if mouseMovedMonitor == nil {
+                mouseMovedMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+                    self?.handleMouseMoved(event)
+                    return event
+                }
+            }
+            if syncImmediately {
+                let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                if isCanvasPoint(point) {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.tracksPointer, let currentWindow = self.window else { return }
+                        let current = self.convert(currentWindow.mouseLocationOutsideOfEventStream, from: nil)
+                        if self.isCanvasPoint(current) { self.onPointerMove?(current) }
+                    }
+                }
+            }
+        }
+
+        private func isCanvasPoint(_ point: CGPoint) -> Bool {
+            guard bounds.contains(point) else { return false }
+            // Over the dock, an image zoomed in under it isn't hovered: the dock's own hover and cursor win, as they
+            // did before this monitor, when SwiftUI's hover ended at the dock's edge.
+            let width = dockWidth()
+            let dock = CGRect(x: bounds.midX - width / 2, y: AnnotationToolDock.topPadding, width: width,
+                              height: AnnotationToolDock.height)
+            return !dock.contains(point)
+        }
+
+        private func handleMouseMoved(_ event: NSEvent) {
+            guard tracksPointer, let window, event.window == window, window.isKeyWindow else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            onPointerMove?(isCanvasPoint(point) ? point : nil)
         }
 
         func detach() {
             magnifier.view?.removeGestureRecognizer(magnifier)
             if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
             scrollMonitor = nil
+            if let mouseMovedMonitor { NSEvent.removeMonitor(mouseMovedMonitor) }
+            mouseMovedMonitor = nil
             onEndPinch?()
             suppressScrollMomentum = false
         }
 
         deinit {
             if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
+            if let mouseMovedMonitor { NSEvent.removeMonitor(mouseMovedMonitor) }
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: NSGestureRecognizer) -> Bool {

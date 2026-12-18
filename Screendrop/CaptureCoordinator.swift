@@ -62,6 +62,16 @@ final class CaptureCoordinator {
         }
     }
 
+    /// Starts the screen Color Picker, or ends the one in progress: as with Scrolling Capture, pressing the shortcut
+    /// again is a way to say Done, and copies what was picked.
+    func pickColors() {
+        if ScreenColorPickerPresenter.shared.isActive {
+            ScreenColorPickerPresenter.shared.finish()
+        } else if ScreenRecordingManager.ensureScreenCapturePermission(to: "pick colors from the screen") {
+            ScreenColorPickerPresenter.shared.start()
+        }
+    }
+
     // MARK: - Awaitable Capture Actions
 
     /// Awaitable variants for callers (App Intents / Shortcuts) that need the
@@ -96,6 +106,7 @@ final class CaptureCoordinator {
 
     @discardableResult
     private func performCaptureFullscreen(reportFailure: Bool) async -> ScreencaptureOutcome {
+        ScreenColorPickerPresenter.shared.finish()
         guard ScreenRecordingManager.ensureScreenCapturePermission(to: "take screenshots") else { return .cancelled }
         let displayID = ActiveDisplayResolver.activeDisplayID(preferPointer: false)
         PreviewWindowPlacement.shared.setTargetDisplayID(displayID)
@@ -118,6 +129,7 @@ final class CaptureCoordinator {
 
     @discardableResult
     private func performCaptureWindow(reportFailure: Bool) async -> ScreencaptureOutcome {
+        ScreenColorPickerPresenter.shared.finish()
         guard ScreenRecordingManager.ensureScreenCapturePermission(to: "take screenshots") else { return .cancelled }
         // The self-timer is handled by screencapture's `-T` so the delay
         // happens *after* the window is picked, not before.
@@ -170,6 +182,7 @@ final class CaptureCoordinator {
     /// The system crosshair, kept behind `areaCaptureUsesSystemPicker`.
     @discardableResult
     private func performSystemCaptureArea(reportFailure: Bool) async -> ScreencaptureOutcome {
+        ScreenColorPickerPresenter.shared.finish()
         guard ScreenRecordingManager.ensureScreenCapturePermission(to: "take screenshots") else { return .cancelled }
         // The self-timer is handled by screencapture's `-T` so the delay
         // happens *after* the area is drawn, not before.
@@ -195,6 +208,7 @@ final class CaptureCoordinator {
     /// (no awaitable scrolling caller exists today).
     @discardableResult
     private func performCaptureScrolling() async -> URL? {
+        ScreenColorPickerPresenter.shared.finish()
         // The app being scrolled is frontmost when the capture starts.
         let probe = CaptureSourceProbe(tracksPointer: false)
         guard let capture = await ScrollingCapturePresenter.shared.run() else { return nil }
