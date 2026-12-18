@@ -57,7 +57,7 @@ struct AnnotationToolDock: View {
             AnnotationDockButton(
                 systemImage: "eyedropper",
                 title: "Pick Color",
-                help: "Pick a color: click the image to copy its hex. Tab copies the color under the pointer any time.",
+                help: "Pick a color: click the image to copy its hex. Hold or tap Shift for the magnifier. Tab copies the color under the pointer any time.",
                 isSelected: probe.isPicking
             ) {
                 probe.isPicking.toggle()
@@ -132,23 +132,34 @@ struct AnnotationDockButton: View {
 /// or just after a copy.
 struct PixelColorBadge: View {
     let color: PixelColor
-    let copied: Bool
+    /// The hex just copied, which it names rather than whatever the pointer has moved onto since.
+    let copiedHex: String?
+
+    private static let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+    private var text: String { copiedHex.map { "Copied \($0)" } ?? color.hex }
+
+    /// Its size as drawn, so it can be kept inside the viewport.
+    var size: CGSize {
+        let text = (text as NSString).size(withAttributes: [.font: Self.font])
+        return CGSize(width: ceil(text.width) + 36, height: max(14, ceil(text.height)) + 10)
+    }
 
     var body: some View {
         HStack(spacing: 6) {
             RoundedRectangle(cornerRadius: 3)
-                .fill(Color(color))
+                .fill(copiedHex.flatMap(Color.init(clipboardHex:)) ?? Color(color))
                 .frame(width: 14, height: 14)
                 .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(Color.primary.opacity(0.25), lineWidth: 0.5) }
-            Text(copied ? "Copied \(color.hex)" : color.hex)
-                .font(.system(size: 11, weight: .medium).monospacedDigit())
+            Text(text)
+                .font(Font(Self.font))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .floatingGlass(in: Capsule())
+        .fixedSize()
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(copied ? "Copied \(color.hex)" : "Color under the pointer, \(color.hex)")
+        .accessibilityLabel(copiedHex != nil ? text : "Color under the pointer, \(color.hex)")
     }
 }
 

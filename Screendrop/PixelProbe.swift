@@ -33,12 +33,21 @@ final class PixelProbe {
     /// the colour under it instead of drawing.
     var isPicking = false {
         didSet {
+            loupeShift = PixelLoupeShift()
             if isPicking {
                 isMeasuringTool = false
                 decodeIfNeeded()
+                loupeShowsCopy = false
+                // Shift already down when it's armed shows the loupe at once.
+                loupeShift.shift(isDown: NSEvent.modifierFlags.contains(.shift), at: .now)
             }
         }
     }
+    /// Shift's circular loupe while the eyedropper is armed: held, or tapped to keep it until the pick.
+    private(set) var loupeShift = PixelLoupeShift()
+    /// The pick was made through the loupe, which stays up with "Copied #…" while that shows.
+    private(set) var loupeShowsCopy = false
+    var showsColorLoupe: Bool { isPicking ? loupeShift.isShown : loupeShowsCopy && copiedHex != nil }
     /// The dock's ruler is armed: the pointer shows the distance between edges
     /// under it, and clicks measure between two points, until Escape or another tool.
     var isMeasuringTool = false {
@@ -202,6 +211,13 @@ final class PixelProbe {
         includesMeasureBorder = false
         twoPoint = PixelTwoPoint()
         measureRestPoint = nil
+        endLoupeShift()
+        loupeShowsCopy = false
+    }
+
+    /// Forgets Shift, as when the window stops being key and its release would never arrive.
+    func endLoupeShift() {
+        loupeShift = PixelLoupeShift()
     }
 
     /// Follows the pointer, in canvas points after the camera's unproject;
@@ -254,6 +270,7 @@ final class PixelProbe {
         let sensitivityChanged = sensitive != isSensitiveMeasuring
         if sensitivityChanged { isSensitiveMeasuring = sensitive }
         if border != includesMeasureBorder { includesMeasureBorder = border }
+        if isPicking { loupeShift.shift(isDown: border, at: .now) }
         if announce, sensitivityChanged, isMeasuringTool || measuring != nil {
             AccessibilityNotification.Announcement(measureSensitivity.accessibilityAnnouncement).post()
         }
@@ -298,6 +315,7 @@ final class PixelProbe {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(hex, forType: .string)
         copiedHex = hex
+        loupeShowsCopy = isPicking && loupeShift.isShown
         // The badge shows it; VoiceOver hears it.
         AccessibilityNotification.Announcement("Copied \(hex)").post()
         clearCopied?.cancel()

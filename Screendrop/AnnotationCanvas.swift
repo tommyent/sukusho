@@ -177,6 +177,13 @@ struct AnnotationCanvas: View {
                         placesPoints: probe.isMeasuringTool
                     )
                 }
+
+                // The eyedropper's badge, or Shift's loupe: flat over the scene, as the ruler's labels are.
+                if !model.isCropping, let probe, probe.measuring == nil, !probe.isMeasuringTool,
+                   probe.isPicking || probe.copiedHex != nil,
+                   let color = probe.hovered, let pointer = hoveredLocation {
+                    PixelColorReadout(probe: probe, color: color, pointer: pointer, imageFrame: imageFrame, projection: projection)
+                }
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             // Image, background, AppKit annotations, crop and watermark share
@@ -546,14 +553,7 @@ struct AnnotationCanvas: View {
             )
             .animation(.canvasMoveIfAllowed) { $0.opacity(model.isCropping ? 1 : 0) }
 
-            // The ruler is drawn over the whole scene, in the body.
-            if !model.isCropping, let probe, probe.measuring == nil, !probe.isMeasuringTool,
-               probe.isPicking || probe.copiedHex != nil,
-               let color = probe.hovered, let pointer = hoveredLocation {
-                PixelColorBadge(color: color, copied: probe.copiedHex != nil)
-                    .fixedSize()
-                    .position(x: pointer.x + 64, y: pointer.y - 22)
-            }
+            // The ruler and the eyedropper's readout are drawn over the whole scene, in the body.
         }
         .frame(width: viewportSize.width, height: viewportSize.height, alignment: .topLeading)
     }

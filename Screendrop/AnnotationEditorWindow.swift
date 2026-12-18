@@ -203,6 +203,10 @@ private struct AnnotationEditorContent: View {
                     model.scheduleIdleSave()
                 }
             }
+            // Shift's release never reaches a window that isn't key, so a loupe it held or kept goes.
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+                if let window = note.object as? NSWindow, window === hostWindow.window { probe.endLoupeShift() }
+            }
             .onChange(of: focusedField) { _, _ in model.scheduleIdleSave() }
             .onDeleteCommand {
                 if !model.isBlockingCommit { model.deleteSelectedAnnotation() }
