@@ -425,9 +425,13 @@ private final class ScreenColorPickerView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let eventPoint = convert(event.locationInWindow, from: nil)
-        let point = isNudged ? (pointer ?? eventPoint) : eventPoint
-        movePointer(to: point, nudged: false)
-        onPick?(point)
+        if isNudged, let point = pointer {
+            // Keep `isNudged` until the real pointer moves so a double-click or repeat click stays on the nudged pixel.
+            onPick?(point)
+        } else {
+            movePointer(to: eventPoint, nudged: false)
+            onPick?(eventPoint)
+        }
     }
 
     func syncPointer(screenLocation: CGPoint) {
