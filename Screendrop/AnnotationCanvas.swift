@@ -193,6 +193,17 @@ struct AnnotationCanvas: View {
             .contentShape(Rectangle())
             .background(
                 AnnotationCanvasInputHandler(
+                    tracksPointer: probe?.isPicking == true || probe?.isMeasuringTool == true,
+                    onPointerMove: { location in
+                        updateHover(
+                            at: location,
+                            effectiveCamera: effectiveCamera,
+                            canvasFrame: displayLayout.canvasFrame,
+                            imageFrame: imageFrame,
+                            boundaryFrame: boundaryFrame,
+                            projection: projection
+                        )
+                    },
                     onPan: { dx, dy in model.panBy(dx: dx, dy: dy) },
                     onZoom: { factor, anchor in model.zoomBy(factor, anchor: anchor) },
                     onBeginPinch: { anchor in
@@ -230,26 +241,18 @@ struct AnnotationCanvas: View {
                 }
             }
             .onContinuousHover { phase in
-                switch phase {
-                case .active(let location):
-                    if effectiveCamera.hasEffect && !displayLayout.canvasFrame.contains(location) {
-                        hoveredLocation = nil
-                        probe?.hover(nil, imageFrame: imageFrame)
-                        model.updateHoveredAnnotation(at: nil, imageFrame: imageFrame, boundaryFrame: boundaryFrame)
-                        setCursor(.arrow)
-                        return
-                    }
-                    let mappedLocation = projection.unproject(location)
-                    hoveredLocation = mappedLocation
-                    probe?.hover(mappedLocation, imageFrame: imageFrame)
-                    model.updateHoveredAnnotation(at: mappedLocation, imageFrame: imageFrame, boundaryFrame: boundaryFrame)
-                    updateCursor(at: mappedLocation, imageFrame: imageFrame, boundaryFrame: boundaryFrame)
-                case .ended:
-                    hoveredLocation = nil
-                    probe?.hover(nil, imageFrame: imageFrame)
-                    model.updateHoveredAnnotation(at: nil, imageFrame: imageFrame, boundaryFrame: boundaryFrame)
-                    setCursor(.arrow)
+                let location: CGPoint? = switch phase {
+                case .active(let point): point
+                case .ended: nil
                 }
+                updateHover(
+                    at: location,
+                    effectiveCamera: effectiveCamera,
+                    canvasFrame: displayLayout.canvasFrame,
+                    imageFrame: imageFrame,
+                    boundaryFrame: boundaryFrame,
+                    projection: projection
+                )
             }
             .onChange(of: model.selectedTool) { _, _ in
                 refreshCursor(imageFrame: imageFrame, boundaryFrame: boundaryFrame)
@@ -805,7 +808,7 @@ struct AnnotationCanvas: View {
                 guard !swallowsPress else { return }
                 let startLocation = projection.unproject(value.startLocation)
                 let location = projection.unproject(value.location)
-                if !hasActiveInteraction, pickColor()
+                if !hasActiveInteraction, pickColor(at: startLocation, imageFrame: imageFrame)
                     || cropToRegion(at: startLocation, imageFrame: imageFrame)
                     || measuringClick(at: startLocation, imageFrame: imageFrame) {
                     swallowsPress = true
@@ -851,11 +854,45 @@ struct AnnotationCanvas: View {
         window.makeFirstResponder(nil)
     }
 
+    /// Updates canvas hover state from SwiftUI `.onContinuousHover` or the AppKit
+    /// `.mouseMoved` monitor (used while Pick Color or Measure is armed so remote
+    /// desktop pointers stay tracked even when tracking areas miss `mouseEntered`).
+    private func updateHover(
+        at location: CGPoint?,
+        effectiveCamera: AnnotationCameraSettings,
+        canvasFrame: CGRect,
+        imageFrame: CGRect,
+        boundaryFrame: CGRect,
+        projection: AnnotationCameraProjection
+    ) {
+        guard let location else {
+            hoveredLocation = nil
+            probe?.hover(nil, imageFrame: imageFrame)
+            model.updateHoveredAnnotation(at: nil, imageFrame: imageFrame, boundaryFrame: boundaryFrame)
+            setCursor(.arrow)
+            return
+        }
+        if effectiveCamera.hasEffect && !canvasFrame.contains(location) {
+            hoveredLocation = nil
+            probe?.hover(nil, imageFrame: imageFrame)
+            model.updateHoveredAnnotation(at: nil, imageFrame: imageFrame, boundaryFrame: boundaryFrame)
+            setCursor(.arrow)
+            return
+        }
+        let mappedLocation = projection.unproject(location)
+        hoveredLocation = mappedLocation
+        probe?.hover(mappedLocation, imageFrame: imageFrame)
+        model.updateHoveredAnnotation(at: mappedLocation, imageFrame: imageFrame, boundaryFrame: boundaryFrame)
+        updateCursor(at: mappedLocation, imageFrame: imageFrame, boundaryFrame: boundaryFrame)
+    }
+
     /// With the eyedropper armed, a press copies the colour under it and
     /// disarms, instead of drawing. False when the eyedropper is off.
-    private func pickColor() -> Bool {
+    private func pickColor(at location: CGPoint, imageFrame: CGRect) -> Bool {
         guard !model.isCropping, let probe, probe.isPicking else { return false }
         takeKeyboardFocusFromInspector()
+        hoveredLocation = location
+        probe.hover(location, imageFrame: imageFrame)
         _ = probe.copyHovered()
         probe.isPicking = false
         return true
