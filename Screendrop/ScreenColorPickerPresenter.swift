@@ -238,8 +238,8 @@ final class ScreenColorPickerPresenter {
         guard let index = AreaPickerGuides.owningDisplayIndex(for: mouse, in: panels.map(\.frame)),
               let view = panels[index].contentView as? ScreenColorPickerView, let screen = panels[index].screen,
               let displayID = ActiveDisplayResolver.displayID(for: screen) else { return nil }
-        // Keep the view's own sub-point pixel centre after arrow-key nudging: CGWarpMouseCursorPosition truncates
-        // fractional logical points on Retina, so re-reading NSEvent.mouseLocation would stall on odd pixels.
+        // Keep the view's own sub-point pixel centre after arrow-key nudging so consecutive 1-pixel Retina steps and
+        // Space-to-pick stay on the exact pixel centred in the loupe regardless of OS cursor rounding.
         let point = view.pointer ?? view.convert(panels[index].convertPoint(fromScreen: mouse), from: nil)
         return (view, point, displayID)
     }
@@ -252,7 +252,7 @@ final class ScreenColorPickerPresenter {
         CGWarpMouseCursorPosition(CGPoint(x: origin.x + target.x, y: origin.y + target.y))
         // Re-associate immediately so subsequent physical mouse moves aren't suppressed for ~0.25 s.
         CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
-        owner.view.movePointer(to: target)
+        owner.view.movePointer(to: target, nudged: true)
     }
 
     // MARK: - Keys and endings
@@ -266,7 +266,7 @@ final class ScreenColorPickerPresenter {
     }
 
     private func handle(_ event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let step = flags.contains(.shift) ? 10 : 1
         if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "z" {
             removeLastPick()
@@ -332,6 +332,8 @@ private final class ScreenColorPickerView: NSView {
     /// Points from the display's bottom edge to the hint; nil once it has been shown often enough.
     private let hintInset: CGFloat?
     private(set) var pointer: CGPoint?
+    /// True after an arrow-key nudge until the real pointer moves, so a click picks the nudged pixel shown in the loupe.
+    private var isNudged = false
 
     init(frame: CGRect, buffer: PixelBuffer, backingScale: CGFloat, hintInset: CGFloat?) {
         self.buffer = buffer
@@ -422,8 +424,9 @@ private final class ScreenColorPickerView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        movePointer(to: point)
+        let eventPoint = convert(event.locationInWindow, from: nil)
+        let point = isNudged ? (pointer ?? eventPoint) : eventPoint
+        movePointer(to: point, nudged: false)
         onPick?(point)
     }
 
@@ -434,12 +437,14 @@ private final class ScreenColorPickerView: NSView {
 
     func clearPointer() {
         pointer = nil
+        isNudged = false
         loupeView.clear()
         updateHint()
     }
 
-    func movePointer(to point: CGPoint) {
+    func movePointer(to point: CGPoint, nudged: Bool = false) {
         pointer = point
+        isNudged = nudged
         // Esc, Space and the arrows go to the display the pointer is on.
         if let window, !window.isKeyWindow { window.makeKey() }
         if let pixel = buffer.pixel(at: point, imageFrame: bounds), let color = buffer.color(x: pixel.x, y: pixel.y) {
