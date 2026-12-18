@@ -141,10 +141,9 @@ final class ScreenColorPickerPresenter {
                 guard let self, let view else { return }
                 self.pick(in: view, at: point)
             }
-            view.onPointerMove = { [weak view] in
-                guard let view, let window = view.window else { return }
-                let loupe = view.loupeFrame.map { window.convertToScreen(view.convert($0, to: nil)) }
-                ColorPalettePanel.shared.updatePointerOverlap(screenPoint: NSEvent.mouseLocation, loupeScreenRect: loupe)
+            view.onPointerMove = { [weak self, weak view] in
+                guard let self, let view else { return }
+                self.updatePaletteOverlap(for: view)
             }
             panel.contentView = view
             if panels.isEmpty {
@@ -203,11 +202,25 @@ final class ScreenColorPickerPresenter {
         if case .added = palette.recordPick(color.hex) {
             pins.append((color.hex, view.addPin(at: point, color: color)))
         }
+        // Fade the newly shown or resized pane immediately if the pick landed underneath it.
+        updatePaletteOverlap(for: view)
         let count = palette.session.colors.count
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
             .announcement: "Picked \(color.hex), \(count) \(count == 1 ? "color" : "colors")",
             .priority: NSAccessibilityPriorityLevel.high.rawValue,
         ])
+    }
+
+    private func updatePaletteOverlap(for view: ScreenColorPickerView) {
+        guard let window = view.window else { return }
+        let screenPoint: CGPoint
+        if let local = view.pointer {
+            screenPoint = window.convertToScreen(CGRect(origin: view.convert(local, to: nil), size: .zero)).origin
+        } else {
+            screenPoint = NSEvent.mouseLocation
+        }
+        let loupe = view.loupeFrame.map { window.convertToScreen(view.convert($0, to: nil)) }
+        ColorPalettePanel.shared.updatePointerOverlap(screenPoint: screenPoint, loupeScreenRect: loupe)
     }
 
     private func removeLastPick() {
@@ -225,7 +238,10 @@ final class ScreenColorPickerPresenter {
         guard let index = AreaPickerGuides.owningDisplayIndex(for: mouse, in: panels.map(\.frame)),
               let view = panels[index].contentView as? ScreenColorPickerView, let screen = panels[index].screen,
               let displayID = ActiveDisplayResolver.displayID(for: screen) else { return nil }
-        return (view, view.convert(panels[index].convertPoint(fromScreen: mouse), from: nil), displayID)
+        // Keep the view's own sub-point pixel centre after arrow-key nudging: CGWarpMouseCursorPosition truncates
+        // fractional logical points on Retina, so re-reading NSEvent.mouseLocation would stall on odd pixels.
+        let point = view.pointer ?? view.convert(panels[index].convertPoint(fromScreen: mouse), from: nil)
+        return (view, point, displayID)
     }
 
     /// Moves the real pointer by whole physical pixels on its display, and the loupe with it: on Retina a pixel is
@@ -234,6 +250,8 @@ final class ScreenColorPickerPresenter {
         guard let owner = pointerOwner, let target = owner.view.point(movedFrom: owner.point, dx: dx, dy: dy) else { return }
         let origin = CGDisplayBounds(owner.displayID).origin
         CGWarpMouseCursorPosition(CGPoint(x: origin.x + target.x, y: origin.y + target.y))
+        // Re-associate immediately so subsequent physical mouse moves aren't suppressed for ~0.25 s.
+        CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
         owner.view.movePointer(to: target)
     }
 
@@ -250,10 +268,13 @@ final class ScreenColorPickerPresenter {
     private func handle(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let step = flags.contains(.shift) ? 10 : 1
+        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "z" {
+            removeLastPick()
+            return true
+        }
         switch Int(event.keyCode) {
         case kVK_Escape, kVK_Return, kVK_ANSI_KeypadEnter: finish()
         case kVK_Delete: removeLastPick()
-        case kVK_ANSI_Z where flags.contains(.command): removeLastPick()
         case kVK_Space:
             if !event.isARepeat, let owner = pointerOwner { pick(in: owner.view, at: owner.point) }
         case kVK_LeftArrow: nudge(dx: -step, dy: 0)
@@ -310,7 +331,7 @@ private final class ScreenColorPickerView: NSView {
     private let hintView = AreaPickerBadgeView()
     /// Points from the display's bottom edge to the hint; nil once it has been shown often enough.
     private let hintInset: CGFloat?
-    private var pointer: CGPoint?
+    private(set) var pointer: CGPoint?
 
     init(frame: CGRect, buffer: PixelBuffer, backingScale: CGFloat, hintInset: CGFloat?) {
         self.buffer = buffer
@@ -358,11 +379,7 @@ private final class ScreenColorPickerView: NSView {
 
     /// The centre of the pixel `dx`, `dy` physical pixels from the one under `point`, kept on this display.
     func point(movedFrom point: CGPoint, dx: Int, dy: Int) -> CGPoint? {
-        guard bounds.width > 0, bounds.height > 0 else { return nil }
-        let scaleX = CGFloat(buffer.width) / bounds.width, scaleY = CGFloat(buffer.height) / bounds.height
-        let x = min(max(Int((point.x * scaleX).rounded(.down)) + dx, 0), buffer.width - 1)
-        let y = min(max(Int((point.y * scaleY).rounded(.down)) + dy, 0), buffer.height - 1)
-        return CGPoint(x: (CGFloat(x) + 0.5) / scaleX, y: (CGFloat(y) + 0.5) / scaleY)
+        PixelLoupeLayout.nudgedPoint(from: point, dx: dx, dy: dy, pixelSize: (buffer.width, buffer.height), in: bounds.size)
     }
 
     /// A pin whose tip is on the picked spot, filled with its colour, under the loupe.

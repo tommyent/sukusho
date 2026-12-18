@@ -92,25 +92,30 @@ struct AnnotationCanvasInputHandler: NSViewRepresentable {
             }
             if syncImmediately {
                 let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-                if bounds.contains(point) {
+                if isCanvasPoint(point) {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.tracksPointer, let currentWindow = self.window else { return }
                         let current = self.convert(currentWindow.mouseLocationOutsideOfEventStream, from: nil)
-                        if self.bounds.contains(current) { self.onPointerMove?(current) }
+                        if self.isCanvasPoint(current) { self.onPointerMove?(current) }
                     }
                 }
             }
         }
 
-        private func handleMouseMoved(_ event: NSEvent) {
-            guard tracksPointer, let window, event.window == window, window.isKeyWindow else { return }
-            let point = convert(event.locationInWindow, from: nil)
+        private func isCanvasPoint(_ point: CGPoint) -> Bool {
+            guard bounds.contains(point) else { return false }
             // Over the dock, an image zoomed in under it isn't hovered: the dock's own hover and cursor win, as they
             // did before this monitor, when SwiftUI's hover ended at the dock's edge.
             let width = dockWidth()
             let dock = CGRect(x: bounds.midX - width / 2, y: AnnotationToolDock.topPadding, width: width,
                               height: AnnotationToolDock.height)
-            onPointerMove?(bounds.contains(point) && !dock.contains(point) ? point : nil)
+            return !dock.contains(point)
+        }
+
+        private func handleMouseMoved(_ event: NSEvent) {
+            guard tracksPointer, let window, event.window == window, window.isKeyWindow else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            onPointerMove?(isCanvasPoint(point) ? point : nil)
         }
 
         func detach() {

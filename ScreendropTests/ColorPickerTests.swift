@@ -122,4 +122,26 @@ struct ColorPickerTests {
         #expect(abs(Int(color.blue) - expected.2) <= 1)
         #expect(color.alpha == 255)
     }
+
+    /// Stepping 1 physical pixel on a 2x Retina display visits every odd and even pixel without stalling or skipping.
+    @Test func nudgingOnRetinaVisitsEveryPhysicalPixel() throws {
+        let bounds = CGSize(width: 100, height: 100)
+        let pixels = (width: 200, height: 200)
+        var point = CGPoint(x: 10.25, y: 20.25) // pixel (20, 40)
+        var xs: [Int] = []
+        for _ in 0..<4 {
+            point = try #require(PixelLoupeLayout.nudgedPoint(from: point, dx: 1, dy: 0, pixelSize: pixels, in: bounds))
+            xs.append(Int((point.x * 2).rounded(.down)))
+        }
+        #expect(xs == [21, 22, 23, 24])
+        for _ in 0..<2 {
+            point = try #require(PixelLoupeLayout.nudgedPoint(from: point, dx: -1, dy: 0, pixelSize: pixels, in: bounds))
+            xs.append(Int((point.x * 2).rounded(.down)))
+        }
+        #expect(xs == [21, 22, 23, 24, 23, 22])
+        // Clamps cleanly at the top-left corner.
+        let corner = try #require(PixelLoupeLayout.nudgedPoint(from: CGPoint(x: 0.25, y: 0.25), dx: -10, dy: -10,
+                                                               pixelSize: pixels, in: bounds))
+        #expect(corner == CGPoint(x: 0.25, y: 0.25))
+    }
 }

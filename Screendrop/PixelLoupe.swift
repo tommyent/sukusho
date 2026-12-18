@@ -34,6 +34,19 @@ nonisolated enum PixelLoupeLayout {
         return Placement(loupe: CGRect(x: x - half, y: loupeY, width: diameter, height: diameter),
                          pillCenter: CGPoint(x: x, y: pillY), isBelow: isBelow)
     }
+
+    /// The centre of the pixel `dx`, `dy` physical pixels from the one under `point`, clamped to `pixelSize`.
+    /// Callers must pass the previous sub-point centre (not a truncated integer OS cursor position) so 1-pixel
+    /// nudging on 2x/3x displays steps through every odd and even physical pixel without stalling or skipping.
+    static func nudgedPoint(from point: CGPoint, dx: Int, dy: Int, pixelSize: (width: Int, height: Int),
+                            in boundsSize: CGSize) -> CGPoint? {
+        guard boundsSize.width > 0, boundsSize.height > 0, pixelSize.width > 0, pixelSize.height > 0 else { return nil }
+        let scaleX = CGFloat(pixelSize.width) / boundsSize.width
+        let scaleY = CGFloat(pixelSize.height) / boundsSize.height
+        let x = min(max(Int((point.x * scaleX).rounded(.down)) + dx, 0), pixelSize.width - 1)
+        let y = min(max(Int((point.y * scaleY).rounded(.down)) + dy, 0), pixelSize.height - 1)
+        return CGPoint(x: (CGFloat(x) + 0.5) / scaleX, y: (CGFloat(y) + 0.5) / scaleY)
+    }
 }
 
 /// Shift's loupe while the eyedropper is armed: shown while Shift is held, and a tap under `tapLimit` keeps it until
