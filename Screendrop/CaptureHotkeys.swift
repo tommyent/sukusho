@@ -231,6 +231,8 @@ enum CaptureHotkeyAction: String, CaseIterable, Identifiable {
     case drawing
     case textCapture
     case scrollingCapture
+    /// Picks colours from anywhere on screen into a floating palette (`ScreenColorPickerPresenter`).
+    case colorPicker
     /// Not a capture: brings the Library forward from any app.
     case library
     /// Not a capture: the clipboard history popup, registered only while history is on.
@@ -256,6 +258,7 @@ enum CaptureHotkeyAction: String, CaseIterable, Identifiable {
         case .drawing: 9
         case .clipboardHistory: 8
         case .commandPalette: 10
+        case .colorPicker: 11
         }
     }
 
@@ -274,6 +277,7 @@ enum CaptureHotkeyAction: String, CaseIterable, Identifiable {
         case .library: "Show Library"
         case .clipboardHistory: "Clipboard History"
         case .commandPalette: "Command Palette"
+        case .colorPicker: "Color Picker"
         }
     }
 
@@ -304,6 +308,9 @@ enum CaptureHotkeyAction: String, CaseIterable, Identifiable {
         case .commandPalette:
             // ⇧⌘P, as Hashbrown's and the code editors' palettes; free in Sukusho (sd-458l).
             HotkeyShortcut(modifiers: [.shift, .command], keyCode: Int(kVK_ANSI_P))
+        case .colorPicker:
+            // ⇧⌘7: the owner's ⇧⌘6 is Siri's (2026-12-18).
+            HotkeyShortcut(modifiers: [.command, .shift], keyCode: Int(kVK_ANSI_7))
         }
     }
 
@@ -317,10 +324,11 @@ enum CaptureHotkeyAction: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Settings › Shortcuts' rows: 1 to 5, then O, L and V (the owner, 2026-11-17), then the palette's P.
+    /// Settings › Shortcuts' rows: 1 to 5, then O, the Color Picker's 7, L and V (the owner, 2026-11-17), then the
+    /// palette's P.
     static let settingsOrder: [CaptureHotkeyAction] = [
-        .fullscreen, .window, .area, .scrollingCapture, .screenRecording, .drawing, .textCapture, .library, .clipboardHistory,
-        .commandPalette,
+        .fullscreen, .window, .area, .scrollingCapture, .screenRecording, .drawing, .textCapture, .colorPicker, .library,
+        .clipboardHistory, .commandPalette,
     ]
 
     var preferencesKey: String {
@@ -345,6 +353,8 @@ enum CaptureHotkeyAction: String, CaseIterable, Identifiable {
             ScreendropPreferences.clipboardHistoryHotkeyKey
         case .commandPalette:
             "captureHotkey.commandPalette"
+        case .colorPicker:
+            ScreendropPreferences.colorPickerHotkeyKey
         }
     }
 }
@@ -387,9 +397,11 @@ enum CaptureHotkeyPreferences {
 
     /// The action another row's recorded keys took the palette's default from: a Capture Fullscreen recorded as ⇧⌘P
     /// before the palette came keeps it, and the palette has no keys until some are recorded for it (Sol, sd-458l). Only
-    /// the palette's default yields; the other rows' stay as they were.
+    /// the defaults of rows added after users had recorded keys yield (the palette, the Color Picker); the other rows'
+    /// stay as they were.
     static func defaultTakenBy(_ action: CaptureHotkeyAction, defaults: UserDefaults = .standard) -> CaptureHotkeyAction? {
-        guard action == .commandPalette, defaults.object(forKey: action.preferencesKey) == nil else { return nil }
+        guard action == .commandPalette || action == .colorPicker, defaults.object(forKey: action.preferencesKey) == nil
+        else { return nil }
         return CaptureHotkeyAction.allCases.first { other in
             guard other != action else { return false }
             let recorded = noModifiersShortcut(for: other, defaults: defaults) ?? defaults.data(forKey: other.preferencesKey)

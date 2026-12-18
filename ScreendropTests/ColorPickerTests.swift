@@ -1,11 +1,49 @@
-// The screen Color Picker: its floating palette's colours and what ending a session copies, and reading a pixel of a
-// wide-gamut screen as sRGB hex.
+// The screen Color Picker: its shortcut, its floating palette's colours and what ending a session copies, and reading
+// a pixel of a wide-gamut screen as sRGB hex.
 import AppKit
+import Carbon.HIToolbox
 import Foundation
 import Testing
 
 @Suite
 struct ColorPickerTests {
+    /// ⇧⌘7, as the owner's ⇧⌘6 is Siri's; a global row of its own in Settings, with no Beta tag.
+    @Test func theShortcutIsShiftCommandSeven() {
+        let picker = CaptureHotkeyAction.colorPicker
+        #expect(picker.defaultShortcut == HotkeyShortcut(modifiers: [.shift, .command], keyCode: Int(kVK_ANSI_7)))
+        #expect(picker.defaultShortcut.displayString == "⇧⌘7")
+        #expect(CaptureHotkeyAction.settingsOrder.contains(picker))
+        #expect(picker.isGlobal)
+        #expect(!picker.isBeta)
+        #expect(picker.title == "Color Picker")
+        #expect(Set(CaptureHotkeyAction.allCases.map(\.hotKeyID)).count == CaptureHotkeyAction.allCases.count, "no two share an ID")
+    }
+
+    /// Someone who already gave ⇧⌘7 to another row keeps it, and the Color Picker waits for keys of its own.
+    @Test func itsDefaultYieldsToKeysAlreadyRecorded() throws {
+        let name = "color-picker-keys-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let picker = CaptureHotkeyAction.colorPicker, shift7 = picker.defaultShortcut
+        #expect(CaptureHotkeyPreferences.shortcut(for: picker, defaults: defaults) == shift7)
+        CaptureHotkeyPreferences.saveShortcut(shift7, for: .window, defaults: defaults)
+        #expect(CaptureHotkeyPreferences.defaultTakenBy(picker, defaults: defaults) == .window)
+        #expect(CaptureHotkeyPreferences.shortcut(for: picker, defaults: defaults) == nil)
+        #expect(CaptureHotkeyPreferences.shortcut(for: .window, defaults: defaults) == shift7)
+        #expect(CaptureHotkeyPreferences.conflictingAction(for: shift7, excluding: .window, defaults: defaults) == nil)
+        // Its own recorded keys are its own, and a reset gives ⇧⌘7 back once it's free.
+        let shift8 = HotkeyShortcut(modifiers: [.shift, .command], keyCode: Int(kVK_ANSI_8))
+        CaptureHotkeyPreferences.saveShortcut(shift8, for: picker, defaults: defaults)
+        #expect(CaptureHotkeyPreferences.shortcut(for: picker, defaults: defaults) == shift8)
+        CaptureHotkeyPreferences.resetToDefault(.window, defaults: defaults)
+        CaptureHotkeyPreferences.resetToDefault(picker, defaults: defaults)
+        #expect(CaptureHotkeyPreferences.shortcut(for: picker, defaults: defaults) == shift7)
+        // The launch clean-up leaves a ⇧⌘7 recorded for another row alone: it isn't that row's default.
+        CaptureHotkeyPreferences.saveShortcut(shift7, for: .area, defaults: defaults)
+        CaptureHotkeyPreferences.dropStoredDefaults(defaults: defaults)
+        #expect(CaptureHotkeyPreferences.shortcut(for: .area, defaults: defaults) == shift7)
+        #expect(CaptureHotkeyPreferences.shortcut(for: picker, defaults: defaults) == nil)
+    }
     @Test func picksAddInOrderAndARepeatOnlyPointsAtItsStripe() {
         var session = ColorPaletteSession()
         #expect(session.add("#feaa09") == .added(0))

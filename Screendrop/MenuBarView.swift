@@ -45,6 +45,13 @@ struct CaptureMenuItems: View {
         .keyboardShortcut(MenuBarView.shortcut(for: .textCapture))
 
         Button {
+            CaptureCoordinator.shared.pickColors()
+        } label: {
+            Label(MenuBarView.title("Color Picker", for: .colorPicker), systemImage: "eyedropper")
+        }
+        .keyboardShortcut(MenuBarView.shortcut(for: .colorPicker))
+
+        Button {
             CaptureCoordinator.shared.captureScrolling()
         } label: {
             Label(

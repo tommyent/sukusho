@@ -135,6 +135,8 @@ final class ClipboardPopupPresenter {
     }
 
     private func present(capturedWindow: CapturedWindowTarget?) {
+        // The Color Picker's overlay would sit over the popup and keep the keys.
+        ScreenColorPickerPresenter.shared.finish()
         let panel = panel ?? makePanel()
         self.panel = panel
         // Keep the panel and its NSHostingView warm across opens so SwiftUI reuses its AttributeGraph;

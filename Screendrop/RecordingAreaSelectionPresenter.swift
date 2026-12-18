@@ -58,6 +58,7 @@ final class RecordingAreaSelectionPresenter {
                     windowSelection: ScrollingCaptureWindowSelection? = nil,
                     completion: @escaping (CGRect?) -> Void) {
         cancel()
+        ScreenColorPickerPresenter.shared.finish()
 
         guard let screen = ActiveDisplayResolver.screen(for: display.displayID) ?? NSScreen.main else {
             completion(nil)
@@ -87,6 +88,7 @@ final class RecordingAreaSelectionPresenter {
     /// `windows` are the on-screen app windows, front to back, in the same space.
     func selectScreenshotArea(windows: [CGRect]) async -> CGRect? {
         cancel()
+        ScreenColorPickerPresenter.shared.finish()
 
         let showsHint = ScreendropPreferences.takeAreaPickerHint()
         return await withCheckedContinuation { continuation in
@@ -1063,7 +1065,8 @@ final class RecordingAreaSelectionView: NSView {
 }
 
 /// Small click-through pill badge drawn at its exact content rect so the full-screen picker allocates no display-sized bitmap.
-private final class AreaPickerBadgeView: NSView {
+/// The screen Color Picker's hint uses it too.
+final class AreaPickerBadgeView: NSView {
     private static let padding = CGSize(width: 10, height: 6)
     private var label = ""
 

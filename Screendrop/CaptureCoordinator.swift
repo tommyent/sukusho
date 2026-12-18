@@ -62,6 +62,16 @@ final class CaptureCoordinator {
         }
     }
 
+    /// Starts the screen Color Picker, or ends the one in progress: as with Scrolling Capture, pressing the shortcut
+    /// again is a way to say Done, and copies what was picked.
+    func pickColors() {
+        if ScreenColorPickerPresenter.shared.isActive {
+            ScreenColorPickerPresenter.shared.finish()
+        } else if ScreenRecordingManager.ensureScreenCapturePermission(to: "pick colors from the screen") {
+            ScreenColorPickerPresenter.shared.start()
+        }
+    }
+
     // MARK: - Awaitable Capture Actions
 
     /// Awaitable variants for callers (App Intents / Shortcuts) that need the

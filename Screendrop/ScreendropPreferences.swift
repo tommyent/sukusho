@@ -28,6 +28,7 @@ enum ScreendropPreferences {
     static let libraryHotkeyKey = "captureHotkey.library"
     static let clipboardHistoryHotkeyKey = "captureHotkey.clipboardHistory"
     static let screenRecordingHotkeyKey = "captureHotkey.screenRecording"
+    static let colorPickerHotkeyKey = "captureHotkey.colorPicker"
     static let playSoundsKey = "playSounds"
     static let showMenuBarIconKey = "showMenuBarIcon"
     static let includeAppWindowsInCapturesKey = "includeAppWindowsInCaptures"
@@ -39,6 +40,7 @@ enum ScreendropPreferences {
     /// brings back the system crosshair for the Area screenshot and Capture Text.
     static let areaCaptureUsesSystemPickerKey = "areaCaptureUsesSystemPicker"
     static let areaPickerHintsShownKey = "areaPickerHintsShown"
+    static let colorPickerHintsShownKey = "colorPickerHintsShown"
     static let previewPositionKey = "previewPosition"
     static let previewAutoCloseSecondsKey = "previewAutoCloseSeconds"
     static let previewCloseAfterDraggingKey = "previewCloseAfterDragging"
@@ -289,6 +291,15 @@ enum ScreendropPreferences {
         let shown = UserDefaults.standard.integer(forKey: areaPickerHintsShownKey)
         guard shown < 3 else { return false }
         UserDefaults.standard.set(shown + 1, forKey: areaPickerHintsShownKey)
+        return true
+    }
+
+    /// Whether the Color Picker opening now shows its line about clicking, ⌫ and Esc: the first three times, as the
+    /// area picker's.
+    static func takeColorPickerHint() -> Bool {
+        let shown = UserDefaults.standard.integer(forKey: colorPickerHintsShownKey)
+        guard shown < 3 else { return false }
+        UserDefaults.standard.set(shown + 1, forKey: colorPickerHintsShownKey)
         return true
     }
 
