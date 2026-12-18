@@ -10,6 +10,19 @@ nonisolated enum ClipboardEntryKind: String, Sendable, CaseIterable {
 /// How a text entry is shown.
 nonisolated enum ClipboardTextForm: Equatable, Sendable {
     case plain, link, color(hex: String)
+    /// Two to 24 colours (`ClipboardCapturePolicy.paletteColors`), as uppercase #RRGGBB or #RRGGBBAA.
+    case palette([String])
+}
+
+/// Which ink reads on a colour: black or white, whichever contrasts more by WCAG's relative luminance.
+nonisolated enum PaletteColorContrast {
+    static func labelIsDark(hex: String) -> Bool {
+        guard let color = ClipboardCapturePolicy.components(ofHex: hex) else { return false }
+        func linear(_ value: Double) -> Double { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
+        let luminance = 0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
+        // Contrast with black against contrast with white.
+        return (luminance + 0.05) / 0.05 > 1.05 / (luminance + 0.05)
+    }
 }
 
 /// Decides from the pasteboard's types and source alone whether a copy is
@@ -78,8 +91,35 @@ nonisolated enum ClipboardCapturePolicy {
     static func textForm(_ text: String) -> ClipboardTextForm {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let hex = hexColor(trimmed) ?? functionalColor(trimmed) { return .color(hex: hex) }
+        if let hexes = paletteColors(trimmed) { return .palette(hexes) }
         if isLink(trimmed) { return .link }
         return .plain
+    }
+
+    /// 2 to 24 colours split by newlines, commas, semicolons or spaces outside parentheses, so "rgb(10 132 255)" stays
+    /// one: each #RRGGBB, #RRGGBBAA or a `functionalColor`. Never #RGB here, since "#101, #102" are issue numbers.
+    static func paletteColors(_ text: String) -> [String]? {
+        // `textForm` runs several times per card per render: anything else stops at the first character.
+        guard text.utf8.count <= 1024, let first = text.first, "#rRhH".contains(first) else { return nil }
+        var tokens: [String] = [], token = "", depth = 0
+        for character in text {
+            if character == "(" { depth += 1 } else if character == ")" { depth -= 1 }
+            if depth == 0, character.isWhitespace || character == "," || character == ";" {
+                if !token.isEmpty { tokens.append(token) }
+                token = ""
+            } else {
+                token.append(character)
+            }
+        }
+        if !token.isEmpty { tokens.append(token) }
+        guard depth == 0, (2...24).contains(tokens.count) else { return nil }
+        var hexes: [String] = []
+        for token in tokens {
+            let hex = token.hasPrefix("#") ? ([7, 9].contains(token.count) ? hexColor(token) : nil) : functionalColor(token)
+            guard let hex else { return nil }
+            hexes.append(hex)
+        }
+        return hexes
     }
 
     /// "#ff6363" → "#FF6363"; also #RGB and #RRGGBBAA.

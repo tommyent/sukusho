@@ -1341,8 +1341,9 @@ nonisolated enum AgentClips {
         case .text:
             switch ClipboardList.textForm(of: entry) {
             case .color: return "color"
+            case .palette: return "palette"
             case .link: return "link"
-            default: return ClipboardList.looksLikeCode(entry) ? "code" : "text"
+            case .plain, nil: return ClipboardList.looksLikeCode(entry) ? "code" : "text"
             }
         }
     }
@@ -1376,6 +1377,8 @@ nonisolated enum AgentClips {
         case .color(let hex):
             preview = hex
             object["color"] = color(hex)
+        case .palette(let hexes):
+            object["colors"] = hexes.compactMap(color)
         case .link:
             // Only a host the cut leaves whole: the same one the whole link has.
             if let host = URL(string: shown.text ?? "")?.host(), host == URL(string: text)?.host() { untrusted["domain"] = host }

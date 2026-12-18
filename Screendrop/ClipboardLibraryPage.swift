@@ -155,11 +155,15 @@ struct ClipboardCard: View {
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        let swatch: Color? = if case .color(let hex) = ClipboardList.textForm(of: entry) { Color(clipboardHex: hex) } else { nil }
+        let form = ClipboardList.textForm(of: entry)
+        let isColorFace = switch form {
+        case .color, .palette: true
+        case .plain, .link, nil: false
+        }
         LibraryGridCard(marks: LibraryCardMarks(clip: entry, upload: CloudLibraryModel.shared.upload(for: entry.cloudLinks.first)),
                         cloudAction: { select(); CloudShareLinks.copy(entry.cloudLinks, feedback: CaptureLibraryModel.shared.actionFeedback) },
-                        usesTextWell: !entry.canEditImage && swatch == nil) {
-            ClipboardFilePreview(entry: entry) { face(swatch: swatch) }
+                        usesTextWell: !entry.canEditImage && !isColorFace) {
+            ClipboardFilePreview(entry: entry) { face(form: form) }
         } caption: {
             LibraryGridCaption(date: entry.kind == .snippet ? entry.snippetEditedAt ?? entry.firstCopiedAt : entry.lastCopiedAt,
                                sourceIcon: model.libraryCardIcon(entry.sourceBundleID),
@@ -195,7 +199,7 @@ struct ClipboardCard: View {
         min(8192, 640 * entry.pixelHeight / max(entry.pixelWidth, 1))
     }
 
-    @ViewBuilder private func face(swatch: Color?) -> some View {
+    @ViewBuilder private func face(form: ClipboardTextForm?) -> some View {
         switch entry.kind {
         case .image:
             if let url = entry.imageURL {
@@ -224,8 +228,11 @@ struct ClipboardCard: View {
             }
             .padding(DS.Space.l).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         case .text, .snippet:
-            if let swatch {
+            if case .color(let hex) = form, let swatch = Color(clipboardHex: hex) {
                 swatch
+            } else if case .palette(let hexes) = form {
+                // Edge to edge, without labels: the caption says how many.
+                PaletteStripes(hexes: hexes)
             } else {
                 Text(entry.text ?? "")
                     .font(ClipboardList.looksLikeCode(entry) ? .system(size: 11.5, design: .monospaced) : .system(size: 12))
@@ -381,6 +388,9 @@ struct ClipboardListRow: View {
                     if let host = URL(string: (entry.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines))?.host(), !host.isEmpty {
                         parts.append(host)
                     }
+                case .palette(let hexes):
+                    parts.append("Palette")
+                    parts.append("\(hexes.count) colors")
                 case .color(let hex):
                     parts.append("Color")
                     if let color = Color(clipboardHex: hex).map(NSColor.init)?.usingColorSpace(.sRGB) {
@@ -437,14 +447,19 @@ struct ClipboardLibraryInspector: View {
                     if entry.kind == .snippet {
                         SnippetEditor(entry: entry, model: model)
                     } else {
-                        // Clicking the picture opens Quick Look, as in a capture's inspector.
-                        Button { model.quickLook(entry) } label: {
-                            ClipboardPreview(entry: entry, imageURL: entry.imageURL)
-                                .id(CaptureLibraryModel.shared.contentRevision)
-                                .frame(height: 220)
+                        if case .palette = ClipboardList.textForm(of: entry) {
+                            // Its stripes copy their own colours, so it isn't a Quick Look button too.
+                            ClipboardPreview(entry: entry, allowsCopyStripe: true).frame(height: 220)
+                        } else {
+                            // Clicking the picture opens Quick Look, as in a capture's inspector.
+                            Button { model.quickLook(entry) } label: {
+                                ClipboardPreview(entry: entry, imageURL: entry.imageURL)
+                                    .id(CaptureLibraryModel.shared.contentRevision)
+                                    .frame(height: 220)
+                            }
+                                .buttonStyle(.plain)
+                                .help("Quick Look")
                         }
-                            .buttonStyle(.plain)
-                            .help("Quick Look")
                         HStack(spacing: DS.Space.s) {
                             InspectorActionButton("Copy", systemImage: "doc.on.doc") {
                                 CaptureLibraryModel.shared.copySelection([.clip(entry)])

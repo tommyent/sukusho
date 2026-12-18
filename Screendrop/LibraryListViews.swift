@@ -366,6 +366,7 @@ struct LibraryListClipTile: View {
         let isDark = scheme == .dark
 
         ClipboardFilePreview(entry: entry, size: 64, mode: .fill) {
+            let form = ClipboardList.textForm(of: entry)
             if entry.kind == .image, let url = entry.imageURL {
                 ZStack {
                     theme.card.well.color
@@ -379,8 +380,12 @@ struct LibraryListClipTile: View {
                         LibraryListCornerPill(pill: cornerPill).padding(1.5)
                     }
                 }
-            } else if case .color(let hex) = ClipboardList.textForm(of: entry), let color = Color(clipboardHex: hex) {
+            } else if case .color(let hex) = form, let color = Color(clipboardHex: hex) {
                 shape.fill(color)
+                    .overlay { shape.strokeBorder(isDark ? Color.white.opacity(0.4) : Color.black.opacity(0.18), lineWidth: 1) }
+            } else if case .palette(let hexes) = form {
+                PaletteStripes(hexes: hexes)
+                    .clipShape(shape)
                     .overlay { shape.strokeBorder(isDark ? Color.white.opacity(0.4) : Color.black.opacity(0.18), lineWidth: 1) }
             } else if entry.kind == .files, let path = entry.filePaths.first {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: path))

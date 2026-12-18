@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import ImageIO
 import Observation
 import OSLog
 import SwiftUI
@@ -671,9 +672,18 @@ final class ClipboardHistoryModel {
             return entry.filePaths.map { URL(fileURLWithPath: $0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
         case .text, .snippet:
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            if case .color(let hex) = ClipboardList.textForm(of: entry), let png = Self.swatch(hex) {
-                let url = folder.appendingPathComponent("\(hex.dropFirst()).png")
-                return (try? png.write(to: url, options: .atomic)).map { [url] } ?? []
+            switch ClipboardList.textForm(of: entry) {
+            case .color(let hex):
+                if let png = Self.swatch([hex], labeled: false) {
+                    let url = folder.appendingPathComponent("\(hex.dropFirst()).png")
+                    return (try? png.write(to: url, options: .atomic)).map { [url] } ?? []
+                }
+            case .palette(let hexes):
+                if let png = Self.swatch(hexes, labeled: true) {
+                    let url = folder.appendingPathComponent(hexes.map { $0.dropFirst() }.joined(separator: "-") + ".png")
+                    return (try? png.write(to: url, options: .atomic)).map { [url] } ?? []
+                }
+            case .plain, .link, nil: break
             }
             let url = folder.appendingPathComponent((name.isEmpty ? "Text" : name) + ".txt")
             return (try? Data((entry.text ?? "").utf8).write(to: url, options: .atomic)).map { [url] } ?? []
@@ -696,19 +706,33 @@ final class ClipboardHistoryModel {
         try? FileManager.default.removeItem(at: quickLookFolder)
     }
 
-    /// A 512 px square of the color, as a PNG.
-    private static func swatch(_ hex: String) -> Data? {
-        guard let color = Color(clipboardHex: hex).map(NSColor.init)?.usingColorSpace(.sRGB),
-              let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 512, pixelsHigh: 512, bitsPerSample: 8,
-                                            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-                                            bytesPerRow: 0, bitsPerPixel: 0),
-              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+    /// The colours side by side as 512 px tall stripes, 512 px wide for one and 160 px each for a palette, labelled
+    /// with their hex as the preview is, as an sRGB PNG: a profile-less bitmap shifted them on a P3 display.
+    private static func swatch(_ hexes: [String], labeled: Bool) -> Data? {
+        let stripe = hexes.count == 1 ? 512 : 160, height = 512
+        guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: stripe * hexes.count, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let font = NSFont.monospacedSystemFont(ofSize: 22, weight: .semibold)
         NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = context
-        color.setFill()
-        NSRect(x: 0, y: 0, width: 512, height: 512).fill()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        for (index, hex) in hexes.enumerated() {
+            guard let parts = ClipboardCapturePolicy.components(ofHex: hex) else { continue }
+            let rect = CGRect(x: index * stripe, y: 0, width: stripe, height: height)
+            context.setFillColor(CGColor(srgbRed: parts.red, green: parts.green, blue: parts.blue, alpha: parts.alpha))
+            context.fill(rect)
+            guard labeled else { continue }
+            let ink = PaletteColorContrast.labelIsDark(hex: hex) ? NSColor.black.withAlphaComponent(0.85) : .white
+            let label = hex as NSString
+            let size = label.size(withAttributes: [.font: font])
+            label.draw(at: CGPoint(x: rect.midX - size.width / 2, y: 28), withAttributes: [.font: font, .foregroundColor: ink])
+        }
         NSGraphicsContext.restoreGraphicsState()
-        return bitmap.representation(using: .png, properties: [:])
+        guard let image = context.makeImage() else { return nil }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 
     /// Opens an image entry in the editor. A copy that's a capture opens as that capture. Any other opens as a copy

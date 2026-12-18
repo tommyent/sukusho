@@ -2313,6 +2313,44 @@ struct ClipboardCardTextTests {
         #expect(ClipboardList.cardTitle(of: text("rgb(10, 132, 255)")) == "rgb(10, 132, 255)")
     }
 
+    /// A list of colours is a palette: the Color Picker's own one per line, comma and space lists, rgb() and hsl().
+    @Test func listsOfColorsArePalettes() {
+        let five = ["#222325", "#44657E", "#A6B8BF", "#FEAA09", "#E15D01"]
+        for list in [five.joined(separator: "\n"), five.joined(separator: ", "), five.joined(separator: " ").lowercased(),
+                     five.joined(separator: "; ") + ";", " \(five[0])\r\n\(five[1])\n"] {
+            let expected = list.hasPrefix(" ") ? Array(five.prefix(2)) : five
+            #expect(ClipboardCapturePolicy.textForm(list) == .palette(expected), "\(list)")
+        }
+        #expect(ClipboardCapturePolicy.textForm("rgb(10, 132, 255), rgb(255 69 58)") == .palette(["#0A84FF", "#FF453A"]))
+        #expect(ClipboardCapturePolicy.textForm("hsl(210, 80%, 55%)\n#FEAA0980") == .palette(["#308CE8", "#FEAA0980"]))
+        let notPalettes = ["#101, #102", "#12 #345", "#FEAA09", "FEAA09, 222325", "--brand: #FEAA09; --ink: #222325;",
+                           "#FEAA09 is the brand, #222325 the ink", "https://coolors.co/222325-44657e-a6b8bf",
+                           ".a { color: #FEAA09; }", "#FEAA09, #22232", "rgb(1, 2, 3) rgb(4, 5",
+                           Array(repeating: "#FEAA09", count: 25).joined(separator: "\n"),
+                           String(repeating: "#FEAA09\n", count: 250_000)]
+        for text in notPalettes {
+            if case .palette = ClipboardCapturePolicy.textForm(text) { Issue.record("\(text.prefix(60)) is a palette") }
+        }
+        #expect(ClipboardCapturePolicy.textForm(Array(repeating: "#FEAA09", count: 24).joined(separator: "\n"))
+            == .palette(Array(repeating: "#FEAA09", count: 24)))
+
+        let palette = text(five.joined(separator: "\n"))
+        #expect(ClipboardList.title(of: palette) == five.joined(separator: ", "))
+        #expect(ClipboardList.gridTitle(of: palette) == "5 colors")
+        #expect(ClipboardList.cardTitle(of: palette) == "5 colors")
+        #expect(ClipboardList.typeName(of: palette) == "Palette")
+        #expect(ClipboardList.matches(palette, filter: .colors))
+        #expect(!ClipboardList.matches(palette, filter: .text))
+        #expect(ClipboardList.clipKind(of: palette) == nil)
+        #expect(AgentClips.kind(of: palette) == "palette")
+    }
+
+    /// A stripe's label is black or white, whichever contrasts more with it.
+    @Test func paletteLabelsTakeTheInkThatContrastsMore() {
+        for hex in ["#FFFFFF", "#FEAA09", "#A6B8BF", "#E15D01", "#30D158"] { #expect(PaletteColorContrast.labelIsDark(hex: hex), "\(hex)") }
+        for hex in ["#000000", "#222325", "#44657E", "#5A5A5A"] { #expect(!PaletteColorContrast.labelIsDark(hex: hex), "\(hex)") }
+    }
+
     /// Fable #10: an unnamed snippet is called by its first line, not a literal "New Snippet".
     @Test func anUnnamedSnippetIsCalledByItsFirstLine() {
         func snippet(_ title: String?, _ body: String) -> ClipboardEntry {

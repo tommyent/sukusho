@@ -66,10 +66,14 @@ struct ClipboardRowTile: View {
 
     var body: some View {
         ClipboardFilePreview(entry: entry, size: Int(size * 2), mode: .fill) {
+            let form = ClipboardList.textForm(of: entry)
             if entry.kind == .image, let url = imageURL ?? entry.imageURL {
                 ClipboardThumbnail(url: url, maxPixelSize: Int(size * 2), isVideo: entry.capture?.isVideo == true)
-            } else if case .color(let hex) = ClipboardList.textForm(of: entry), let color = Color(clipboardHex: hex) {
+            } else if case .color(let hex) = form, let color = Color(clipboardHex: hex) {
                 color.overlay(RoundedRectangle(cornerRadius: DS.Radius.s).strokeBorder(.black.opacity(0.15), lineWidth: 0.5))
+            } else if case .palette(let hexes) = form {
+                PaletteStripes(hexes: hexes)
+                    .overlay(RoundedRectangle(cornerRadius: DS.Radius.s).strokeBorder(.black.opacity(0.15), lineWidth: 0.5))
             } else if entry.kind == .files, let path = entry.filePaths.first {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable()
             } else {
@@ -93,10 +97,14 @@ struct ClipboardRowTile: View {
     }
 }
 
-/// The big preview: the picture, a colour's swatch, the text, a link or the files.
+/// The big preview: the picture, a colour's swatch, a palette's stripes, the text, a link or the files.
 struct ClipboardPreview: View {
     let entry: ClipboardEntry
     var imageURL: URL?
+    /// Clicking a palette's stripe copies its hex (the Library's inspector); the popup pastes the whole palette instead.
+    var allowsCopyStripe = false
+    @State private var copiedIndex: Int?
+    @State private var clearCopied: Task<Void, Never>?
 
     var body: some View {
         ClipboardFilePreview(entry: entry, size: 1080) { contents }
@@ -131,7 +139,8 @@ struct ClipboardPreview: View {
                 .padding(DS.Space.xl)
             }
         case .text, .snippet:
-            if case .color(let hex) = ClipboardList.textForm(of: entry), let color = Color(clipboardHex: hex) {
+            let form = ClipboardList.textForm(of: entry)
+            if case .color(let hex) = form, let color = Color(clipboardHex: hex) {
                 VStack(spacing: DS.Space.l) {
                     RoundedRectangle(cornerRadius: 30).fill(color).frame(width: 132, height: 132)
                         .overlay(RoundedRectangle(cornerRadius: 30).strokeBorder(.black.opacity(0.15), lineWidth: 0.5))
@@ -139,6 +148,14 @@ struct ClipboardPreview: View {
                     Text(hex).font(.system(size: 19, weight: .semibold)).textSelection(.enabled)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if case .palette(let hexes) = form {
+                PaletteStripes(hexes: hexes, showsLabels: true, copiedIndex: copiedIndex,
+                               onCopy: allowsCopyStripe ? { index, hex in copy(hex, at: index) } : nil)
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.l))
+                    .overlay(RoundedRectangle(cornerRadius: DS.Radius.l).strokeBorder(.black.opacity(0.15), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.18), radius: 9, y: 4)
+                    .padding(DS.Space.l)
+                    .onChange(of: entry.id) { _, _ in copiedIndex = nil }
             } else {
                 ScrollView {
                     Text(entry.text ?? "")
@@ -151,6 +168,20 @@ struct ClipboardPreview: View {
                 .overlay(RoundedRectangle(cornerRadius: DS.Radius.l).strokeBorder(.separator, lineWidth: 0.5))
                 .padding(DS.Space.l)
             }
+        }
+    }
+
+    /// One stripe's hex alone, as a copy the user meant, so History keeps it as a colour.
+    private func copy(_ hex: String, at index: Int) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(hex, forType: .string)
+        copiedIndex = index
+        AccessibilityNotification.Announcement("Copied \(hex)").post()
+        clearCopied?.cancel()
+        clearCopied = Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            guard !Task.isCancelled else { return }
+            copiedIndex = nil
         }
     }
 }
@@ -195,6 +226,7 @@ struct ClipboardInfo: View {
                 switch ClipboardList.textForm(of: entry) {
                 case .link: if let host = URL(string: entry.text ?? "")?.host() { row("Domain") { Text(host) } }
                 case .color(let hex): colorRows(hex)
+                case .palette(let hexes): row("Colors") { Text(hexes.count, format: .number) }
                 case .plain: textRows
                 case nil: EmptyView()
                 }
