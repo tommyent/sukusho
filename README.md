@@ -74,6 +74,8 @@ Click a picture to see it full size.
 
 Sharing is optional: it runs on a Worker in your own Cloudflare account ([set it up](docs/sharing-setup.md)). Everything else works without it.
 
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/tommyent/sukusho-worker)
+
 macOS 26.0 or later. Signed, notarized, and checks for updates itself.
 
 ## Docs
