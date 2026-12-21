@@ -139,11 +139,11 @@ final class SnippetExpander {
         ClipboardWriter.typeCommandV()
         // The app reads the clipboard when it gets the keys; nothing says when it has.
         try? await Task.sleep(for: .milliseconds(600))
-        guard pasteboard.changeCount == count, let first = held.first else { return }
+        guard pasteboard.changeCount == count else { return }
         // History has it already.
-        first.setData(Data(), forType: .init(ClipboardCapturePolicy.ownType))
+        held.first?.setData(Data(), forType: .init(ClipboardCapturePolicy.ownType))
         pasteboard.clearContents()
-        pasteboard.writeObjects(held)
+        if !held.isEmpty { pasteboard.writeObjects(held) }
     }
 
     private func post(_ key: CGKeyCode, typing text: String? = nil) {
