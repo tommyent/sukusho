@@ -132,39 +132,41 @@ private nonisolated struct LauncherSumParser {
             return term
         }
         if take("+") { return signed() }
-        guard var value = atom() else { return nil }
+        guard var term = atom() else { return nil }
         while take("!") {
+            let value = term.value
             guard value >= 0, value <= 170, value == value.rounded() else { return nil }
-            value = tgamma(value + 1).rounded()
+            term = Term(value: tgamma(value + 1).rounded())
             operations += 1
         }
         if take(anyOf: "^", "**") {
             guard let power = signed() else { return nil }
-            value = pow(value, power.value)
+            term = Term(value: pow(term.value, power.value))
             operations += 1
         }
         // "20% of 85" is a percentage; "20 % 3" is a remainder, which `product` reads.
         var copy = self
         if copy.take("%"), copy.next?.isNumber != true, copy.next != "(" {
             self = copy
-            return Term(value: value / 100, isPercent: true)
+            operations += 1
+            return Term(value: term.value / 100, isPercent: true)
         }
-        return Term(value: value)
+        return term
     }
 
-    private mutating func atom() -> Double? {
+    private mutating func atom() -> Term? {
         if take("(") {
             guard let inner = sum() else { return nil }
             // A bracket not closed yet closes at the end, so the answer shows while typing.
             guard take(")") || isAtEnd else { return nil }
-            return inner.value
+            return inner
         }
         for (name, function) in Self.functions where take(name) {
             operations += 1
-            return atom().map(function)
+            return atom().map { Term(value: function($0.value)) }
         }
-        for (name, value) in Self.constants where take(name) { return value }
-        return number()
+        for (name, value) in Self.constants where take(name) { return Term(value: value) }
+        return number().map { Term(value: $0) }
     }
 
     private static let constants: [(String, Double)] = [("pi", .pi), ("π", .pi), ("e", M_E)]
