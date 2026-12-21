@@ -446,6 +446,7 @@ struct ClipboardLibraryInspector: View {
                 VStack(alignment: .leading, spacing: DS.Space.l) {
                     if entry.kind == .snippet {
                         SnippetEditor(entry: entry, model: model)
+                            .id(entry.id)
                     } else {
                         if case .palette = ClipboardList.textForm(of: entry) {
                             // Its stripes copy their own colours, so it isn't a Quick Look button too.
@@ -572,8 +573,8 @@ private struct SnippetEditor: View {
     }
 
     private func scheduleSave() {
-        guard title != (entry.title ?? "") || text != (entry.text ?? "") || savedKeyword != (entry.keyword ?? "") else { return }
         saving?.cancel()
+        guard title != (entry.title ?? "") || text != (entry.text ?? "") || savedKeyword != (entry.keyword ?? "") else { return }
         let id = entry.id, title = title, text = text, keyword = savedKeyword
         saving = Task {
             try? await Task.sleep(for: .milliseconds(500))
