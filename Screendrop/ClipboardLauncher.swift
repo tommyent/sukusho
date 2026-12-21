@@ -42,7 +42,7 @@ nonisolated final class LauncherSession: Sendable {
     }
 }
 
-/// Which view the clipboard popup is showing when "Apps and folders in the clipboard panel" is enabled.
+/// Which view the popup is showing: the launcher (apps, snippets, commands, folders, sums), when it's on, or the clipboard.
 nonisolated enum ClipboardPopupMode: String, CaseIterable, Identifiable, Sendable {
     case clipboard, apps
 
@@ -54,10 +54,9 @@ nonisolated enum ClipboardPopupMode: String, CaseIterable, Identifiable, Sendabl
         return self == .clipboard ? .apps : .clipboard
     }
 
-    /// Initial mode when opening the popup: opens straight into Apps when clipboard history is off
-    /// and the launcher option is on; otherwise opens in Clipboard.
-    static func initial(clipboardHistoryEnabled: Bool, launcherEnabled: Bool) -> Self {
-        (!clipboardHistoryEnabled && launcherEnabled) ? .apps : .clipboard
+    /// The popup opens in the launcher, with the clipboard on Tab, as launchers do (the owner, 2026-12-21).
+    static func initial(launcherEnabled: Bool) -> Self {
+        launcherEnabled ? .apps : .clipboard
     }
 
     /// Plain Tab toggles Clipboard ↔ Apps when enabled; Shift-Tab leaves the mode unchanged.
@@ -145,6 +144,32 @@ nonisolated enum LauncherItemKind: Equatable, Sendable {
     case app
     case folder
     case windowCommand(WindowAction)
+    case command(LauncherCommand)
+    case snippet
+    case calculation(LauncherCalculation)
+}
+
+/// Sukusho's own pages, as launcher rows.
+nonisolated enum LauncherCommand: String, CaseIterable, Sendable {
+    case clipboardHistory, snippets, newSnippet
+
+    var itemID: String { "command.\(rawValue)" }
+
+    var title: String {
+        switch self {
+        case .clipboardHistory: "Clipboard History"
+        case .snippets: "Snippets"
+        case .newSnippet: "New Snippet"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .clipboardHistory: "list.clipboard"
+        case .snippets: "text.badge.star"
+        case .newSnippet: "plus"
+        }
+    }
 }
 
 /// Composite row identity so a favorited item listed under both Favorites and its source section has distinct IDs.
@@ -292,24 +317,24 @@ nonisolated enum LauncherRanking {
         }
     }
 
-    /// By tier, favorites first within a tier (in pin order), then in source order, each source's
-    /// own order kept. A `demoted` source's matches (folders) never outrank another source's
+    /// By tier, favorites first within a tier (in pin order), then what's used most and latest, then in source order,
+    /// each source's own order kept. A `demoted` source's matches (folders) never outrank another source's
     /// prefix or word-prefix match, unless they're favorites: "Pro" stays on Premiere Pro rather
     /// than a Projects folder.
     static func merge<T>(_ sources: [(matches: [(value: T, id: String, tier: LauncherMatchTier)], demoted: Bool)],
-                         favorites: [String]) -> [T] {
+                         favorites: [String], usage: LauncherUsage = LauncherUsage()) -> [T] {
         let place = Dictionary(favorites.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-        var buckets = [[(value: T, place: Int)]](repeating: [], count: 10)
+        var buckets = [[(value: T, place: Int, rank: Double)]](repeating: [], count: 10)
         for source in sources {
             for match in source.matches {
                 let pin = place[match.id]
                 var slot = slot(match.tier, favorite: pin != nil)
                 if source.demoted, pin == nil { slot = max(slot, 4) }
-                buckets[slot].append((match.value, pin ?? .max))
+                buckets[slot].append((match.value, pin ?? .max, usage.rank(match.id)))
             }
         }
         return buckets.flatMap { bucket in
-            bucket.enumerated().sorted { ($0.element.place, $0.offset) < ($1.element.place, $1.offset) }
+            bucket.enumerated().sorted { ($0.element.place, -$0.element.rank, $0.offset) < ($1.element.place, -$1.element.rank, $1.offset) }
                 .map(\.element.value)
         }
     }
@@ -409,15 +434,25 @@ nonisolated struct LauncherCatalog: Sendable {
     }
 }
 
-/// Builds the Apps view's sections: Favorites + Applications + (Window Management) + Folders when
-/// empty, `z ` full-path zoxide matching in score order, or merged fuzzy search (matching Unleash's `Launcher.swift`).
+/// Builds the launcher's sections. With nothing typed: Favorites, Suggestions (what's used most and latest), then each
+/// source, used ones first. `z ` matches zoxide folders by full path in score order. Anything else is a fuzzy search
+/// across every source, under a sum's answer when it is one.
 nonisolated enum LauncherList {
+    /// One kind of row, with its catalog.
+    private struct Source {
+        let title: String
+        let catalog: LauncherCatalog
+        /// Listed with nothing typed; snippets have the Snippets command instead.
+        var isListed = true
+        var isDemoted = false
+        let row: (Int) -> (kind: LauncherItemKind, detail: String?)
+    }
+
+    private static let suggestionCount = 8
+
     private static let windowCommandsCatalog = LauncherCatalog(
         WindowAction.allCases.map { LauncherAppEntry(path: $0.itemID, name: $0.title) },
         sorted: false
-    )
-    private static let windowActionByID = Dictionary(
-        uniqueKeysWithValues: WindowAction.allCases.map { ($0.itemID, $0) }
     )
 
     static func sections(
@@ -425,117 +460,93 @@ nonisolated enum LauncherList {
         apps: LauncherCatalog,
         folders: LauncherCatalog,
         favorites: LauncherFavorites,
+        usage: LauncherUsage = LauncherUsage(),
+        commands: [LauncherCommand] = [],
+        snippets: LauncherCatalog = .empty,
         includeWindowCommands: Bool = false,
         activeWindowShortcutLabel: (WindowAction) -> String? = { _ in nil },
         home: String = NSHomeDirectory()
     ) -> [LauncherSection] {
-        let favSet = Set(favorites.paths)
+        withoutActuallyEscaping(activeWindowShortcutLabel) { shortcutLabel in
+            var sources = [
+                Source(title: "Applications", catalog: apps) { (.app, apps.details[$0]) },
+                // A snippet's version is its keyword (`ClipboardLauncherModel.snippetCatalog`).
+                Source(title: "Snippets", catalog: snippets, isListed: false) { (.snippet, snippets.apps[$0].version) },
+                // Under the apps, which are opened far more; a command that's used rises into Suggestions (the owner, 2026-12-21).
+                Source(title: "Commands", catalog: LauncherCatalog(commands.map { .init(path: $0.itemID, name: $0.title) }, sorted: false)) {
+                    (.command(commands[$0]), nil)
+                },
+            ]
+            if includeWindowCommands {
+                sources.append(Source(title: "Window Management", catalog: windowCommandsCatalog) {
+                    let action = WindowAction.allCases[$0]
+                    return (.windowCommand(action), shortcutLabel(action))
+                })
+            }
+            sources.append(Source(title: "Folders", catalog: folders, isDemoted: true) {
+                (.folder, LauncherCatalog.abbreviate(folders.apps[$0].folder, home: home))
+            })
+            return sections(query: query, sources: sources, favorites: favorites, usage: usage)
+        }
+    }
 
-        func appRow(_ i: Int, inFavorites: Bool) -> LauncherRow {
-            let entry = apps.apps[i]
-            return LauncherRow(
-                id: LauncherRowID(inFavorites: inFavorites, path: entry.path),
-                kind: .app,
-                path: entry.path,
-                title: entry.name,
-                detail: apps.details[i],
-                isFavorite: favSet.contains(entry.path)
-            )
+    private static func sections(query: String, sources: [Source], favorites: LauncherFavorites, usage: LauncherUsage) -> [LauncherSection] {
+        let pinned = Set(favorites.paths)
+
+        func row(_ index: Int, of source: Source, inFavorites: Bool = false) -> LauncherRow {
+            let entry = source.catalog.apps[index]
+            let (kind, detail) = source.row(index)
+            return LauncherRow(id: LauncherRowID(inFavorites: inFavorites, path: entry.path), kind: kind, path: entry.path,
+                               title: entry.name, detail: detail, isFavorite: pinned.contains(entry.path))
         }
 
-        func folderRow(_ i: Int, inFavorites: Bool) -> LauncherRow {
-            let entry = folders.apps[i]
-            return LauncherRow(
-                id: LauncherRowID(inFavorites: inFavorites, path: entry.path),
-                kind: .folder,
-                path: entry.path,
-                title: entry.name,
-                detail: LauncherCatalog.abbreviate(entry.folder, home: home),
-                isFavorite: favSet.contains(entry.path)
-            )
-        }
-
-        func windowRow(_ action: WindowAction, inFavorites: Bool) -> LauncherRow {
-            LauncherRow(
-                id: LauncherRowID(inFavorites: inFavorites, path: action.itemID),
-                kind: .windowCommand(action),
-                path: action.itemID,
-                title: action.title,
-                detail: activeWindowShortcutLabel(action),
-                isFavorite: favSet.contains(action.itemID)
-            )
+        func row(withID id: String, inFavorites: Bool = false) -> LauncherRow? {
+            for source in sources {
+                if let index = source.catalog.index(ofPath: id) { return row(index, of: source, inFavorites: inFavorites) }
+            }
+            return nil
         }
 
         if query.allSatisfy({ $0 == " " }) {
-            var out: [LauncherSection] = []
-            let pinnedRows: [LauncherRow] = favorites.paths.compactMap { path in
-                if let i = apps.index(ofPath: path) { return appRow(i, inFavorites: true) }
-                if includeWindowCommands, let action = windowActionByID[path] { return windowRow(action, inFavorites: true) }
-                if let i = folders.index(ofPath: path) { return folderRow(i, inFavorites: true) }
-                return nil
+            let favoriteRows = favorites.paths.compactMap { row(withID: $0, inFavorites: true) }
+            let suggestions = Array(usage.ranks.filter { !pinned.contains($0.key) }.sorted { $0.value > $1.value }
+                .lazy.compactMap { row(withID: $0.key) }.prefix(suggestionCount))
+            let suggested = Set(suggestions.map(\.path))
+            var sections = [LauncherSection(title: "Favorites", inFavorites: true, rows: favoriteRows),
+                            LauncherSection(title: "Suggestions", inFavorites: false, rows: suggestions)]
+            for source in sources where source.isListed {
+                let entries = source.catalog.apps
+                let order = entries.indices.filter { !suggested.contains(entries[$0].path) }
+                    .map { (index: $0, rank: usage.rank(entries[$0].path)) }
+                    .sorted { ($1.rank, $0.index) < ($0.rank, $1.index) }
+                sections.append(LauncherSection(title: source.title, inFavorites: false, rows: order.map { row($0.index, of: source) }))
             }
-            if !pinnedRows.isEmpty {
-                out.append(LauncherSection(title: "Favorites", inFavorites: true, rows: pinnedRows))
-            }
-            if apps.count > 0 {
-                out.append(LauncherSection(title: "Applications", inFavorites: false,
-                                           rows: apps.apps.indices.map { appRow($0, inFavorites: false) }))
-            }
-            if includeWindowCommands {
-                out.append(LauncherSection(title: "Window Management", inFavorites: false,
-                                           rows: WindowAction.allCases.map { windowRow($0, inFavorites: false) }))
-            }
-            if folders.count > 0 {
-                out.append(LauncherSection(title: "Folders", inFavorites: false,
-                                           rows: folders.apps.indices.map { folderRow($0, inFavorites: false) }))
-            }
-            return out
+            return sections.filter { !$0.rows.isEmpty }
         }
 
         // Leading `z ` routes strictly to zoxide full-path matching in score order (ignoring favorites).
         if let zQuery = Zoxide.keywordQuery(query) {
-            let rows = folders.apps.indices
-                .filter { Zoxide.matches(folders.apps[$0].path, query: zQuery) }
-                .map { folderRow($0, inFavorites: false) }
-            guard !rows.isEmpty else { return [] }
-            return [LauncherSection(title: "Folders", inFavorites: false, rows: rows)]
-        }
-
-        // Normal search: interleave apps, window commands, and demoted folders by match tier, favorites first within tier.
-        func pinnedIndices(in catalog: LauncherCatalog) -> [Int?] {
-            var pinned = [Int?](repeating: nil, count: catalog.count)
-            for (place, path) in favorites.paths.enumerated() {
-                if let i = catalog.index(ofPath: path) { pinned[i] = place }
+            let rows = sources.filter(\.isDemoted).flatMap { source in
+                source.catalog.apps.indices.filter { Zoxide.matches(source.catalog.apps[$0].path, query: zQuery) }.map { row($0, of: source) }
             }
-            return pinned
+            return rows.isEmpty ? [] : [LauncherSection(title: "Folders", inFavorites: false, rows: rows)]
         }
 
-        let appMatches = apps.searchRanked(query, pinned: pinnedIndices(in: apps)).map {
-            let row = appRow($0.index, inFavorites: false)
-            return (value: row, id: row.path, tier: $0.tier)
-        }
-        let windowMatches: [(value: LauncherRow, id: String, tier: LauncherMatchTier)]
-        if includeWindowCommands {
-            windowMatches = windowCommandsCatalog.searchRanked(query, pinned: pinnedIndices(in: windowCommandsCatalog)).compactMap {
-                guard let action = windowActionByID[windowCommandsCatalog.apps[$0.index].path] else { return nil }
-                let row = windowRow(action, inFavorites: false)
+        let matches = sources.map { source in
+            let places = favorites.paths.enumerated().compactMap { place, path in source.catalog.index(ofPath: path).map { ($0, place) } }
+            var pins = [Int?](repeating: nil, count: source.catalog.count)
+            for (index, place) in places { pins[index] = place }
+            return (matches: source.catalog.searchRanked(query, pinned: pins).map {
+                let row = row($0.index, of: source)
                 return (value: row, id: row.path, tier: $0.tier)
-            }
-        } else {
-            windowMatches = []
+            }, demoted: source.isDemoted)
         }
-        let folderMatches = folders.searchRanked(query, pinned: pinnedIndices(in: folders)).map {
-            let row = folderRow($0.index, inFavorites: false)
-            return (value: row, id: row.path, tier: $0.tier)
+        var rows = LauncherRanking.merge(matches, favorites: favorites.paths, usage: usage)
+        if let calculation = LauncherCalculation.evaluate(query) {
+            rows.insert(LauncherRow(id: LauncherRowID(inFavorites: false, path: "calculation"), kind: .calculation(calculation),
+                                    path: "calculation", title: calculation.answer, detail: calculation.expression, isFavorite: false), at: 0)
         }
-        let merged = LauncherRanking.merge(
-            [(matches: appMatches, demoted: false),
-             (matches: windowMatches, demoted: false),
-             (matches: folderMatches, demoted: true)],
-            favorites: favorites.paths
-        )
-        guard !merged.isEmpty else { return [] }
-        return [LauncherSection(title: "Results", inFavorites: false, rows: merged)]
+        return rows.isEmpty ? [] : [LauncherSection(title: "Results", inFavorites: false, rows: rows)]
     }
 
     /// Moves `selection` by `offset` within `rows` in a single pass, falling back to index 0.
@@ -804,6 +815,30 @@ nonisolated struct LauncherFavorites: Equatable, Sendable {
 
     func save(_ url: URL) throws {
         try LauncherStore.write(paths, to: url)
+    }
+}
+
+/// How often and how lately each row was opened, as one number. Each opening adds 1 to a score that halves every week;
+/// what's kept is that score's log₂ as it would have been at a fixed date, so rows keep their order as time passes and
+/// only an opening computes anything.
+nonisolated struct LauncherUsage: Codable, Equatable, Sendable {
+    static let halfLife: TimeInterval = 7 * 86_400
+    /// By row id. shortcut: never pruned; cap it if the file ever passes a few thousand rows.
+    private(set) var ranks: [String: Double] = [:]
+
+    /// Higher first; a row never opened ranks below all others.
+    func rank(_ id: String) -> Double { ranks[id] ?? -.infinity }
+
+    mutating func record(_ id: String, at date: Date = .now) {
+        let opening = date.timeIntervalSinceReferenceDate / Self.halfLife
+        let before = rank(id)
+        // log₂(2^before + 2^opening), without the powers' overflow.
+        ranks[id] = max(before, opening) + log2(1 + exp2(-abs(before - opening)))
+    }
+
+    /// A missing or unreadable file is no usage yet.
+    static func load(_ url: URL) -> LauncherUsage {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(LauncherUsage.self, from: $0) } ?? LauncherUsage()
     }
 }
 

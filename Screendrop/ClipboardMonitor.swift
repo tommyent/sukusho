@@ -23,7 +23,7 @@ final class ClipboardMonitor {
     private var emptyRereads = 0
     private static let maxEmptyRereads = 4
     private var readToken = 0
-    private var isReading = false
+    private(set) var isReading = false
     private var defaultsObserver: NSObjectProtocol?
     private var lastHistoryEnabled: Bool?
     private let logger = Logger(subsystem: "com.tommyent.Sukusho", category: "Clipboard")

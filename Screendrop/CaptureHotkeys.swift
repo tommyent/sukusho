@@ -275,7 +275,8 @@ enum CaptureHotkeyAction: String, CaseIterable, Identifiable {
         case .textCapture: "Capture Text"
         case .scrollingCapture: "Scrolling Capture"
         case .library: "Show Library"
-        case .clipboardHistory: "Clipboard History"
+        // What the shortcut opens: the launcher when it's on, with the clipboard on Tab.
+        case .clipboardHistory: ScreendropPreferences.clipboardLauncherEnabled ? "Launcher" : "Clipboard History"
         case .commandPalette: "Command Palette"
         case .colorPicker: "Color Picker"
         }

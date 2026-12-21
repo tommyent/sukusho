@@ -579,11 +579,11 @@ final class WindowHotkeyRegistry<Handle> {
         guard let keys = keys?.displayTokens.joined() else { return nil }
         return switch status {
         case .yielded(let owner):
-            "\(keys) is inactive because \(owner) uses that shortcut. Choose a different shortcut. Still available in Apps."
+            "\(keys) is inactive because \(owner) uses that shortcut. Choose a different shortcut. Still available in the launcher."
         case .refused:
-            "\(keys) couldn’t be registered — it may be used by another app. Choose a different shortcut. Still available in Apps."
+            "\(keys) couldn’t be registered — it may be used by another app. Choose a different shortcut. Still available in the launcher."
         case .heldElsewhere:
-            "\(keys) is inactive because another app holds that shortcut. Change it in that app, or choose a different shortcut. Still available in Apps."
+            "\(keys) is inactive because another app holds that shortcut. Change it in that app, or choose a different shortcut. Still available in the launcher."
         case .registered, nil:
             nil
         }

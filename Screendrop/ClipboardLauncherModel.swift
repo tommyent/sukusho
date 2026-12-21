@@ -4,7 +4,7 @@ import Observation
 import OSLog
 import UniformTypeIdentifiers
 
-/// Runtime state for Apps (and `z ` folders) inside the clipboard popup. Nothing runs at launch or
+/// Runtime state for the launcher side of the clipboard popup: apps, `z ` folders, and what's opened most. Nothing runs at launch or
 /// while the popup is closed: the directory watcher, background scans, zoxide reads, and icon loads
 /// all stop and invalidate on close or when the setting is turned off.
 @MainActor
@@ -22,6 +22,7 @@ final class ClipboardLauncherModel {
     private(set) var hasLoadedApps = false
     private(set) var zoxideStatus: ZoxideStatus = .idle
     private(set) var favorites = LauncherFavorites()
+    private(set) var usage = LauncherUsage()
     let feedback = ActionFeedback(duration: ActionFeedback.textDuration)
 
     @ObservationIgnored private let session = LauncherSession()
@@ -29,6 +30,7 @@ final class ClipboardLauncherModel {
     @ObservationIgnored private var scanningApps = false
     @ObservationIgnored private var loadingZoxide = false
     @ObservationIgnored private var favoritesLoaded = false
+    @ObservationIgnored private var snippetsCache: (revision: Int, catalog: LauncherCatalog)?
     @ObservationIgnored private var popupVisible = false
     @ObservationIgnored private var activeMode: ClipboardPopupMode = .clipboard
     @ObservationIgnored private var watcher: AppDirectoryWatcher?
@@ -50,6 +52,10 @@ final class ClipboardLauncherModel {
 
     static var favoritesURL: URL {
         ScreendropStorage.applicationSupportDirectory.appendingPathComponent("Launcher/favorites.json")
+    }
+
+    static var usageURL: URL {
+        ScreendropStorage.applicationSupportDirectory.appendingPathComponent("Launcher/usage.json")
     }
 
     static var appCacheURL: URL? {
@@ -131,18 +137,36 @@ final class ClipboardLauncherModel {
             apps: catalog,
             folders: folderCatalog,
             favorites: favorites,
+            usage: usage,
+            commands: ScreendropPreferences.clipboardHistoryEnabled ? LauncherCommand.allCases : [],
+            snippets: snippetCatalog,
             includeWindowCommands: includeWindowCommands,
             activeWindowShortcutLabel: { HotkeyManager.shared.activeWindowShortcutLabel(for: $0) }
         )
     }
 
+    /// The snippets by name, each with its keyword as its version; rebuilt when history changes.
+    private var snippetCatalog: LauncherCatalog {
+        let history = ClipboardHistoryModel.shared
+        if let snippetsCache, snippetsCache.revision == history.contentRevision { return snippetsCache.catalog }
+        let catalog = LauncherCatalog(history.entries.filter { $0.kind == .snippet }.map {
+            LauncherAppEntry(path: $0.id, name: ClipboardList.title(of: $0), version: $0.keyword.flatMap { $0.isEmpty ? nil : $0 })
+        })
+        snippetsCache = (history.contentRevision, catalog)
+        return catalog
+    }
+
     // MARK: - Scanning & FSEvents
 
+    private func loadFavoritesAndUsage() {
+        guard !favoritesLoaded else { return }
+        favorites = LauncherFavorites.load(Self.favoritesURL)
+        usage = LauncherUsage.load(Self.usageURL)
+        favoritesLoaded = true
+    }
+
     private func activateApps(token: UInt64) {
-        if !favoritesLoaded {
-            favorites = LauncherFavorites.load(Self.favoritesURL)
-            favoritesLoaded = true
-        }
+        loadFavoritesAndUsage()
         if !hasLoadedApps, let cacheURL = Self.appCacheURL, let cached = LauncherStore.loadApps(cacheURL), !cached.isEmpty {
             catalog = LauncherCatalog(cached)
         }
@@ -304,10 +328,7 @@ final class ClipboardLauncherModel {
 
     @discardableResult
     func toggleFavorite(_ path: String) -> Bool {
-        if !favoritesLoaded {
-            favorites = LauncherFavorites.load(Self.favoritesURL)
-            favoritesLoaded = true
-        }
+        loadFavoritesAndUsage()
         let pinned = favorites.toggle(path)
         do {
             try favorites.save(Self.favoritesURL)
@@ -315,6 +336,17 @@ final class ClipboardLauncherModel {
             logger.error("Couldn't save launcher favorites: \(String(describing: error), privacy: .public)")
         }
         return pinned
+    }
+
+    /// Counts one opening of a row, for the order of the list.
+    func recordUse(of id: String) {
+        loadFavoritesAndUsage()
+        usage.record(id)
+        do {
+            try LauncherStore.write(usage, to: Self.usageURL)
+        } catch {
+            logger.error("Couldn't save launcher usage: \(String(describing: error), privacy: .public)")
+        }
     }
 
     func openApp(at path: String, revealInFinder: Bool) {

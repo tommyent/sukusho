@@ -810,6 +810,16 @@ struct ClipboardHistoryStoreTests {
         #expect(try await store.entries().first?.snippetEditedAt == start + 1)
     }
 
+    @Test func snippetKeywordIsKeptUntilItIsTakenOff() async throws {
+        let store = try store()
+        let id = try await store.addSnippet(title: "Sign-off", text: "Thanks", at: start)
+        try await store.updateSnippet(id, title: "Sign-off", text: "Thanks", keyword: ";ty")
+        try await store.updateSnippet(id, title: "Sign-off", text: "Thanks!")
+        #expect(try await store.entries().first?.keyword == ";ty")
+        try await store.updateSnippet(id, title: "Sign-off", text: "Thanks!", keyword: "")
+        #expect(try await store.entries().first?.keyword == "")
+    }
+
     @Test func betaOnePinnedSnippetStaysInSnippets() async throws {
         let original = try store()
         let id = try await original.addSnippet(title: "Greeting", text: "Hello")

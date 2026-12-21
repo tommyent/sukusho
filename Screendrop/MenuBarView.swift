@@ -136,7 +136,7 @@ struct MenuBarView: View {
             Button {
                 ClipboardPopupPresenter.shared.show()
             } label: {
-                Label(MenuBarView.title("Clipboard History", for: .clipboardHistory), systemImage: "list.clipboard")
+                Label(MenuBarView.title(CaptureHotkeyAction.clipboardHistory.title, for: .clipboardHistory), systemImage: "list.clipboard")
             }
             .keyboardShortcut(Self.shortcut(for: .clipboardHistory))
 

@@ -49,7 +49,7 @@ Click a picture to see it full size.
   </tr>
   <tr>
     <td valign="top"><b>Multi-track Studio.</b> Layer text, image and video overlays, edit audio lanes with Detach Audio, shuttle with J/K/L, and place numbered bug-report markers (⌃⇧M).</td>
-    <td valign="top"><b>Clipboard, Apps &amp; windows.</b> Draggable ⌃⌘V clipboard popup with opt-in Apps &amp; <code>z</code> folder launcher and window management (⌃⌥⌘M fills the screen, then centers the window at 80%).</td>
+    <td valign="top"><b>Clipboard, Apps &amp; windows.</b> Draggable ⌃⌘V clipboard popup with an opt-in launcher (apps, snippets, <code>z</code> folders, calculator), snippets that expand as you type, and window management (⌃⌥⌘M fills the screen, then centers the window at 80%).</td>
     <td valign="top"><b>Optimize, Measure &amp; drag.</b> Shrink PNGs and JPEGs, measure pixel distances with a loupe, and drag captures out of the Library.</td>
   </tr>
   <tr>

@@ -41,6 +41,8 @@ nonisolated struct ClipboardEntry: Sendable, Equatable, Identifiable {
     var isOptimizedHere = false
     var cloudLinks: [String] = []
     var snippetEditedAt: Date? = nil
+    /// What to type in any app to get the snippet (`SnippetExpander`); nil or empty for none.
+    var keyword: String? = nil
     /// The Library capture this clip is a copy of (`libraryPath`), when the Library has it (`ClipboardList.linked`).
     /// Not stored: read from the Library as it is.
     var capture: LinkedCapture? = nil
@@ -247,7 +249,7 @@ actor ClipboardHistoryStore {
         }
         // Histories from before the image descriptions get their columns; on a newer one each is a duplicate.
         for column in ["read_text TEXT", "model_title TEXT", "model_keywords TEXT", "model_category TEXT",
-                       "described INTEGER NOT NULL DEFAULT 0", "optimized_here INTEGER NOT NULL DEFAULT 0", "snippet_edited_at REAL"] {
+                       "described INTEGER NOT NULL DEFAULT 0", "optimized_here INTEGER NOT NULL DEFAULT 0", "snippet_edited_at REAL", "keyword TEXT"] {
             try? Self.execute(handle, "ALTER TABLE entries ADD COLUMN \(column)")
         }
     }
@@ -371,9 +373,10 @@ actor ClipboardHistoryStore {
         return id
     }
 
-    func updateSnippet(_ id: String, title: String, text: String, at date: Date = .now) throws {
-        try run("UPDATE entries SET title = ?, text = ?, byte_size = ?, stored_bytes = ?, snippet_edited_at = ?, change_seq = ? WHERE id = ? AND kind = 'snippet'",
-                [title, text, text.utf8.count, text.utf8.count, date.timeIntervalSince1970, try nextChange(), id])
+    /// Nil leaves the keyword as it is; empty takes it off.
+    func updateSnippet(_ id: String, title: String, text: String, keyword: String? = nil, at date: Date = .now) throws {
+        try run("UPDATE entries SET title = ?, text = ?, keyword = COALESCE(?, keyword), byte_size = ?, stored_bytes = ?, snippet_edited_at = ?, change_seq = ? WHERE id = ? AND kind = 'snippet'",
+                [title, text, keyword, text.utf8.count, text.utf8.count, date.timeIntervalSince1970, try nextChange(), id])
     }
 
     /// Saving a copy that only refers to a capture file snapshots that file, so the Saved card keeps its picture when
@@ -522,7 +525,7 @@ actor ClipboardHistoryStore {
         return try query("""
             SELECT id, kind, text, title, blob, library_path, byte_size, pixel_width, pixel_height, source_bundle_id,
                 is_remote, first_copied_at, last_copied_at, times_copied, pinned_at,
-                read_text, model_title, model_keywords, model_category, described, hash, optimized_here, snippet_edited_at
+                read_text, model_title, model_keywords, model_category, described, hash, optimized_here, snippet_edited_at, keyword
             FROM entries \(page)
             """, [limit, offset]) { row in
             ClipboardEntry(
@@ -550,7 +553,8 @@ actor ClipboardHistoryStore {
                 earlierVersions: versions[row.text(0) ?? ""] ?? [],
                 isOptimizedHere: row.int(21) != 0,
                 cloudLinks: links[row.text(0) ?? ""] ?? [],
-                snippetEditedAt: row.isNull(22) ? nil : Date(timeIntervalSince1970: row.double(22))
+                snippetEditedAt: row.isNull(22) ? nil : Date(timeIntervalSince1970: row.double(22)),
+                keyword: row.text(23)
             )
         }
     }

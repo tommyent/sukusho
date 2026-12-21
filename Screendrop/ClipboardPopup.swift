@@ -147,10 +147,7 @@ final class ClipboardPopupPresenter {
             close()
         }
         capturedWindowTarget = capturedWindow
-        let initialMode = ClipboardPopupMode.initial(
-            clipboardHistoryEnabled: ScreendropPreferences.clipboardHistoryEnabled,
-            launcherEnabled: ScreendropPreferences.clipboardLauncherEnabled
-        )
+        let initialMode = ClipboardPopupMode.initial(launcherEnabled: ScreendropPreferences.clipboardLauncherEnabled)
         state.reset(mode: initialMode)
         state.isPresented = true
         ClipboardHistoryModel.shared.popupWillOpen()
@@ -220,9 +217,51 @@ final class ClipboardPopupPresenter {
         focusSearchField()
     }
 
+    /// From the launcher's Clipboard History and Snippets rows: the clipboard, from a clean search.
+    private func showClipboard(_ filter: ClipboardFilter) {
+        state.query = ""
+        state.setMode(.clipboard)
+        state.filter = filter
+        ClipboardLauncherModel.shared.modeDidActivate(.clipboard)
+        focusSearchField()
+    }
+
+    private func perform(_ command: LauncherCommand) {
+        switch command {
+        case .clipboardHistory: showClipboard(.all)
+        case .snippets: showClipboard(.snippets)
+        case .newSnippet:
+            close()
+            CaptureLibraryModel.shared.show()
+            CaptureLibrarySidebarSelection.show(.snippets)
+            Task { await ClipboardHistoryModel.shared.newSnippet() }
+        }
+    }
+
+    /// The answer onto the clipboard, and with `paste` into the app the popup opened over.
+    private func deliver(_ calculation: LauncherCalculation, paste: Bool) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(calculation.plain, forType: .string)
+        guard paste else { return close() }
+        let target = target
+        Task { await ClipboardHistoryModel.shared.pasteClipboard(into: target) { close() } }
+    }
+
     func performLauncherRow(_ row: LauncherRow?, secondary: Bool = false) {
         guard let row else { return }
         switch row.kind {
+        case .calculation: break
+        case .app, .folder, .windowCommand, .command, .snippet:
+            if !secondary { ClipboardLauncherModel.shared.recordUse(of: row.path) }
+        }
+        switch row.kind {
+        case .command(let command):
+            guard !secondary else { return }
+            perform(command)
+        case .snippet:
+            deliver(ClipboardHistoryModel.shared.entry(row.path), as: secondary ? .copy : .paste)
+        case .calculation(let calculation):
+            deliver(calculation, paste: secondary)
         case .app:
             close()
             ClipboardLauncherModel.shared.openApp(at: row.path, revealInFinder: secondary)
@@ -256,7 +295,7 @@ final class ClipboardPopupPresenter {
     }
 
     func toggleFavoriteLauncherRow(_ row: LauncherRow?) {
-        guard let row else { return }
+        guard let row, row.canBeFavorite else { return }
         let wasInFavorites = row.id.inFavorites
         let pinned = ClipboardLauncherModel.shared.toggleFavorite(row.path)
         state.launcherSelection = LauncherRowID(inFavorites: wasInFavorites && pinned, path: row.path)
@@ -426,12 +465,22 @@ final class ClipboardPopupPresenter {
         case .folder:
             addMenuItem(to: menu, "Open in Finder", "\r") { [weak self] in self?.performLauncherRow(row, secondary: false) }
             addMenuItem(to: menu, "Copy Path", "\r", .command) { [weak self] in self?.performLauncherRow(row, secondary: true) }
-        case .windowCommand:
-            addMenuItem(to: menu, "Run", "\r") { [weak self] in self?.performLauncherRow(row, secondary: false) }
+        case .windowCommand, .command:
+            addMenuItem(to: menu, row.actionTitle(target: target), "\r") { [weak self] in self?.performLauncherRow(row, secondary: false) }
+        case .snippet:
+            addMenuItem(to: menu, row.actionTitle(target: target), "\r") { [weak self] in self?.performLauncherRow(row, secondary: false) }
+            addMenuItem(to: menu, "Copy to Clipboard", "\r", .command) { [weak self] in self?.performLauncherRow(row, secondary: true) }
+        case .calculation:
+            addMenuItem(to: menu, row.actionTitle(target: target), "\r") { [weak self] in self?.performLauncherRow(row, secondary: false) }
+            addMenuItem(to: menu, "Paste to \(target?.localizedName ?? "App")", "\r", .command) { [weak self] in
+                self?.performLauncherRow(row, secondary: true)
+            }
         }
-        menu.addItem(.separator())
-        addMenuItem(to: menu, row.isFavorite ? "Remove from Favorites" : "Add to Favorites", "f", [.command, .shift]) { [weak self] in
-            self?.toggleFavoriteLauncherRow(row)
+        if row.canBeFavorite {
+            menu.addItem(.separator())
+            addMenuItem(to: menu, row.isFavorite ? "Remove from Favorites" : "Add to Favorites", "f", [.command, .shift]) { [weak self] in
+                self?.toggleFavoriteLauncherRow(row)
+            }
         }
         popUpFooterMenu(menu, in: view)
     }
@@ -453,6 +502,21 @@ final class ClipboardPopupPresenter {
         let point = NSPoint(x: view.bounds.width - menu.size.width - 12,
                             y: view.isFlipped ? view.bounds.height - top : top)
         _ = menu.popUp(positioning: nil, at: point, in: view)
+    }
+}
+
+private extension LauncherRow {
+    var canBeFavorite: Bool { if case .calculation = kind { false } else { true } }
+
+    /// What Return does.
+    func actionTitle(target: NSRunningApplication?) -> String {
+        switch kind {
+        case .app, .command: "Open"
+        case .folder: "Open in Finder"
+        case .windowCommand: "Run"
+        case .snippet: "Paste to \(target?.localizedName ?? "App")"
+        case .calculation: "Copy Answer"
+        }
     }
 }
 
@@ -566,12 +630,12 @@ struct ClipboardPopupView: View {
         .onChange(of: state.isPresented) { _, presented in searchFocused = presented }
         .onChange(of: model.popupOpenings) { _, _ in if state.isPresented { searchFocused = true } }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(activeMode == .apps ? "Applications and folders" : "Clipboard history")
+        .accessibilityLabel(activeMode == .apps ? "Launcher" : "Clipboard history")
     }
 
     private var searchPlaceholder: String {
         if activeMode == .apps {
-            return windowManagementEnabled ? "Search apps, folders, and commands…" : "Search apps and folders…"
+            return "Search apps and snippets, or type a sum…"
         }
         return state.filter == .snippets ? "Search snippets…" : "Search clipboard…"
     }
@@ -622,7 +686,7 @@ struct ClipboardPopupView: View {
     }
 
     private var modeToggleButton: some View {
-        let nextTitle = activeMode == .clipboard ? "Apps" : "Clipboard"
+        let nextTitle = activeMode == .clipboard ? "Launcher" : "Clipboard"
         return Button {
             presenter.toggleMode()
         } label: {
@@ -802,13 +866,18 @@ struct ClipboardPopupView: View {
         return state.query.allSatisfy({ $0 == " " }) ? "No applications found." : "No matches."
     }
 
+    private func launcherSymbol(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 16, weight: .regular))
+            .foregroundStyle(.secondary)
+            .frame(width: 26, height: 26)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
     private func launcherRow(_ row: LauncherRow, isSelected: Bool) -> some View {
-        let primaryActionTitle: String = switch row.kind {
-        case .app: "Open"
-        case .folder: "Open in Finder"
-        case .windowCommand: "Run"
-        }
-        return HStack(spacing: DS.Space.ml) {
+        let isCalculation = if case .calculation = row.kind { true } else { false }
+        HStack(spacing: DS.Space.ml) {
             switch row.kind {
             case .app:
                 LauncherAppIconView(path: row.path, launcher: launcher)
@@ -817,15 +886,13 @@ struct ClipboardPopupView: View {
                     .resizable()
                     .frame(width: 26, height: 26)
                     .accessibilityHidden(true)
-            case .windowCommand(let action):
-                Image(systemName: action.symbolName)
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 26, height: 26)
-                    .accessibilityHidden(true)
+            case .windowCommand(let action): launcherSymbol(action.symbolName)
+            case .command(let command): launcherSymbol(command.symbolName)
+            case .snippet: launcherSymbol("text.badge.star")
+            case .calculation: launcherSymbol("equal.circle")
             }
             Text(row.title)
-                .font(.system(size: 13.5))
+                .font(isCalculation ? .system(size: 17, weight: .semibold) : .system(size: 13.5))
                 .lineLimit(1)
                 .truncationMode(.tail)
             if case .windowCommand = row.kind {
@@ -861,21 +928,24 @@ struct ClipboardPopupView: View {
         .onTapGesture { state.launcherSelection = row.id }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction(named: primaryActionTitle) {
+        .accessibilityAction(named: row.actionTitle(target: presenter.target)) {
             state.launcherSelection = row.id
             presenter.performLauncherRow(row)
         }
     }
 
+    private func footerHint(for row: LauncherRow?) -> String {
+        switch row?.kind {
+        case .calculation: "⌘↩ pastes the answer"
+        case .snippet: "⌘↩ copies · ⇧⌘F favorite"
+        default: "Type z to jump to a folder · ⇧⌘F favorite"
+        }
+    }
+
     private var launcherFooter: some View {
         let selected = state.selectedLauncherRow
-        let primaryLabel: String = switch selected?.kind {
-        case .folder: "Open in Finder"
-        case .windowCommand: "Run"
-        case .app, nil: "Open"
-        }
         return HStack(spacing: DS.Space.m) {
-            if let message = launcher.feedback.message {
+            if let message = launcher.feedback.message ?? model.feedback.message {
                 Label(message, systemImage: "checkmark.circle").foregroundStyle(.secondary)
             } else if let selected, selected.kind == .folder {
                 Text(LauncherCatalog.abbreviate(selected.path))
@@ -883,12 +953,12 @@ struct ClipboardPopupView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             } else {
-                Text("Type z to jump to a folder · ⇧⌘F favorite").foregroundStyle(.tertiary)
+                Text(footerHint(for: selected)).foregroundStyle(.tertiary)
             }
             Spacer()
             Button { presenter.performLauncherRow(selected) } label: {
                 HStack(spacing: DS.Space.s) {
-                    Text(primaryLabel)
+                    Text(selected?.actionTitle(target: presenter.target) ?? "Open")
                     KeyCap("↩")
                 }
             }

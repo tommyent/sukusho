@@ -316,7 +316,7 @@ struct WindowManagementTests {
         #expect(registry.activeShortcutLabel(for: .maximize) == nil)
         #expect(registry.activeShortcutLabel(for: .center) == "⌃⌥⌘C")
         #expect(registry.issueMessage(for: .maximize)
-                == "⌃⌥⌘M is inactive because another app holds that shortcut. Change it in that app, or choose a different shortcut. Still available in Apps.")
+                == "⌃⌥⌘M is inactive because another app holds that shortcut. Change it in that app, or choose a different shortcut. Still available in the launcher.")
         #expect(registry.issueMessage(for: .center) == nil)
         registry.unregisterAll(unregister: { unregistered.append($0) })
         #expect(unregistered.count == 11)
@@ -487,7 +487,7 @@ struct WindowManagementTests {
         #expect(registry.activeShortcutLabel(for: .center) == nil)
         #expect(registry.activeShortcutLabel(for: .leftHalf) == "⌃⌥⌘←")
         #expect(registry.issueMessage(for: .maximize)
-                == "⌃⌥⌘M is inactive because Fullscreen uses that shortcut. Choose a different shortcut. Still available in Apps.")
+                == "⌃⌥⌘M is inactive because Fullscreen uses that shortcut. Choose a different shortcut. Still available in the launcher.")
         #expect(registry.issueMessage(for: .center)?.hasPrefix("⌃⌥⌘C couldn’t be registered") == true)
         #expect(registry.issueMessage(for: .leftHalf) == nil)
 
