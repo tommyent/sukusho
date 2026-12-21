@@ -787,7 +787,7 @@ struct LauncherUsageTests {
             LauncherList.sections(query: query, apps: apps, folders: .empty, favorites: LauncherFavorites(["/A/Notes.app"]), usage: usage,
                                   commands: LauncherCommand.allCases, snippets: snippets)
         }
-        #expect(sections("").map(\.title) == ["Favorites", "Commands", "Applications"])
+        #expect(sections("").map(\.title) == ["Favorites", "Applications", "Commands"])
         #expect(sections("s").flatMap(\.rows).map(\.title).prefix(3) == ["Safari", "Slack", "Spotify"])
 
         usage.record("/A/Safari.app", at: start)
@@ -795,10 +795,10 @@ struct LauncherUsageTests {
         usage.record("/A/Notes.app", at: start + day)
         usage.record("/A/Deleted.app", at: start + 2 * day)
         let all = sections("")
-        #expect(all.map(\.title) == ["Favorites", "Suggestions", "Commands", "Applications"])
+        #expect(all.map(\.title) == ["Favorites", "Suggestions", "Applications", "Commands"])
         #expect(all[1].rows.map(\.title) == ["Spotify", "Safari"])
         // A suggestion isn't listed twice: two rows with one id would break the list.
-        #expect(all[3].rows.map(\.title) == ["Notes", "Slack"])
+        #expect(all[2].rows.map(\.title) == ["Notes", "Slack"])
         #expect(sections("s").flatMap(\.rows).map(\.title).prefix(3) == ["Spotify", "Safari", "Slack"])
 
         let signature = try #require(sections("sign").flatMap(\.rows).first)

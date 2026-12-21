@@ -444,8 +444,6 @@ nonisolated enum LauncherList {
         let catalog: LauncherCatalog
         /// Listed with nothing typed; snippets have the Snippets command instead.
         var isListed = true
-        /// Listed first but searched last, so "s" finds Safari before Snippets until Snippets is used more.
-        var yieldsTies = false
         var isDemoted = false
         let row: (Int) -> (kind: LauncherItemKind, detail: String?)
     }
@@ -471,13 +469,13 @@ nonisolated enum LauncherList {
     ) -> [LauncherSection] {
         withoutActuallyEscaping(activeWindowShortcutLabel) { shortcutLabel in
             var sources = [
-                Source(title: "Commands", catalog: LauncherCatalog(commands.map { .init(path: $0.itemID, name: $0.title) }, sorted: false),
-                       yieldsTies: true) {
-                    (.command(commands[$0]), nil)
-                },
                 Source(title: "Applications", catalog: apps) { (.app, apps.details[$0]) },
                 // A snippet's version is its keyword (`ClipboardLauncherModel.snippetCatalog`).
                 Source(title: "Snippets", catalog: snippets, isListed: false) { (.snippet, snippets.apps[$0].version) },
+                // Under the apps, which are opened far more; a command that's used rises into Suggestions (the owner, 2026-12-21).
+                Source(title: "Commands", catalog: LauncherCatalog(commands.map { .init(path: $0.itemID, name: $0.title) }, sorted: false)) {
+                    (.command(commands[$0]), nil)
+                },
             ]
             if includeWindowCommands {
                 sources.append(Source(title: "Window Management", catalog: windowCommandsCatalog) {
@@ -534,8 +532,7 @@ nonisolated enum LauncherList {
             return rows.isEmpty ? [] : [LauncherSection(title: "Folders", inFavorites: false, rows: rows)]
         }
 
-        let searched = sources.filter { !$0.yieldsTies } + sources.filter(\.yieldsTies)
-        let matches = searched.map { source in
+        let matches = sources.map { source in
             let places = favorites.paths.enumerated().compactMap { place, path in source.catalog.index(ofPath: path).map { ($0, place) } }
             var pins = [Int?](repeating: nil, count: source.catalog.count)
             for (index, place) in places { pins[index] = place }
