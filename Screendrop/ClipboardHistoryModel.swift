@@ -70,6 +70,7 @@ final class ClipboardHistoryModel {
                 entries = []
                 contentRevision &+= 1
             }
+            SnippetExpander.shared.update([])
             loadedFrom = nil
             hasLoaded = true
             return
@@ -94,6 +95,7 @@ final class ClipboardHistoryModel {
                     entries = linked
                     contentRevision &+= 1
                 }
+                SnippetExpander.shared.update(linked)
                 // The revision from before the read: a write during it is read again next time.
                 loadedFrom = source
                 // Linked, so it leaves copies of Library captures alone.
@@ -332,17 +334,22 @@ final class ClipboardHistoryModel {
                 feedback.show("Copied")
                 return
             }
-            guard AXIsProcessTrusted() else {
-                // Without Accessibility a paste can't be typed; the entry waits on the clipboard.
-                feedback.show("Copied. To paste directly, allow Sukusho in Accessibility.")
-                return
-            }
-            beforePaste()
-            if let target, target != NSRunningApplication.current { target.activate() }
-            // shortcut: a fixed 0.15 s lets the target take focus before ⌘V; wait for its activation if pastes go astray.
-            try? await Task.sleep(for: .milliseconds(150))
-            ClipboardWriter.typeCommandV()
+            await pasteClipboard(into: target, beforePaste: beforePaste)
         }
+    }
+
+    /// ⌘V into `target`, for what is already on the clipboard.
+    func pasteClipboard(into target: NSRunningApplication?, beforePaste: () -> Void) async {
+        guard AXIsProcessTrusted() else {
+            // Without Accessibility a paste can't be typed; the entry waits on the clipboard.
+            feedback.show("Copied. To paste directly, allow Sukusho in Accessibility.")
+            return
+        }
+        beforePaste()
+        if let target, target != NSRunningApplication.current { target.activate() }
+        // shortcut: a fixed 0.15 s lets the target take focus before ⌘V; wait for its activation if pastes go astray.
+        try? await Task.sleep(for: .milliseconds(150))
+        ClipboardWriter.typeCommandV()
     }
 
     /// The popup's paste up to ⌘V, for it and for agents: the clip back on the clipboard with its formats, and one
@@ -648,9 +655,9 @@ final class ClipboardHistoryModel {
         }
     }
 
-    func updateSnippet(_ id: String, title: String, text: String) {
+    func updateSnippet(_ id: String, title: String, text: String, keyword: String) {
         Task {
-            try? await store?.updateSnippet(id, title: title, text: text)
+            try? await store?.updateSnippet(id, title: title, text: text, keyword: keyword)
             refresh()
         }
     }

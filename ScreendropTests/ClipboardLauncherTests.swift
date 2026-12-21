@@ -687,11 +687,9 @@ struct ClipboardPopupTabToggleTests {
         #expect(ClipboardPopupMode.apps.toggled(launcherEnabled: false) == .clipboard)
     }
 
-    @Test func initialModeOpensAppsWhenClipboardHistoryIsOffAndLauncherIsOn() {
-        #expect(ClipboardPopupMode.initial(clipboardHistoryEnabled: false, launcherEnabled: false) == .clipboard)
-        #expect(ClipboardPopupMode.initial(clipboardHistoryEnabled: true, launcherEnabled: false) == .clipboard)
-        #expect(ClipboardPopupMode.initial(clipboardHistoryEnabled: true, launcherEnabled: true) == .clipboard)
-        #expect(ClipboardPopupMode.initial(clipboardHistoryEnabled: false, launcherEnabled: true) == .apps)
+    @Test func opensInTheLauncherWhenItIsOn() {
+        #expect(ClipboardPopupMode.initial(launcherEnabled: true) == .apps)
+        #expect(ClipboardPopupMode.initial(launcherEnabled: false) == .clipboard)
     }
 
     @Test func sessionInvalidatesPriorTokensAcrossCloseAndReopen() {
@@ -758,5 +756,144 @@ struct ClipboardPopupTabToggleTests {
             keyCode: 40, hasShift: false,
             hasCommandOrControlOrOption: true, focus: .control, hasMarkedText: false
         ) == .handlePopupKey)
+    }
+}
+
+@Suite
+struct LauncherUsageTests {
+    private let day: TimeInterval = 86_400
+    private let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
+
+    @Test func blendsHowOftenWithHowLately() {
+        var usage = LauncherUsage()
+        for _ in 0..<4 { usage.record("often, a week ago", at: start) }
+        usage.record("once, now", at: start + 7 * day)
+        // Four openings halve to two in a week, still more than one.
+        #expect(usage.rank("often, a week ago") > usage.rank("once, now"))
+        usage.record("once, later", at: start + 21 * day)
+        // After three weeks they're worth half an opening.
+        #expect(usage.rank("once, later") > usage.rank("often, a week ago"))
+        #expect(usage.rank("never") == -.infinity)
+        // Two openings at one moment are exactly one doubling.
+        usage.record("twice", at: start); usage.record("twice", at: start)
+        #expect(abs(usage.rank("twice") - (start.timeIntervalSinceReferenceDate / LauncherUsage.halfLife + 1)) < 1e-9)
+    }
+
+    @Test func ordersTheListAndTiesInASearch() throws {
+        let apps = LauncherCatalog(["Safari", "Slack", "Spotify", "Notes"].map { .init(path: "/A/\($0).app", name: $0) })
+        let snippets = LauncherCatalog([.init(path: "id-1", name: "Signature", version: ";sig")])
+        var usage = LauncherUsage()
+        func sections(_ query: String) -> [LauncherSection] {
+            LauncherList.sections(query: query, apps: apps, folders: .empty, favorites: LauncherFavorites(["/A/Notes.app"]), usage: usage,
+                                  commands: LauncherCommand.allCases, snippets: snippets)
+        }
+        #expect(sections("").map(\.title) == ["Favorites", "Commands", "Applications"])
+        #expect(sections("s").flatMap(\.rows).map(\.title).prefix(3) == ["Safari", "Slack", "Spotify"])
+
+        usage.record("/A/Safari.app", at: start)
+        usage.record("/A/Spotify.app", at: start + day)
+        usage.record("/A/Notes.app", at: start + day)
+        usage.record("/A/Deleted.app", at: start + 2 * day)
+        let all = sections("")
+        #expect(all.map(\.title) == ["Favorites", "Suggestions", "Commands", "Applications"])
+        #expect(all[1].rows.map(\.title) == ["Spotify", "Safari"])
+        // A suggestion isn't listed twice: two rows with one id would break the list.
+        #expect(all[3].rows.map(\.title) == ["Notes", "Slack"])
+        #expect(sections("s").flatMap(\.rows).map(\.title).prefix(3) == ["Spotify", "Safari", "Slack"])
+
+        let signature = try #require(sections("sign").flatMap(\.rows).first)
+        #expect(signature.kind == .snippet && signature.detail == ";sig" && signature.path == "id-1")
+        // Used, a command passes the apps it only tied with.
+        usage.record(LauncherCommand.snippets.itemID, at: start + 9 * day)
+        #expect(sections("s").flatMap(\.rows).first?.kind == .command(.snippets))
+    }
+
+    @Test func survivesARoundTripAndABadFile() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sukusho-usage-\(UUID().uuidString)/usage.json")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        #expect(LauncherUsage.load(url) == LauncherUsage())
+        var usage = LauncherUsage()
+        usage.record("/A/Safari.app", at: start)
+        try LauncherStore.write(usage, to: url)
+        #expect(LauncherUsage.load(url) == usage)
+        try Data("nope".utf8).write(to: url)
+        #expect(LauncherUsage.load(url) == LauncherUsage())
+    }
+}
+
+@Suite
+struct LauncherCalculationTests {
+    private func answer(_ query: String, _ locale: String = "en_US") -> String? {
+        LauncherCalculation.evaluate(query, locale: Locale(identifier: locale))?.answer
+    }
+
+    @Test(arguments: [
+        ("2+2", "4"), ("2 + 3 * 4", "14"), ("(2 + 3) * 4", "20"), ("10 / 4", "2.5"), ("12 x 3 =", "36"), ("7 × 6 ÷ 2", "21"),
+        ("0.1 + 0.2", "0.3"), ("0.3 - 0.1*3", "0"), ("4.35 * 100", "435"), ("1,234 * 2", "2,468"), ("$45 + 20%", "54"),
+        ("2^10", "1,024"), ("2^3^2", "512"), ("-2^2", "-4"), ("2^-1", "0.5"), ("5 - -3", "8"), ("10 % 3", "1"), ("5!", "120"),
+        ("sqrt(16) + 9", "13"), ("sqrt 16", "4"), ("2 pi", "6.28318530717959"), ("2(3 + 4", "14"), ("1.5e3 + 1", "1,501"),
+        ("20% of 85", "17"), ("80 + 10%", "88"), ("80 - 10%", "72"), ("15% off 60", "51"), ("12 divided by 4 plus 1", "4"),
+        ("10^20 * 3", "3E20"),
+    ]) func works(_ query: String, _ expected: String) {
+        #expect(answer(query) == expected)
+    }
+
+    @Test(arguments: [
+        ("10 km in miles", "6.2137 mi"), ("1 mile to feet", "5,280 ft"), ("72f to c", "22.2222 °C"), ("0 c in f", "32 °F"),
+        ("10 in in cm", "25.4 cm"), ("5.5 fl oz to ml", "162.6544 mL"), ("(2 + 3) kg to lbs", "11.0231 lb"), ("10 m2 to sq ft", "107.6391 ft²"),
+        ("90 min to hours", "1.5 hr"), ("1.5 GB in mb", "1,500 MB"), ("60 mph to km/h", "96.5606 km/h"), ("1 mm to m", "0.001 m"),
+    ]) func converts(_ query: String, _ expected: String) {
+        #expect(answer(query) == expected)
+    }
+
+    /// Names of apps and folders, and sums not finished yet.
+    @Test(arguments: ["", "safari", "1Password", "7-Zip", "42", "-5", "2 +", "10 km", "10 km to", "10 km to kg", "1/0", "sqrt(-1)", "5 apples",
+                      "1,5 + 1", "3.1.4 + 1", ")2+2(", String(repeating: "(", count: 100_000) + "1+1"])
+    func leavesOtherSearchesAlone(_ query: String) {
+        #expect(answer(query) == nil)
+    }
+
+    @Test func copiesTheBareNumberAndReadsADecimalComma() {
+        #expect(LauncherCalculation.evaluate("1,000 km to m", locale: Locale(identifier: "en_US"))?.plain == "1000000")
+        #expect(LauncherCalculation.evaluate("1,5 * 1000", locale: Locale(identifier: "de_DE"))?.answer == "1.500")
+        #expect(LauncherCalculation.evaluate("1,5 * 3", locale: Locale(identifier: "de_DE"))?.plain == "4,5")
+    }
+
+    @Test func leadsTheResults() {
+        let apps = LauncherCatalog([.init(path: "/A/2+2.app", name: "2+2")])
+        let rows = LauncherList.sections(query: "2+2", apps: apps, folders: .empty, favorites: LauncherFavorites()).flatMap(\.rows)
+        #expect(rows.map(\.title) == ["4", "2+2"])
+    }
+}
+
+@Suite
+struct SnippetKeywordTests {
+    private func matched(_ typed: String, _ keywords: [String] = [";sig", ";sign", "brb"]) -> [String] {
+        var matcher = SnippetKeywordMatcher(keywords.map { ($0, $0) })
+        return typed.compactMap { matcher.type(String($0))?.id }
+    }
+
+    @Test func findsAKeywordAsItsLastCharacterIsTyped() {
+        #expect(matched("Thanks ;sig") == [";sig"])
+        #expect(matched("x;sig;sig") == [";sig", ";sig"])
+        #expect(matched("ok brb") == ["brb"])
+        // Inside a word, only a keyword that starts with a symbol.
+        #expect(matched("abrb") == [])
+        #expect(matched(";SIG") == [])
+        #expect(matched("; sig") == [])
+        // One character is never a keyword.
+        #expect(matched("aaa", ["a"]) == [])
+    }
+
+    @Test func forgetsAtReturnArrowsAndResets() {
+        #expect(matched(";s\rig") == [])
+        #expect(matched(";s\u{F702}ig") == [])
+        var matcher = SnippetKeywordMatcher([(";sig", "1")])
+        _ = matcher.type(";sx")
+        matcher.deleteBackward()
+        #expect(matcher.type("ig")?.length == 4)
+        _ = matcher.type(";si")
+        matcher.reset()
+        #expect(matcher.type("g") == nil)
     }
 }

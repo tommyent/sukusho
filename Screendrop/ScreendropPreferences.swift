@@ -82,7 +82,7 @@ enum ScreendropPreferences {
         UserDefaults.standard.bool(forKey: clipboardHistoryEnabledKey)
     }
 
-    /// Adds Apps and z (zoxide folders) tabs to the clipboard popup, switched with Tab. Off by default.
+    /// The popup opens as a launcher (apps, snippets, zoxide folders, sums), with the clipboard on Tab. Off by default.
     static var clipboardLauncherEnabled: Bool {
         UserDefaults.standard.bool(forKey: clipboardLauncherEnabledKey)
     }

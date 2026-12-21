@@ -502,6 +502,8 @@ private struct SnippetEditor: View {
     let model: ClipboardHistoryModel
     @State private var title = ""
     @State private var text = ""
+    @State private var keyword = ""
+    @State private var canExpand = AXIsProcessTrusted()
     @State private var saving: Task<Void, Never>?
     @FocusState private var textFocused: Bool
     @FocusState private var nameFocused: Bool
@@ -509,6 +511,8 @@ private struct SnippetEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.m) {
             TextField("Name", text: $title).focused($nameFocused).textFieldStyle(.roundedBorder).font(DS.TypeScale.title)
+            TextField("Keyword, like ;sig", text: $keyword).textFieldStyle(.roundedBorder)
+            if !savedKeyword.isEmpty { keywordNote }
             TextEditor(text: $text)
                 .focused($textFocused)
                 .font(.system(size: 13))
@@ -527,6 +531,7 @@ private struct SnippetEditor: View {
         .task(id: entry.id) {
             title = entry.title ?? ""
             text = entry.text ?? ""
+            keyword = entry.keyword ?? ""
             // Just made with New Snippet: typing goes into its text, not to the Library (Astra R3).
             if model.snippetAwaitingFocus == entry.id {
                 model.snippetAwaitingFocus = nil
@@ -540,16 +545,40 @@ private struct SnippetEditor: View {
         }
         .onChange(of: title) { _, _ in scheduleSave() }
         .onChange(of: text) { _, _ in scheduleSave() }
+        .onChange(of: keyword) { _, _ in scheduleSave() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in canExpand = AXIsProcessTrusted() }
+    }
+
+    private var savedKeyword: String { keyword.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    @ViewBuilder
+    private var keywordNote: some View {
+        if savedKeyword.count < SnippetKeywordMatcher.minimumLength {
+            Text("Use at least \(SnippetKeywordMatcher.minimumLength) characters.").font(DS.TypeScale.label).foregroundStyle(.secondary)
+        } else if canExpand {
+            Text("Type \(savedKeyword) in any app to insert this snippet. Start it with a symbol so it doesn’t go off inside a word.")
+                .font(DS.TypeScale.label).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else {
+            HStack(alignment: .top) {
+                Text("To insert snippets as you type, allow Sukusho in Accessibility.")
+                    .font(DS.TypeScale.label).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: DS.Space.s)
+                Button("Allow…") {
+                    _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                }
+                .controlSize(.small)
+            }
+        }
     }
 
     private func scheduleSave() {
-        guard title != (entry.title ?? "") || text != (entry.text ?? "") else { return }
+        guard title != (entry.title ?? "") || text != (entry.text ?? "") || savedKeyword != (entry.keyword ?? "") else { return }
         saving?.cancel()
-        let id = entry.id, title = title, text = text
+        let id = entry.id, title = title, text = text, keyword = savedKeyword
         saving = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            model.updateSnippet(id, title: title, text: text)
+            model.updateSnippet(id, title: title, text: text, keyword: keyword)
         }
     }
 }

@@ -39,13 +39,13 @@ struct ClipboardSettingsPane: View {
                 }
                 .disabled(!clipboardEnabled)
                 HStack {
-                    SettingsControlLabel("Shortcut", detail: "\(clipboardShortcut) opens the clipboard popup. Change it in Shortcuts.")
+                    SettingsControlLabel("Shortcut", detail: "\(clipboardShortcut) opens the \(clipboardLauncherEnabled ? "launcher" : "clipboard popup"). Change it in Shortcuts.")
                     Spacer()
                     Button("Change…") { SettingsWindowController.show(tab: .shortcuts) }.controlSize(.small)
                 }
                 SettingsControlLabel(
-                    "Apps and folders in the clipboard panel",
-                    detail: "Press Tab in the clipboard popup to switch between Clipboard and Apps, or type z to jump to a folder."
+                    "Launcher",
+                    detail: "\(clipboardShortcut) opens apps, snippets, folders (type z) and a calculator, what you use most first. Tab switches to the clipboard."
                 ).control { label in
                     Toggle(isOn: Binding(get: { clipboardLauncherEnabled }, set: { enabled in
                         let launcher = ClipboardLauncherModel.shared
