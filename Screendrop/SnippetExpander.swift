@@ -89,7 +89,9 @@ final class SnippetExpander {
             guard event.getIntegerValueField(.eventSourceUserData) != Self.mark else { return }
             // In Sukusho's own windows a keyword is being written or searched for.
             guard NSApp.keyWindow == nil, event.flags.intersection([.maskCommand, .maskControl]).isEmpty else { return matcher.reset() }
-            if event.getIntegerValueField(.keyboardEventKeycode) == kVK_Delete { return matcher.deleteBackward() }
+            if event.getIntegerValueField(.keyboardEventKeycode) == kVK_Delete {
+                return matcher.deleteBackward(byWord: event.flags.contains(.maskAlternate))
+            }
             var length = 0
             var characters = [UniChar](repeating: 0, count: 8)
             event.keyboardGetUnicodeString(maxStringLength: characters.count, actualStringLength: &length, unicodeString: &characters)

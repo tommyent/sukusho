@@ -897,4 +897,12 @@ struct SnippetKeywordTests {
         matcher.reset()
         #expect(matcher.type("g") == nil)
     }
+
+    @Test func forgetsTheKeywordWhenDeletingAWord() {
+        var matcher = SnippetKeywordMatcher([(";sig", "sign-off")])
+        _ = matcher.type(";si")
+        matcher.deleteBackward(byWord: true)
+        #expect(matcher.type("ig") == nil)
+        #expect(matcher.type(";sig")?.id == "sign-off")
+    }
 }

@@ -35,8 +35,9 @@ nonisolated struct SnippetKeywordMatcher {
         return nil
     }
 
-    mutating func deleteBackward() {
-        _ = typed.popLast()
+    mutating func deleteBackward(byWord: Bool = false) {
+        if byWord { reset() }
+        else { _ = typed.popLast() }
     }
 
     mutating func reset() {
