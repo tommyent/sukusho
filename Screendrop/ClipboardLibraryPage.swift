@@ -557,7 +557,7 @@ private struct SnippetEditor: View {
         if savedKeyword.count < SnippetKeywordMatcher.minimumLength {
             Text("Use at least \(SnippetKeywordMatcher.minimumLength) characters.").font(DS.TypeScale.label).foregroundStyle(.secondary)
         } else if let clash = SnippetKeywordMatcher.clash(of: savedKeyword, with: model.entries.compactMap {
-            $0.kind == .snippet && $0.id != entry.id ? $0.keyword : nil
+            $0.kind == .snippet && $0.id != entry.id && $0.text?.isEmpty == false ? $0.keyword : nil
         }) {
             Label("Another snippet uses \(clash), so only one of the two will go off. Choose a different keyword.", systemImage: "exclamationmark.triangle")
                 .font(DS.TypeScale.label).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
