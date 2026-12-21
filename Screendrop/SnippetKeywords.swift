@@ -4,7 +4,7 @@ nonisolated struct SnippetKeywordMatcher {
     /// A shorter keyword would go off in the middle of ordinary words.
     static let minimumLength = 2
 
-    /// Longest first, so ";sign" wins over ";sig" when both end what was typed.
+    /// Longest first, so "my;sig" wins over ";sig" when both end what was typed.
     private let keywords: [(keyword: [Character], id: String)]
     private var typed: [Character] = []
 
@@ -15,6 +15,18 @@ nonisolated struct SnippetKeywordMatcher {
     }
 
     var isEmpty: Bool { keywords.isEmpty }
+
+    /// The one of `others` that can't work beside `keyword`: ";sig" goes off before ";sign" is typed out, and of two
+    /// that are the same only one goes off.
+    static func clash(of keyword: String, with others: [String]) -> String? {
+        func hides(_ one: String, _ other: String) -> Bool {
+            var matcher = SnippetKeywordMatcher([(one, one)])
+            return other.enumerated().contains { index, character in
+                matcher.type(String(character)) != nil && (index < other.count - 1 || one.count == other.count)
+            }
+        }
+        return others.first { hides($0, keyword) || hides(keyword, $0) }
+    }
 
     /// The snippet whose keyword `text` just finished, and how many characters to delete.
     mutating func type(_ text: String) -> (id: String, length: Int)? {

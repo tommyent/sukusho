@@ -898,6 +898,16 @@ struct SnippetKeywordTests {
         #expect(matcher.type("g") == nil)
     }
 
+    @Test func namesTheKeywordThatCannotWorkBesideAnother() {
+        func clash(_ keyword: String, _ others: [String]) -> String? { SnippetKeywordMatcher.clash(of: keyword, with: others) }
+        #expect(clash(";sign", [";ty", ";sig"]) == ";sig")
+        #expect(clash(";sig", [";ty", ";sign"]) == ";sign")
+        #expect(clash(";sig", [";sig"]) == ";sig")
+        // The longer one wins when both end together, and a word isn't found inside another.
+        #expect(clash("my;sig", [";sig"]) == nil)
+        #expect(clash("brb", ["abrbx", ";ty", "", "b"]) == nil)
+    }
+
     @Test func forgetsTheKeywordWhenDeletingAWord() {
         var matcher = SnippetKeywordMatcher([(";sig", "sign-off")])
         _ = matcher.type(";si")
