@@ -556,15 +556,7 @@ private struct SnippetEditor: View {
     private var keywordNote: some View {
         if savedKeyword.count < SnippetKeywordMatcher.minimumLength {
             Text("Use at least \(SnippetKeywordMatcher.minimumLength) characters.").font(DS.TypeScale.label).foregroundStyle(.secondary)
-        } else if let clash = SnippetKeywordMatcher.clash(of: savedKeyword, with: model.entries.compactMap {
-            $0.kind == .snippet && $0.id != entry.id && $0.text?.isEmpty == false ? $0.keyword : nil
-        }) {
-            Label("Another snippet uses \(clash), so only one of the two will go off. Choose a different keyword.", systemImage: "exclamationmark.triangle")
-                .font(DS.TypeScale.label).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        } else if canExpand {
-            Text("Type \(savedKeyword) in any app to insert this snippet. Start it with a symbol so it doesn’t go off inside a word.")
-                .font(DS.TypeScale.label).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        } else {
+        } else if !canExpand {
             HStack(alignment: .top) {
                 Text("To insert snippets as you type, allow Sukusho in Accessibility.")
                     .font(DS.TypeScale.label).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -574,6 +566,14 @@ private struct SnippetEditor: View {
                 }
                 .controlSize(.small)
             }
+        } else if let clash = SnippetKeywordMatcher.clash(of: savedKeyword, with: model.entries.compactMap {
+            $0.kind == .snippet && $0.id != entry.id && $0.text?.isEmpty == false ? $0.keyword : nil
+        }) {
+            Label("Another snippet uses \(clash), so only one of the two will go off. Choose a different keyword.", systemImage: "exclamationmark.triangle")
+                .font(DS.TypeScale.label).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text("Type \(savedKeyword) in any app to insert this snippet. Start it with a symbol so it doesn’t go off inside a word.")
+                .font(DS.TypeScale.label).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
