@@ -110,7 +110,7 @@ final class DropZoneCoordinator {
             )
             return nil
         }
-        activeRun?.discard()
+        activeRun?.discard(keeping: files)
         let run = DropPipelineRun(
             files: files,
             pipeline: pipeline,
@@ -258,7 +258,7 @@ final class MenuBarDropMonitor {
         guard !ShakeToUpload.shared.isPanelOpen else { return }
         if pressDragsFiles == nil, pasteboard.changeCount != dragCountAtPress,
            let types = pasteboard.types, !types.isEmpty {
-            pressDragsFiles = types.contains(.fileURL)
+            pressDragsFiles = ShelfDrag.carriesFiles(types)
         }
         guard pressDragsFiles == true,
               let statusFrame = Self.dropAnchor(at: ShakeToUpload.currentPointer, in: Self.statusItemWindows.lazy.map(\.frame))

@@ -665,6 +665,26 @@ struct DropPipelineRunnerTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: originals.path) == ["F1.png"])
     }
 
+    /// The files an app sent for a drop go when their run does, unless Run Again is about to take them.
+    @MainActor
+    @Test func aRunDeletesItsReceivedFilesWhenItGoes() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineReceived-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let drop = try ShelfReceivedFiles.makeFolder()
+        defer { try? FileManager.default.removeItem(at: drop) }
+        let source = try makeTempFile(named: "attachment.png", byteCount: 6_000, in: drop)
+        let output = try makeTempFile(named: "attachment.webp", byteCount: 2_000, in: dir)
+        let saveFolder = dir.appendingPathComponent("Save Folder", isDirectory: true)
+
+        let run = await webPRun(source, output, finish: .replaceOriginals, saveFolder: saveFolder)
+        #expect(run.summary?.savedURLs.map(\.path) == [saveFolder.appendingPathComponent("attachment.webp").path])
+        run.discard(keeping: [source])
+        #expect(FileManager.default.fileExists(atPath: source.path))
+        run.discard()
+        #expect(!FileManager.default.fileExists(atPath: source.path))
+    }
+
     @MainActor
     @Test func resizeSameFormatPreservesJPEGAndSkipsAlreadySmallImages() async throws {
         // 1. Target mapping preserves source format for Same Format instead of funneling everything through PNG.

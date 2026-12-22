@@ -203,6 +203,43 @@ struct ShakeShelfHolding: View {
     }
 }
 
+/// While the files of a drop are still coming from the app they were dragged from.
+struct ShakeShelfReceiving: View {
+    let receipt: ShelfReceipt
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: DS.Space.s) {
+            ProgressView().controlSize(.small)
+            Text(receipt.total == 1 ? "Receiving 1 file" : "Receiving \(min(receipt.settled + 1, receipt.total)) of \(receipt.total)")
+                .font(DS.TypeScale.body.weight(.semibold))
+                .foregroundStyle(Palette.label)
+                .monospacedDigit()
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if !receipt.files.isEmpty {
+                Button("Stop") { receipt.finish() }
+                    .help("Go on with what has arrived")
+            }
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Palette.secondaryLabel)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss (Esc)")
+            .accessibilityLabel("Dismiss")
+        }
+        .controlSize(.small)
+        .padding(DS.Space.l)
+        .frame(width: ShakeShelfHolding.width)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
+        .padding(DS.Space.l)
+    }
+}
+
 private struct ShelfRow: View {
     let row: ShelfOptimization.Row
     let isCurrent: Bool

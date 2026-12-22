@@ -77,10 +77,10 @@ nonisolated enum ShelfFileSave {
         return "Sukusho doesn’t change anything inside a Photos library. Choose another folder."
     }
 
-    /// Files without a place Sukusho may save beside: a batch with one goes to the save folder, and isn't offered
-    /// Replace Originals.
+    /// Files without a place Sukusho may save beside, received ones and a Photos library's: a batch with one goes to
+    /// the save folder, and isn't offered Replace Originals.
     static func goToSaveFolder(_ files: [URL]) -> Bool {
-        files.contains(where: isInPhotosLibrary)
+        files.contains { ShelfReceivedFiles.contains($0) || isInPhotosLibrary($0) }
     }
 
     /// Writes `result` beside `original` ("name optimized.png", or "name.webp" for another format), in

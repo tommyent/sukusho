@@ -3,7 +3,7 @@
 //  Screendrop
 //
 //  Settings › General › Shake while dragging files. While files are
-//  dragged from another app, such as Finder or the Desktop, a shake of the
+//  dragged from another app, such as Finder, Mail or Safari, a shake of the
 //  pointer brings up a small shelf under it. Dropping the files there shares
 //  them as the Library's Files page does: Share Options first, unless the drop
 //  lands on Upload Now or Option is held, and the links are copied. A drop on
@@ -107,6 +107,10 @@ final class ShakeToUpload {
     @ObservationIgnored private var showsPipelineRun = false
     @ObservationIgnored private var dragEndTimer: Timer?
     @ObservationIgnored private var releasedAt: Date?
+    /// A drop whose promised files are still on their way.
+    @ObservationIgnored private var receipt: ShelfReceipt?
+    /// Received files that go when the shelf is put away. An upload or a pipeline run that takes them over keeps them.
+    @ObservationIgnored private var received: [URL] = []
     /// The app in front when the shelf opened: it gets Esc.
     @ObservationIgnored private var appInFront: NSRunningApplication?
 
@@ -134,7 +138,7 @@ final class ShakeToUpload {
                         }
                         // A drag empties its pasteboard first and fills it a moment later: wait for the files.
                         guard pasteboard.changeCount != dragCount, ShakeToUpload.shared.panel == nil,
-                              pasteboard.types?.contains(.fileURL) == true else { return }
+                              ShelfDrag.carriesFiles(pasteboard.types ?? []) else { return }
                         dragCount = pasteboard.changeCount
                         ShakeToUpload.shared.showShelf()
                     }
@@ -170,7 +174,7 @@ final class ShakeToUpload {
         // A drag writes the drag pasteboard as it begins; until then this is a plain drag, or not yet one.
         // It is emptied first and filled a moment later (seen in the test VM's log), so an empty one decides nothing.
         if pressDragsFiles == nil, pasteboard.changeCount != dragCountAtPress, let types = pasteboard.types, !types.isEmpty {
-            pressDragsFiles = types.contains(.fileURL)
+            pressDragsFiles = ShelfDrag.carriesFiles(types)
         }
         guard pressDragsFiles == true, detector.add(x: x, time: time) else { return }
         showShelf()
@@ -221,7 +225,8 @@ final class ShakeToUpload {
     private func presentShelf(menuBarAnchor: CGRect?) {
         // Read here only to say what is being dragged and which tiles fit it. What gets worked on is read
         // again from the drop itself (ShelfDropView).
-        let files = ShakeShelfFiles.fileURLs(on: NSPasteboard(name: .drag))
+        let drag = ShelfDrag(NSPasteboard(name: .drag))
+        let files = drag.files
         guard !files.isEmpty else { return }
         let offersCloud = offersCloud
         let tiles = Tile.allCases.filter { tile in
@@ -232,7 +237,7 @@ final class ShakeToUpload {
             }
         }
         // A chain that replaces originals is left out where there are none to replace; the others keep their order.
-        let hasOriginals = !ShelfFileSave.goToSaveFolder(files)
+        let hasOriginals = !drag.isPromised && !ShelfFileSave.goToSaveFolder(files)
         let chains = DropPipelineStore.shared.shelfPipelines(offersCloud: offersCloud, limit: 3)
             .filter { hasOriginals || $0.finish != .replaceOriginals }
         let view = ShakeShelfView(
@@ -352,12 +357,44 @@ final class ShakeToUpload {
         if targeted != target { targeted = target }
     }
 
-    func drop(_ urls: [URL], on target: ShelfTarget) {
-        shelfNote("drop handed on: \(urls.count) files on \(target), shelf showing \(showsShelf)")
-        guard showsShelf, let shelf = panel else { return }
+    func drop(_ receipt: ShelfReceipt, on target: ShelfTarget) {
+        shelfNote("drop handed on: \(receipt.settled) of \(receipt.total) files on \(target), shelf showing \(showsShelf)")
+        guard showsShelf, let shelf = panel else { return receipt.cancel() }
         // The drop has come, so the shelf stops waiting for one.
         stopWatchingDrag()
         let optionHeld = NSEvent.modifierFlags.contains(.option)
+        self.receipt = receipt
+        receipt.whenDone { [weak self] in self?.open(receipt, on: target, optionHeld: optionHeld, shelf: shelf) }
+        // Most promises are kept at once; only a wait worth showing is shown.
+        Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            if self.receipt === receipt { showReceiving(receipt, in: shelf) }
+        }
+    }
+
+    private func showReceiving(_ receipt: ShelfReceipt, in panel: NSPanel) {
+        targeted = nil
+        let view = ShakeShelfReceiving(receipt: receipt) { [weak self] in self?.dismiss() }
+        let size = NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 2000, height: 2000))
+        let top = CGPoint(x: panel.frame.midX, y: panel.frame.maxY)
+        install(view, in: panel)
+        panel.setFrame(Self.onScreen(CGRect(x: top.x - size.width / 2, y: top.y - size.height, width: size.width, height: size.height),
+                                     near: top), display: true)
+        panel.makeKey()
+    }
+
+    /// The files of a drop, now that none is left to wait for, go to the tile they were dropped on.
+    private func open(_ receipt: ShelfReceipt, on target: ShelfTarget, optionHeld: Bool, shelf: NSPanel) {
+        self.receipt = nil
+        let urls = receipt.files
+        if let note = receipt.failureNote {
+            CaptureTextFeedbackPresenter.shared.showDone(note.title, detail: note.detail, symbol: "exclamationmark.triangle", displayID: Self.display)
+        }
+        if receipt.folder != nil { received = urls }
+        guard !urls.isEmpty else {
+            receipt.cancel()
+            return dismiss()
+        }
         Task {
             // Nothing about the dropped files is read on the main actor, not even which of them are folders:
             // a read can wait on a macOS prompt (ShelfOptimization.init).
@@ -380,7 +417,7 @@ final class ShakeToUpload {
                 if tile == .optimize || tile == .webP { return showHolding(files, format: tile == .webP ? .webP : .same) }
                 let gallery = tile == .gallery
                 if tile == .upload || optionHeld {
-                    start(files, gallery: gallery, options: .savedDefaults)
+                    start(files, gallery: gallery, options: .savedDefaults, missing: receipt.failureNote?.detail)
                 } else {
                     showOptions(files, gallery: gallery)
                 }
@@ -422,6 +459,8 @@ final class ShakeToUpload {
             dismiss()
             return
         }
+        // The run's now (DropPipelineRun.discard).
+        received = []
         showPipelineRun(run, in: panel, menuBarAnchor: nil)
     }
 
@@ -666,25 +705,28 @@ final class ShakeToUpload {
         if !summary.saved.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(summary.saved) }
     }
 
-    func start(_ files: [URL], gallery: Bool, options: CloudUploadOptions) {
+    /// `missing` says which dropped files never came: these messages take the place of the one that said so.
+    func start(_ files: [URL], gallery: Bool, options: CloudUploadOptions, missing: String? = nil) {
+        // The upload reads them after the shelf is gone; they stay until the next launch, as results do.
+        received = []
         dismiss()
         let cloud = CloudLibraryModel.shared
         let toast = CaptureTextFeedbackPresenter.shared
         let display = Self.display
         guard CloudUploader.shared.isConfigured, cloud.fileUploads == nil else { return }
         if gallery {
-            toast.showWorking("Sharing \(files.count) images…", detail: "As one gallery", displayID: display)
+            toast.showWorking("Sharing \(files.count) images…", detail: missing ?? "As one gallery", displayID: display)
             cloud.shareGallery(files, options: options) { link in
                 guard link != nil else { return Self.showFailure() }
-                toast.showDone(ActionFeedback.linksCopied(1), detail: "A gallery of \(files.count) images", displayID: display)
+                toast.showDone(ActionFeedback.linksCopied(1), detail: missing ?? "A gallery of \(files.count) images", displayID: display)
             }
         } else {
             let one = files.count == 1 ? files[0].lastPathComponent : nil
             toast.showWorking(one == nil ? "Uploading \(files.count) files…" : "Uploading file…",
-                              detail: one ?? "One link each", displayID: display)
+                              detail: missing ?? one ?? "One link each", displayID: display)
             cloud.uploadFiles(files, options: options) { copied, failed in
                 guard copied > 0 else { return Self.showFailure() }
-                toast.showDone(ActionFeedback.linksCopied(copied), detail: one ?? "One link each, ready to paste", displayID: display)
+                toast.showDone(ActionFeedback.linksCopied(copied), detail: missing ?? one ?? "One link each, ready to paste", displayID: display)
                 if failed { CaptureLibraryModel.shared.show() }
             }
         }
@@ -692,6 +734,11 @@ final class ShakeToUpload {
 
     func dismiss() {
         stopWatchingDrag()
+        receipt?.cancel()
+        receipt = nil
+        // Not under a choice that is still reading them; those go at the next launch.
+        if holding?.isFinishing != true { ShelfReceivedFiles.discard(received) }
+        received = []
         stage.putAway()
         panel?.orderOut(nil)
         panel = nil
@@ -728,7 +775,7 @@ final class ShakeToUpload {
         drops.autoresizingMask = [.width, .height]
         container.addSubview(host)
         container.addSubview(drops)
-        drops.registerForDraggedTypes([.fileURL])
+        drops.registerForDraggedTypes(ShelfDrag.types)
         let types = drops.registeredDraggedTypes.map(\.rawValue).joined(separator: ", ")
         shelfNote("drop view registered for \(types), frame \(NSStringFromRect(drops.frame))")
         panel.contentView = container
@@ -1104,14 +1151,14 @@ private final class ShelfDropView: NSView {
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let files = ShakeShelfFiles.fileURLs(on: sender.draggingPasteboard)
         let hit = target(for: sender)
-        shelfNote("perform drop: target \(String(describing: hit)), \(files.count) files")
         clearTarget()
-        guard let hit, !files.isEmpty else { return false }
+        // Promised files can only be asked for in here (ShelfReceipt.receive).
+        guard let hit, let receipt = ShelfReceipt.receive(sender.draggingPasteboard) else { return false }
+        shelfNote("perform drop: target \(hit), \(receipt.total) files, promised \(receipt.folder != nil)")
         // Once the drop is over: the shelf swaps its content and moves its window, which is not for the
         // middle of a drag session.
-        DispatchQueue.main.async { ShakeToUpload.shared.drop(files, on: hit) }
+        DispatchQueue.main.async { ShakeToUpload.shared.drop(receipt, on: hit) }
         return true
     }
 }

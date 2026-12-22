@@ -335,6 +335,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MenuBarDropMonitor.shared.start()
         // Results the last session left for a paste or an upload: nothing needs them now.
         try? FileManager.default.removeItem(at: ImageOptimizer.shared.outputDirectory)
+        try? FileManager.default.removeItem(at: ShelfReceivedFiles.root)
         AgentAccess.shared.start()
         ClipboardMonitor.shared.update()
         // Send to Rex's sends kept from before a quit: their cards, and their waiting, go on.

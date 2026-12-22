@@ -470,13 +470,15 @@ final class DropPipelineRun: Identifiable {
         return (handovers.flatMap { $0.files }, handovers.count { $0.skipReason != nil })
     }
 
-    /// Deletes owned temporary encoder directories unless handed off to a background upload.
-    func discard(force: Bool = false) {
+    /// Deletes owned temporary encoder directories, and the files the shelf received for this run, unless handed off
+    /// to a background upload. `files`: what another run is about to take, as Run Again does.
+    func discard(force: Bool = false, keeping files: [URL] = []) {
         guard force || !retainedForUpload else { return }
         for row in rows {
             row.primaryResult?.discard()
             row.secondaryResult?.discard()
         }
+        if Set(files).isDisjoint(with: rows.map(\.source)) { ShelfReceivedFiles.discard(rows.map(\.source)) }
     }
 
     // MARK: - Execution
