@@ -40,6 +40,15 @@ final class ShelfStage {
         guard let value = await model.finishing(work) else { return nil }
         return (value, holding === model)
     }
+
+    /// Ends a choice on `model`: its results are deleted, unless the choice failed with the list still on show, where
+    /// they stay for another try. True when the shelf should now be put away.
+    func end(_ model: ShelfOptimization, failed: Bool) -> Bool {
+        let isShowing = holding === model
+        guard !failed || !isShowing else { return false }
+        model.discard()
+        return isShowing
+    }
 }
 
 @MainActor
@@ -58,6 +67,9 @@ final class ShelfOptimization {
         /// Set when converting or optimizing came out larger than the original: the larger file is discarded
         /// and the original is kept.
         var largerFormat: Format?
+        /// Where Save put it, after a Save that failed for other files. This one is done: it isn't saved again,
+        /// nor run again in another format.
+        var savedTo: URL?
 
         /// The result, while the file still holds the contents it was made from: the shelf can sit for a
         /// while, and an older result must not stand in for a newer file. Reads the file.
@@ -69,10 +81,10 @@ final class ShelfOptimization {
         /// True once the optimizer has finished this row, whether it produced a result or kept the original.
         var isSettled: Bool { result != nil || largerFormat != nil }
         /// A smaller or converted file was made for it: something plain Save can write.
-        var hasNewFile: Bool { Self.canSave(outcome: result?.outcome) }
+        var hasNewFile: Bool { savedTo == nil && Self.canSave(outcome: result?.outcome) }
         /// A strictly smaller file was made for it: something Replace may swap in for the original.
         var isStrictlySmaller: Bool {
-            guard let result else { return false }
+            guard savedTo == nil, let result else { return false }
             return Self.canReplace(outcome: result.outcome, originalBytes: result.originalByteCount, resultBytes: result.resultByteCount)
         }
         /// Sukusho wasn't allowed to open it, so there is nothing of it to copy, share or save.
@@ -190,6 +202,20 @@ final class ShelfOptimization {
         rows.filter { replacing ? $0.isStrictlySmaller : $0.hasNewFile }
     }
 
+    /// Notes where Save put each file, so another Save takes only the rest. True when any of them failed.
+    func noteSaved(_ outcomes: [(row: Row.ID, outcome: ShelfFileSave.Outcome)]) -> Bool {
+        var failed = false
+        for (id, outcome) in outcomes {
+            switch outcome {
+            case .saved(let url, _):
+                if let index = rows.firstIndex(where: { $0.id == id }) { rows[index].savedTo = url }
+            case .failed: failed = true
+            case .changed: break
+            }
+        }
+        return failed
+    }
+
     /// Save has something to write: at least one file came out smaller or converted.
     var canSave: Bool { !Self.rowsToSave(from: rows, replacing: false).isEmpty }
     /// Replace has something to swap in: at least one file came out strictly smaller than its original.
@@ -199,20 +225,20 @@ final class ShelfOptimization {
     /// Settled, readable URLs eligible for Gallery. Unread rows left after Stop are excluded so an
     /// unverified (possibly unreadable) file cannot enable a gallery that will fail to read.
     var galleryCandidates: [URL] {
-        rows.filter { $0.isSettled && !$0.isUnreadable }.map { $0.result?.url ?? $0.file }
+        rows.filter { $0.isSettled && !$0.isUnreadable }.map { $0.savedTo ?? $0.result?.url ?? $0.file }
     }
 
     /// What goes on from the shelf: each file's result, or the file itself where there is none or where the
     /// file has changed since. A file Sukusho wasn't allowed to read is left out: it couldn't be copied or
     /// sent either. Finding the rest out reads every file, so it is done off the main actor.
     nonisolated static func currentFiles(of rows: [Row]) async -> [URL] {
-        await Task.detached { rows.filter { !$0.isUnreadable }.map { $0.currentResult?.url ?? $0.file } }.value
+        await Task.detached { rows.filter { !$0.isUnreadable }.map { $0.savedTo ?? $0.currentResult?.url ?? $0.file } }.value
     }
 
     /// Settled, readable URLs for a Gallery hand-over, verifying each result against its source off the main actor.
     nonisolated static func galleryFiles(of rows: [Row]) async -> [URL] {
         await Task.detached {
-            rows.filter { $0.isSettled && !$0.isUnreadable }.map { $0.currentResult?.url ?? $0.file }
+            rows.filter { $0.isSettled && !$0.isUnreadable }.map { $0.savedTo ?? $0.currentResult?.url ?? $0.file }
         }.value
     }
 
@@ -222,7 +248,7 @@ final class ShelfOptimization {
         guard !isFinishing else { return }
         stop()
         discard()
-        for index in rows.indices {
+        for index in rows.indices where rows[index].savedTo == nil {
             rows[index].result = nil
             rows[index].largerFormat = nil
         }

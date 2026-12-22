@@ -159,6 +159,63 @@ import UniformTypeIdentifiers
         list.discard()
     }
 
+    /// Seen on 1.5.0: a Save that failed closed the shelf and deleted every result.
+    @Test func aFailedSaveKeepsTheResultsAndSavesTheRestOnlyOnce() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "SukushoShelfFailedSave-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let one = folder.appending(path: "one.png"), two = folder.appending(path: "two.png")
+        try picture(one, shade: 0.9)
+        try picture(two, shade: 0.3)
+        let stage = ShelfStage()
+        let list = model([one, two], .webP, in: folder)
+        stage.show(list)
+        try await settled(list)
+        let results = try list.rows.map { try #require($0.result?.url) }
+        let saved = folder.appending(path: "one.webp")
+        try FileManager.default.copyItem(at: results[0], to: saved)
+
+        // The first is saved, the second isn't: the shelf stays, and only the second is left to save.
+        let failed = list.noteSaved([(list.rows[0].id, .saved(saved)), (list.rows[1].id, .failed("No permission"))])
+        #expect(failed)
+        #expect(!stage.end(list, failed: failed))
+        #expect(stage.holding === list)
+        #expect(results.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+        #expect(ShelfOptimization.rowsToSave(from: list.rows, replacing: false).map(\.file) == [two])
+        #expect(ShelfOptimization.rowsToSave(from: list.rows, replacing: true).map(\.file) == [two])
+        // Copy still takes both, and the first from where it was saved: replaced, its original may be in the Trash.
+        #expect(await ShelfOptimization.currentFiles(of: list.rows) == [saved, results[1]])
+
+        // Another format runs for the second alone.
+        list.rerun(as: .same)
+        try await settled(list)
+        #expect(list.rows[0].savedTo == saved)
+        #expect(!ShelfOptimization.rowsToSave(from: list.rows, replacing: false).contains { $0.file == one })
+
+        // Saved at last: the results go, and the shelf with them.
+        let second = try #require(list.rows[1].result?.url)
+        #expect(!list.noteSaved([(list.rows[1].id, .saved(folder.appending(path: "two optimized.png")))]))
+        #expect(stage.end(list, failed: false))
+        #expect(second == two || !FileManager.default.fileExists(atPath: second.path))
+    }
+
+    /// A failure on a list that was put away meanwhile leaves nothing behind, and leaves the shelf alone.
+    @Test func aFailedChoiceOnAListPutAwayDeletesItsResults() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "SukushoShelfPutAway-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "one.png")
+        try picture(file, shade: 0.9)
+        let stage = ShelfStage()
+        let list = model([file], .webP, in: folder)
+        stage.show(list)
+        try await settled(list)
+        let result = try #require(list.rows[0].result?.url)
+        stage.putAway()
+        #expect(!stage.end(list, failed: true))
+        #expect(!FileManager.default.fileExists(atPath: result.path))
+    }
+
     private func model(_ files: [URL], _ format: ShelfOptimization.Format, in folder: URL) -> ShelfOptimization {
         let tools = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Vendor/optimizers")
         return ShelfOptimization(files: files, format: format, optimizer: ImageOptimizer(toolsDirectory: tools, outputDirectory: folder.appending(path: "out")),

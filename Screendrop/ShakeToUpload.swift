@@ -526,7 +526,7 @@ final class ShakeToUpload {
                 // Each new file beside its original (or in a folder chosen with Option), as
                 // "name optimized.png" or "name.webp", or with `replacing` in its place, with the original
                 // in the Trash (ShelfFileSave).
-                let done = await stage.finish(holding) { rows -> (outcomes: [ShelfFileSave.Outcome], folder: URL?)? in
+                let done = await stage.finish(holding) { rows -> (outcomes: [(row: UUID, outcome: ShelfFileSave.Outcome)], folder: URL?)? in
                     var folder: URL?
                     if !replacing, askWhere {
                         let initial = rows.first(where: \.hasNewFile)?.file.deletingLastPathComponent()
@@ -536,10 +536,10 @@ final class ShakeToUpload {
                     }
                     let destination = folder
                     let outcomes = await Task.detached {
-                        ShelfOptimization.rowsToSave(from: rows, replacing: replacing).compactMap { row -> ShelfFileSave.Outcome? in
+                        ShelfOptimization.rowsToSave(from: rows, replacing: replacing).compactMap { row -> (row: UUID, outcome: ShelfFileSave.Outcome)? in
                             guard let result = row.result else { return nil }
-                            return ShelfFileSave.save(result.url, of: row.file, identity: result.source,
-                                                      outputIdentity: result.output, replacing: replacing, in: destination)
+                            return (row.id, ShelfFileSave.save(result.url, of: row.file, identity: result.source,
+                                                               outputIdentity: result.output, replacing: replacing, in: destination))
                         }
                     }.value
                     return (outcomes, destination)
@@ -549,9 +549,9 @@ final class ShakeToUpload {
                     if !done.isShowing { holding.discard() }
                     return
                 }
-                holding.discard()
-                if done.isShowing { dismiss() }
-                report(saved.outcomes, replacing: replacing, folder: saved.folder)
+                // After a failure the list stays, to try Copy or another folder. What was saved isn't saved again.
+                if stage.end(holding, failed: holding.noteSaved(saved.outcomes)) { dismiss() }
+                report(saved.outcomes.map(\.outcome), replacing: replacing, folder: saved.folder)
                 return
             }
             let isGallery: Bool = if case .gallery = finish { true } else { false }
@@ -634,6 +634,10 @@ final class ShakeToUpload {
     private func report(_ outcomes: [ShelfFileSave.Outcome], replacing: Bool, folder: URL? = nil) {
         let summary = ShelfFileSave.summary(of: outcomes, replacing: replacing, folder: folder)
         if !summary.recoveryURLs.isEmpty {
+            // Below the alert, if the shelf is still up.
+            let level = panel?.level
+            panel?.level = .normal
+            defer { if let level { panel?.level = level } }
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
             alert.alertStyle = .warning

@@ -238,7 +238,9 @@ private struct ShelfRow: View {
     }
 
     @ViewBuilder private var status: some View {
-        if row.largerFormat != nil {
+        if row.savedTo != nil {
+            note("Saved")
+        } else if row.largerFormat != nil {
             if row.bytes > 0 { note(Self.size(row.bytes)).monospacedDigit() }
         } else {
             switch row.result?.outcome {
