@@ -92,7 +92,7 @@ final class StageTray {
     /// Adds files at the end; one that is there already stays the one entry it is. Received ones are moved into the
     /// tray's own folder. Returns the names of those that couldn't be.
     func add(_ files: [URL]) async -> [String] {
-        let received = entries.map(\.url).filter { ShelfReceivedFiles.contains($0, in: receivedRoot) }
+        let received = (entries + lastRemoved.map(\.entry)).map(\.url).filter { ShelfReceivedFiles.contains($0, in: receivedRoot) }
         let (kept, failed) = await Self.running(on: Self.ownFiles) { [dropRoot, receivedRoot] in
             Self.takeIn(files, from: dropRoot, to: receivedRoot, holding: received)
         }
@@ -113,8 +113,11 @@ final class StageTray {
                 continue
             }
             // The same attachment dropped again is another copy: the name and the contents say it is the same.
-            if holding.contains(where: { $0.lastPathComponent == file.lastPathComponent
-                && FileManager.default.contentsEqual(atPath: $0.path, andPath: file.path) }) { continue }
+            if let existing = holding.first(where: { $0.lastPathComponent == file.lastPathComponent
+                && FileManager.default.contentsEqual(atPath: $0.path, andPath: file.path) }) {
+                kept.append(existing)
+                continue
+            }
             do {
                 let place = try ShelfReceivedFiles.makeFolder(in: receivedRoot)
                     .appending(path: file.lastPathComponent, directoryHint: .notDirectory)
@@ -137,7 +140,10 @@ final class StageTray {
     func remove(_ ids: Set<Entry.ID>) {
         let removed = entries.enumerated().filter { ids.contains($0.element.id) }.map { (index: $0.offset, entry: $0.element) }
         guard !removed.isEmpty else { return }
-        leaving += lastRemoved.map(\.entry.url).filter { ShelfReceivedFiles.contains($0, in: receivedRoot) }
+        // A drop can reclaim a received copy that Undo was holding.
+        leaving += lastRemoved.map(\.entry.url).filter { file in
+            ShelfReceivedFiles.contains(file, in: receivedRoot) && !entries.contains { $0.path == file.path }
+        }
         lastRemoved = removed
         entries.removeAll { ids.contains($0.id) }
         selection.subtract(ids)

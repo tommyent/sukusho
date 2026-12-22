@@ -194,6 +194,26 @@ struct StageTrayTests {
         #expect(names(desk.tray()) == ["shot.webp", "other.png"])
     }
 
+    @Test func undoAfterDroppingTheSameAttachmentAgainKeepsOneCopy() async throws {
+        let desk = try Desk()
+        defer { desk.remove() }
+        let tray = desk.tray()
+        await add([try desk.receivedFile("quote.pdf"), try desk.file("other")], to: tray)
+        tray.clear()
+        await add([try desk.receivedFile("quote.pdf")], to: tray)
+        tray.undo()
+        #expect(names(tray).sorted() == ["other", "quote.pdf"])
+        #expect(try ScreendropStorage.folderContents(at: desk.received).count == 1)
+
+        tray.clear()
+        await add([try desk.receivedFile("quote.pdf")], to: tray)
+        tray.clear()
+        tray.undo()
+        // A further drop waits for queued deletions to finish.
+        await add([try desk.file("another")], to: tray)
+        #expect(await tray.filesToRun().map(\.lastPathComponent) == ["quote.pdf", "another"])
+    }
+
     @Test func receivedFilesLastAsLongAsTheirEntry() async throws {
         let desk = try Desk()
         defer { desk.remove() }
