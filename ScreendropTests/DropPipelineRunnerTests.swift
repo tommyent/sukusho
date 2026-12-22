@@ -693,6 +693,55 @@ struct DropPipelineRunnerTests {
         #expect(!FileManager.default.fileExists(atPath: source.path))
     }
 
+    /// A received picture that Convert to JPEG skips has no other copy, so it is saved as it came.
+    @MainActor
+    @Test func aReceivedTransparentPictureThatIsSkippedIsSavedUnchanged() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineSkipped-\(UUID().uuidString)/desk")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let drop = try ShelfReceivedFiles.makeFolder()
+        defer { try? FileManager.default.removeItem(at: drop) }
+        let received = try makeTempFile(named: "logo.png", byteCount: 6_000, in: drop)
+        let own = try makeTempFile(named: "own.png", byteCount: 5_000, in: dir)
+        let saveFolder = dir.appendingPathComponent("Save Folder", isDirectory: true)
+        let recorder = Recorder()
+        let executor = DropPipelineExecutor(
+            defaultWebPLossless: { false },
+            webPQuality: { 75 },
+            jpegQuality: { 75 },
+            effort: { .balanced },
+            defaultExportFolder: { saveFolder },
+            resizeImage: { _, _ in nil },
+            hasTransparency: { _ in true },
+            optimizeFile: { url, _, _ in
+                recorder.log("encode")
+                throw CancellationError()
+            },
+            optimizeImage: { _, _, _, _ in nil },
+            recognizeText: { _ in nil },
+            saveFile: { result, original, sourceID, outputID, replacing, folder in
+                ShelfFileSave.save(result, of: original, identity: sourceID, outputIdentity: outputID, replacing: replacing, in: folder,
+                                   retire: { _ in throw CocoaError(.fileWriteNoPermission) })
+            },
+            copyFiles: { _ in },
+            copyText: { _ in },
+            uploadFiles: { _, _, _ in (0, false) },
+            canShareGallery: { _ in false }
+        )
+        let convertJPEG = try #require(DropPipeline.builtInPresets.first { $0.id == DropPipeline.convertJPEGID })
+        let run = DropPipelineRun(files: [received, own], pipeline: convertJPEG, executor: executor)
+        run.start()
+        await waitUntilSettled(run)
+
+        #expect(recorder.events.isEmpty)
+        #expect(run.rows.allSatisfy { $0.status == .keptOriginal("Skipped · Has transparency") })
+        // Only the received one: a file with a place of its own stays where it is.
+        let saved = saveFolder.appendingPathComponent("logo.png")
+        #expect(run.summary?.savedURLs.map(\.path) == [saved.path])
+        #expect(try Data(contentsOf: saved) == Data(contentsOf: received))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: saveFolder.path) == ["logo.png"])
+    }
+
     @MainActor
     @Test func resizeSameFormatPreservesJPEGAndSkipsAlreadySmallImages() async throws {
         // 1. Target mapping preserves source format for Same Format instead of funneling everything through PNG.
