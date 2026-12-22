@@ -216,6 +216,29 @@ import UniformTypeIdentifiers
         #expect(!FileManager.default.fileExists(atPath: result.path))
     }
 
+    @Test func aFailedCopyKeepsTheResultsForAnotherTry() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "SukushoShelfFailedCopy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "one.png")
+        try picture(file, shade: 0.9)
+        let stage = ShelfStage()
+        let list = model([file], .webP, in: folder)
+        stage.show(list)
+        try await settled(list)
+        let result = try #require(list.rows[0].result?.url)
+
+        let failed = stage.handOver(list) { throw CocoaError(.fileWriteOutOfSpace) }
+        #expect((failed.error as? CocoaError)?.code == .fileWriteOutOfSpace)
+        #expect(!failed.closes)
+        #expect(stage.holding === list)
+        #expect(FileManager.default.fileExists(atPath: result.path))
+
+        let copied = stage.handOver(list) {}
+        #expect(copied.error == nil && copied.closes)
+        #expect(!FileManager.default.fileExists(atPath: result.path))
+    }
+
     private func model(_ files: [URL], _ format: ShelfOptimization.Format, in folder: URL) -> ShelfOptimization {
         let tools = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Vendor/optimizers")
         return ShelfOptimization(files: files, format: format, optimizer: ImageOptimizer(toolsDirectory: tools, outputDirectory: folder.appending(path: "out")),

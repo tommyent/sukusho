@@ -41,6 +41,17 @@ final class ShelfStage {
         return (value, holding === model)
     }
 
+    /// Hands `model`'s files over and ends the choice (`end`). Returns what went wrong, and whether the shelf should
+    /// now be put away.
+    func handOver(_ model: ShelfOptimization, _ work: () throws -> Void) -> (error: Error?, closes: Bool) {
+        do {
+            try work()
+            return (nil, end(model, failed: false))
+        } catch {
+            return (error, end(model, failed: true))
+        }
+    }
+
     /// Ends a choice on `model`: its results are deleted, unless the choice failed with the list still on show, where
     /// they stay for another try. True when the shelf should now be put away.
     func end(_ model: ShelfOptimization, failed: Bool) -> Bool {

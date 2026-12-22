@@ -589,15 +589,14 @@ final class ShakeToUpload {
                     showOptions(files, gallery: false)
                 }
             case .copy:
-                do {
-                    try VideoFileActions.copyFilesToClipboard(from: files)
+                let copied = stage.handOver(holding) { try VideoFileActions.copyFilesToClipboard(from: files) }
+                if let error = copied.error {
+                    toast.showDone("Couldn’t Copy", detail: error.localizedDescription, symbol: "exclamationmark.triangle", displayID: Self.display)
+                } else {
                     toast.showDone(files.count == 1 ? "File Copied" : "\(files.count) Files Copied",
                                    detail: files.count == 1 ? files[0].lastPathComponent : "Ready to paste", displayID: Self.display)
-                } catch {
-                    toast.showDone("Couldn’t Copy", detail: error.localizedDescription, symbol: "exclamationmark.triangle", displayID: Self.display)
                 }
-                holding.discard()
-                if done.isShowing { dismiss() }
+                if copied.closes { dismiss() }
             case .save, .done:
                 break
             }
