@@ -125,6 +125,20 @@ struct StageTrayTests {
         #expect(names(tray) == ["renamed.png", "trashed.png", "stays.png"])
     }
 
+    @Test func droppingARenamedSelectionKeepsRunLimitedToThatFile() async throws {
+        let desk = try Desk()
+        defer { desk.remove() }
+        let old = try desk.file("old.png"), other = try desk.file("other.png")
+        let new = old.deletingLastPathComponent().appending(path: "new.png")
+        let tray = desk.tray()
+        await add([old, other], to: tray)
+        tray.selection = [tray.entries[0].id]
+        try FileManager.default.moveItem(at: old, to: new)
+        await add([new], to: tray)
+        await wait("the renamed file has one entry") { tray.entries.count == 2 }
+        #expect(await tray.filesToRun() == [new])
+    }
+
     @Test func runTakesTheSelectedFilesOrAll() async throws {
         let desk = try Desk()
         defer { desk.remove() }

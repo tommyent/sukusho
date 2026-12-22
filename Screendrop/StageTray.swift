@@ -169,9 +169,9 @@ final class StageTray {
     /// The entry at `index` is `entry` now. When another one has that file already, this one goes.
     private func moved(_ index: Int, to entry: Entry) {
         missing.remove(entry.id)
-        if entries.contains(where: { $0.id != entry.id && $0.path == entry.path }) {
+        if let existing = entries.first(where: { $0.id != entry.id && $0.path == entry.path }) {
             entries.remove(at: index)
-            selection.remove(entry.id)
+            if selection.remove(entry.id) != nil { selection.insert(existing.id) }
         } else {
             entries[index] = entry
         }
