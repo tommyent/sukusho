@@ -623,9 +623,12 @@ struct CaptureLibraryView: View {
             CloudLibraryPage(cloud: cloud, cardWidth: cardWidth, layout: layout)
         } else {
             // Keep the keyboard target in the window while the capture index loads.
-            LibraryCaptureCollection(items: model.visibleItems, layout: layout, cardWidth: cardWidth, model: model)
-                .overlay { capturePlaceholder }
-                .modifier(LibraryImportTarget(filter: captureWordingFilter))
+            VStack(spacing: 0) {
+                if let problem = history.historyProblem { LibraryProblemBar(problem: problem) }
+                LibraryCaptureCollection(items: model.visibleItems, layout: layout, cardWidth: cardWidth, model: model)
+                    .overlay { capturePlaceholder }
+                    .modifier(LibraryImportTarget(filter: captureWordingFilter))
+            }
         }
     }
 

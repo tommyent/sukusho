@@ -6,6 +6,12 @@ import ImageIO
 struct ScreenshotHistoryMetadata<Row: Codable> {
     private(set) var isReadOnly = true
     private(set) var unreadableRowIndices: [Int] = []
+    /// What the Library says while the index is read-only; nil once it was read whole. The start has to say it all:
+    /// the bar shows one line, cut to its width, with the rest in its help tag.
+    var problem: String? {
+        isReadOnly ? "New screenshots won’t stay in the Library: Sukusho can’t read all of its history file (history.json). "
+            + "The screenshots are safe on disk, but no change to the Library is saved until the file can be read." : nil
+    }
 
     mutating func load(from url: URL) -> [Row] {
         isReadOnly = true

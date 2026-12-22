@@ -249,6 +249,27 @@ struct HistoryMetadataTests {
         }
     }
 
+    /// Nothing on screen said that history.json couldn't be read, while new screenshots left the Library at the next
+    /// launch (audit 2026-12-16, finding 6). The reason is there to show until a load reads the whole file.
+    @Test func anUnreadableHistoryHasAReasonToShow() throws {
+        try withIndex { url in
+            let readable = try JSONEncoder().encode([Row(name: "kept")])
+            var metadata = ScreenshotHistoryMetadata<Row>()
+            _ = metadata.load(from: url)
+            #expect(metadata.problem == nil, "no file yet is a new Library")
+            for broken in [Data("not json".utf8), Data(#"[{"name":"kept","tags":[],"cloudURL":""},{"name":7}]"#.utf8)] {
+                try broken.write(to: url)
+                _ = metadata.load(from: url)
+                #expect(metadata.problem != nil)
+                #expect(throws: (any Error).self) { try metadata.save([Row(name: "new")], to: url) }
+                #expect(try Data(contentsOf: url) == broken)
+            }
+            try readable.write(to: url)
+            _ = metadata.load(from: url)
+            #expect(metadata.problem == nil)
+        }
+    }
+
     /// Astra M1: one bad value in the marks file took the valid ones with it, and the next save replaced the file.
     /// Now the valid ones are read, the file is left as it is, and the reason is there to show.
     @Test func aPartlyInvalidMarksFileKeepsItsValidMarksAndIsNotReplaced() throws {

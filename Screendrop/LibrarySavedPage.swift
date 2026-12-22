@@ -104,22 +104,7 @@ struct LibrarySavedPage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(LibrarySecondaryBarSurface())
             // The marks file can't be fully read: Saved shows what could be read and won't change it (Astra M1).
-            // One line, the full reason in its help tag. Sized to its text (fixedSize(vertical:)), the page asked for
-            // more height than the window and the Library slid up out of it (Astra F1); wrapped, its height followed
-            // the width, so resizing changed the split view's minimum size inside AppKit's constraint pass, which
-            // looped until it crashed (VM, 2026-11-17).
-            if let problem = history.savedMarksProblem {
-                Label(problem, systemImage: "exclamationmark.triangle.fill")
-                    .font(DS.TypeScale.label)
-                    .symbolRenderingMode(.multicolor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    .help(problem)
-                    .padding(.horizontal, DS.Space.xl).padding(.vertical, DS.Space.s)
-                    .background(.bar)
-                    .overlay(alignment: .bottom) { Divider() }
-            }
+            if let problem = history.historyProblem ?? history.savedMarksProblem { LibraryProblemBar(problem: problem) }
             if cards.isEmpty {
                 emptyPage.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -162,6 +147,38 @@ struct LibrarySavedPage: View {
                 Text("Choose Add to Saved on a capture or clipboard entry to keep it here.")
             }
             .workspaceTextPlate()
+        }
+    }
+}
+
+/// Why the Library can't be read or saved whole, above the cards it could read. One line, the full reason in its help
+/// tag. Sized to its text (fixedSize(vertical:)), the page asked for more height than the window and the Library slid up
+/// out of it (Astra F1); wrapped, its height followed the width, so resizing changed the split view's minimum size inside
+/// AppKit's constraint pass, which looped until it crashed (VM, 2026-11-17).
+struct LibraryProblemBar: View {
+    let problem: String
+    @FloatingGlassChrome private var floatingChrome
+
+    var body: some View {
+        let label = Label(problem, systemImage: "exclamationmark.triangle.fill")
+            .font(DS.TypeScale.label)
+            .symbolRenderingMode(.multicolor)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .help(problem)
+        if floatingChrome {
+            // 8 pt in, as the title pill above and the footer's pills are.
+            label
+                .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.s)
+                .floatingGlass(in: Capsule())
+                .padding(.horizontal, 8).padding(.vertical, DS.Space.s)
+        } else {
+            label
+                .padding(.horizontal, DS.Space.xl).padding(.vertical, DS.Space.s)
+                // Not under the toolbar or the panes beside it, where the bar's fill showed as a slab.
+                .background(.bar, ignoresSafeAreaEdges: [])
+                .overlay(alignment: .bottom) { Divider() }
         }
     }
 }

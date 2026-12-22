@@ -104,6 +104,8 @@ final class ScreenshotHistoryStore {
     var isFullyLoaded: Bool { !files.history.isReadOnly }
     /// Why Saved marks can't be read or written, for the Library to show; nil when all is well.
     private(set) var savedMarksProblem: String?
+    /// Why the Library can't be kept as it is shown (`isFullyLoaded` is false), for it to show; nil when all is well.
+    private(set) var historyProblem: String?
 
     private(set) var items: [ScreenshotHistoryItem] = []
 
@@ -569,6 +571,7 @@ final class ScreenshotHistoryStore {
         items = loaded.filter { FileManager.default.fileExists(atPath: $0.url.path) }
             .sorted { $0.createdAt > $1.createdAt }
         savedMarksProblem = migrationProblem ?? files.problem
+        historyProblem = files.history.problem
         adoptRowlessScreenshots()
     }
 
