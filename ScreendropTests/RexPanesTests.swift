@@ -597,6 +597,16 @@ import Testing
         for task in outbox.tick() { await task.value }
     }
 
+    /// Waits until the stand-in is in the call a file named slow-<call> slows, which it marks before its second starts:
+    /// how long the calls before it take depends on how busy the Mac is.
+    private static func reached(_ call: String, in folder: URL) async throws {
+        let mark = folder.appendingPathComponent("slowed-\(call)")
+        for _ in 0..<1_000 where !FileManager.default.fileExists(atPath: mark.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try FileManager.default.removeItem(at: mark)
+    }
+
     private static func typed(_ calls: [[String]]) throws -> [String] {
         try steps(calls.filter { $0.contains("-b") }).filter { $0.hasPrefix("input") || $0.hasPrefix("write") }
     }
@@ -938,7 +948,7 @@ import Testing
         try Self.set(Self.ready, "done", at: "2", in: folder)
         try Data().write(to: folder.appendingPathComponent("slow-cp"))
         var tasks = outbox.tick()
-        try await Task.sleep(for: .milliseconds(400))
+        try await Self.reached("cp", in: folder)
         outbox.takeBack(ids[0])
         for task in tasks { await task.value }
         #expect(outbox.sends.map(\.message) == ["second"])
@@ -948,10 +958,10 @@ import Testing
         // Once its paste has started it can't be taken back: it goes whole.
         try Data().write(to: folder.appendingPathComponent("slow-cp"))
         tasks = outbox.tick()
-        try await Task.sleep(for: .milliseconds(400))
+        try await Self.reached("cp", in: folder)
         // The copy takes a second; the first call to the pane after it, the paste's, another.
         try Data().write(to: folder.appendingPathComponent("slow-000000000014"))
-        try await Task.sleep(for: .milliseconds(1100))
+        try await Self.reached("000000000014", in: folder)
         #expect(outbox.goingIn == [ids[1]])
         outbox.takeBack(ids[1])
         #expect(outbox.sends.map(\.id) == [ids[1]])
