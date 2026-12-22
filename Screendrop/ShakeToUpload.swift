@@ -102,11 +102,13 @@ final class ShakeToUpload {
     @ObservationIgnored private var pressDragsFiles: Bool?
     @ObservationIgnored private var panel: NSPanel?
     /// The shelf, before a drop; Share Options, Stage Tray or run progress take its place after one.
-    @ObservationIgnored private var showsShelf = false
+    @ObservationIgnored fileprivate private(set) var showsShelf = false
     /// True when the panel is currently showing a `DropPipelineRun` (closing keeps background runs alive on the menu bar).
     @ObservationIgnored private var showsPipelineRun = false
     @ObservationIgnored private var dragEndTimer: Timer?
     @ObservationIgnored private var releasedAt: Date?
+    /// The app in front when the shelf opened: it gets Esc.
+    @ObservationIgnored private var appInFront: NSRunningApplication?
 
     private init() {}
 
@@ -297,6 +299,7 @@ final class ShakeToUpload {
             + "ignoresMouseEvents \(panel.ignoresMouseEvents), on active space \(panel.isOnActiveSpace), key \(panel.isKeyWindow), "
             + "app active \(NSApp.isActive), policy \(NSApp.activationPolicy().rawValue), tiles \(tileNames), chains \(chains.count)")
 
+        appInFront = NSWorkspace.shared.frontmostApplication
         // Often enough to catch a tap of Esc.
         let timer = Timer(timeInterval: 0.03, repeats: true) { _ in
             MainActor.assumeIsolated { ShakeToUpload.shared.checkDragEnded() }
@@ -311,8 +314,16 @@ final class ShakeToUpload {
     /// Esc, or the drag ended somewhere else: a drop on the shelf comes just after the release, so it waits a moment for one.
     private func checkDragEnded() {
         guard showsShelf, let panel else { return }
-        // Read, not taken, so Esc still cancels the drag as it always does. Needs no permission (seen in the test VM),
-        // where a hot key would keep the drag going and a release would then drop the files wherever the pointer is.
+        // A drag that rests on the menu bar icon brings Sukusho to the front (seen in the test VM), and Esc would no
+        // longer reach the app the drag came from. That app gets the front back.
+        if NSApp.isActive, let appInFront, appInFront != .current {
+            shelfNote("front given back")
+            NSApp.yieldActivation(to: appInFront)
+            appInFront.activate(from: .current, options: [])
+        }
+        // Read, not taken: the app the drag came from gets Esc and cancels the drag, as long as it stays in front (above,
+        // and ShakeShelfPanel.isMainWindow). Needs no permission (seen in the test VM), where a hot key would keep the
+        // drag going and a release would then drop the files wherever the pointer is.
         if CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Escape)) {
             shelfNote("put away: Esc")
             return dismiss()
@@ -688,6 +699,7 @@ final class ShakeToUpload {
         dragEndTimer?.invalidate()
         dragEndTimer = nil
         releasedAt = nil
+        appInFront = nil
     }
 
     /// `takesDrops` is for the tiles: the drop view lies over them.
@@ -743,6 +755,11 @@ final class ShakeToUpload {
 
 private final class ShakeShelfPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+
+    /// A drag that rests on a window makes it key and brings its app to the front (AppKit's spring-loading), so Esc would
+    /// close the grid and never reach the app the drag came from: the drag went on, and a release moved the files.
+    /// AppKit leaves out a window that is main already, so the grid says it is while a drag can be over it.
+    override var isMainWindow: Bool { ShakeToUpload.shared.showsShelf || super.isMainWindow }
 
     override func cancelOperation(_ sender: Any?) {
         ShakeToUpload.shared.escape()
