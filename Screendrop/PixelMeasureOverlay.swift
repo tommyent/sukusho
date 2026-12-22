@@ -67,7 +67,7 @@ struct PixelMeasureOverlay: View {
                     pill(scene.labels[index].text)
                         .position(x: scene.labels[index].rect.midX, y: scene.labels[index].rect.midY)
                 }
-                if let loupe = scene.loupe, let buffer = probe.buffer {
+                if let loupe = scene.loupe, let buffer = probe.readableBuffer {
                     self.loupe(around: loupe.pixel, buffer: buffer, in: loupe.rect)
                 }
             }
@@ -78,7 +78,7 @@ struct PixelMeasureOverlay: View {
     }
 
     private func ruler(_ axis: PixelMeasureAxis) -> PixelRuler? {
-        guard let pointer, let buffer = probe.buffer else { return nil }
+        guard let pointer, let buffer = probe.readableBuffer else { return nil }
         return PixelRuler(buffer: buffer, imageFrame: imageFrame, pointer: pointer, axis: axis,
                           includingBorder: probe.includesMeasureBorder, sensitivity: sensitivity,
                           pixelsPerPoint: probe.pixelsPerPoint)
@@ -86,7 +86,7 @@ struct PixelMeasureOverlay: View {
 
     private func scene(in viewport: CGRect) -> Scene {
         var scene = Scene()
-        guard let buffer = probe.buffer else { return scene }
+        guard let buffer = probe.readableBuffer else { return scene }
         let screenPointer = pointer.map(projection.project)
         guard placesPoints else {
             addHoverRuler(at: screenPointer, in: viewport, avoiding: [], to: &scene)

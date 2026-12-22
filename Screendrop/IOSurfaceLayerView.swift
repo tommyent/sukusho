@@ -17,6 +17,8 @@ struct IOSurfaceLayerView: NSViewRepresentable {
     /// SwiftUI draws a plain fill into a layer of its own beside this view's, and AppKit put this view's layer back
     /// over it whenever the window's views were rearranged, until SwiftUI next laid its layers out.
     var dimming: Dimming? = nil
+    /// Runs when purged pixels have been decoded again, for whatever else draws from the surface.
+    var onRefill: @MainActor () -> Void = {}
 
     struct Dimming: Equatable {
         /// May be a color that differs in light and dark; the view reads it in its own appearance.
@@ -26,11 +28,13 @@ struct IOSurfaceLayerView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> SurfaceView {
         let view = SurfaceView()
+        view.onRefill = onRefill
         view.show(surface, gravity: gravity, drawsContents: drawsContents, dimming: dimming)
         return view
     }
 
     func updateNSView(_ view: SurfaceView, context: Context) {
+        view.onRefill = onRefill
         view.show(surface, gravity: gravity, drawsContents: drawsContents, dimming: dimming)
     }
 
@@ -40,6 +44,7 @@ struct IOSurfaceLayerView: NSViewRepresentable {
 
     final class SurfaceView: NSView {
         private let holder = SurfaceHolder()
+        var onRefill: @MainActor () -> Void = {}
         private var drawsContents = true
         private var dimming: Dimming?
         /// A subview, so it is over the layer's contents whatever order the window's other layers are in.
@@ -53,7 +58,10 @@ struct IOSurfaceLayerView: NSViewRepresentable {
             super.init(frame: frame)
             wantsLayer = true
             layerContentsRedrawPolicy = .never
-            holder.onRefill = { [weak self] in self?.retakeContents() }
+            holder.onRefill = { [weak self] in
+                self?.retakeContents()
+                self?.onRefill()
+            }
         }
 
         @available(*, unavailable)

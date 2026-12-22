@@ -8,6 +8,9 @@ import Testing
 /// The editor's and backdrops' pixels in a purgeable IOSurface (`PurgeableIOSurface`): BGRA byte order and padded
 /// rows, the colour space carried to Core Animation, volatile only while no holder is visible, refilled in place
 /// after a purge, and a giant capture drawn straight to the preview's size.
+///
+/// Memory pressure on the Mac running these can really take a surface that a test has let go volatile, so they check
+/// that it is no longer held, not that its pixels are still there.
 struct PurgeableIOSurfaceTests {
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
     private static let displayP3 = CGColorSpace(name: CGColorSpace.displayP3)!
@@ -108,19 +111,21 @@ struct PurgeableIOSurfaceTests {
         }
         #expect(!surface.holderBecameVisible(), "a fresh surface is intact")
         surface.holderBecameHidden()
-        #expect(surface.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.volatile)
+        #expect(surface.setPurgeable(PurgeableIOSurface.keepCurrent) != PurgeableIOSurface.nonVolatile)
         // Covered and not purged: back at once, nothing decoded.
-        #expect(!surface.holderBecameVisible())
+        let takenMeanwhile = surface.holderBecameVisible()
         #expect(refills.count == 0)
         #expect(surface.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.nonVolatile)
+        if takenMeanwhile { surface.refillIfPending() }
+        let before = refills.count
         // Covered and purged, as under memory pressure.
         surface.holderBecameHidden()
         surface.setPurgeable(PurgeableIOSurface.empty)
         #expect(surface.holderBecameVisible() && surface.isRefillPending, "a purged surface asks for its pixels")
-        #expect(refills.count == 0)
+        #expect(refills.count == before)
         surface.refillIfPending()
         #expect(!surface.isRefillPending)
-        #expect(refills.count == 1)
+        #expect(refills.count == before + 1)
         #expect(rgba(surface.image, space: Self.sRGB) == rgba(source, space: Self.sRGB))
         #expect(surface.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.nonVolatile)
     }
@@ -167,7 +172,7 @@ struct PurgeableIOSurfaceTests {
         surface.holderBecameHidden()
         #expect(state() == PurgeableIOSurface.nonVolatile, "one window still shows it")
         surface.holderBecameHidden()
-        #expect(state() == PurgeableIOSurface.volatile && surface.visibleHolderCount == 0)
+        #expect(state() != PurgeableIOSurface.nonVolatile && surface.visibleHolderCount == 0)
         surface.holderBecameHidden()
         #expect(surface.visibleHolderCount == 0, "an extra hide doesn't go below zero")
         surface.holderBecameVisible()
@@ -276,8 +281,9 @@ struct PurgeableIOSurfaceTests {
         #expect(!libraryWindowChanged(active: true, textEdit: Self.textEditAside))
         #expect(state() == PurgeableIOSurface.nonVolatile, "on screen")
         #expect(!libraryWindowChanged(active: false, textEdit: Self.textEditCovering))
-        #expect(state() == PurgeableIOSurface.volatile, "fully under another app's window")
-        #expect(!libraryWindowChanged(active: false, textEdit: Self.textEditAside), "untouched, nothing to redraw")
+        #expect(state() != PurgeableIOSurface.nonVolatile, "fully under another app's window")
+        #expect(libraryWindowChanged(active: false, textEdit: Self.textEditAside) == holder.awaitsRefill,
+                "untouched, nothing to redraw")
         #expect(state() == PurgeableIOSurface.nonVolatile, "uncovered while Sukusho stays in the background")
 
         // Covered again, purged under memory pressure, then brought forward: the layer waits for the refill.
@@ -319,12 +325,12 @@ struct PurgeableIOSurfaceTests {
         holder?.hold(second)
         holder?.setShowing(true)
         #expect(first.visibleHolderCount == 0 && second.visibleHolderCount == 1)
-        #expect(first.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.volatile)
+        #expect(first.setPurgeable(PurgeableIOSurface.keepCurrent) != PurgeableIOSurface.nonVolatile)
         holder?.setShowing(true)
         #expect(second.visibleHolderCount == 1, "showing twice counts once")
         holder = nil
         #expect(second.visibleHolderCount == 0, "a view that goes lets its count go")
-        #expect(second.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.volatile)
+        #expect(second.setPurgeable(PurgeableIOSurface.keepCurrent) != PurgeableIOSurface.nonVolatile)
     }
 
     @Test @MainActor func allHoldersSeeARefillAfterAPurge() async throws {
@@ -408,6 +414,9 @@ struct PurgeableIOSurfaceTests {
         try await until { started.count == 1 }
         probe.hover(inside, imageFrame: frame)
         #expect(probe.hovered == nil && refills.count == 0, "the pointer didn't wait")
+        #expect(probe.readableBuffer == nil, "nor do the ruler and the loupe, which draw from this")
+        var cropped: PixelColor?
+        #expect(probe.queueFullResolutionAction { cropped = $0.color(x: 0, y: 0) }, "a click that needs them is kept")
 
         let read = Task.detached { buffer.color(x: 0, y: 0) }
         holder.setShowing(false)
@@ -415,12 +424,67 @@ struct PurgeableIOSurfaceTests {
         finish.signal()
         #expect(await read.value == PixelColor(red: 12, green: 34, blue: 56))
         #expect(started.count == 1, "the read took the refill under way")
-        try await until { state() == PurgeableIOSurface.volatile }
+        try await until { state() != PurgeableIOSurface.nonVolatile }
         #expect(!holder.awaitsRefill)
 
-        #expect(holder.setShowing(true) && !holder.awaitsRefill, "refilled while hidden: the layer takes it at once")
-        probe.hover(inside, imageFrame: frame)
-        #expect(probe.hovered == PixelColor(red: 12, green: 34, blue: 56))
+        finish.signal() // For the kernel really taking it while it was volatile.
+        #expect(holder.setShowing(true), "refilled while hidden: the layer takes it again")
+        try await until { !holder.awaitsRefill }
+        probe.pixelsReturned()
+        #expect(probe.hovered == PixelColor(red: 12, green: 34, blue: 56), "without the pointer moving again")
+        #expect(probe.readableBuffer != nil && cropped == probe.hovered)
+    }
+
+    /// The canvas draws its redactions and magnifiers from the image on the main thread, so a redraw while the image
+    /// was being decoded again held the window until it was back (review, 2026-12-22). What isn't cached is covered
+    /// meanwhile, never shown unredacted; what is cached still draws.
+    @Test @MainActor func redactionsAndMagnifiersDrawWithoutWaitingForARefill() throws {
+        let source = try image(Array(repeating: [200, 0, 0, 255], count: 100 * 100), width: 100)
+        let surface = try #require(PurgeableIOSurface(copying: source))
+        let refills = Counter()
+        surface.refill = { target in refills.add(); return target.fill(with: source) }
+        let redactions = AnnoRedactionPreviewCache(), magnifiers = AnnoMagnifierPreviewCache()
+        redactions.configure(source: surface.image)
+        var glass = MagnifierProps()
+        glass.ring = Vec(20, 20); glass.loupe = Vec(70, 70); glass.ringSize = 10; glass.loupeSize = 40
+        let magnifier = AnnoShape(x: 0, y: 0, kind: .magnifier(glass))
+        let redaction = AnnoShape(x: 0, y: 0, kind: .redaction(RedactionProps(w: 30, h: 30)))
+
+        /// The red of the pixel under the redaction, and of the one in the middle of the loupe.
+        func draw(_ shapes: [AnnoShape]) throws -> (redacted: UInt8, loupe: UInt8) {
+            let document = AnnoDocument()
+            document.restore(AnnoDocument.Snapshot(shapes: shapes, bindings: []))
+            let context = try #require(CGContext(data: nil, width: 100, height: 100, bitsPerComponent: 8, bytesPerRow: 400,
+                space: Self.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.translateBy(x: 0, y: 100); context.scaleBy(x: 1, y: -1)
+            AnnoShapeDrawing.draw(document, in: context, target: .init(
+                transform: .identity, pageSize: CGSize(width: 100, height: 100), sample: nil, isFlippedContext: true,
+                redactionPreviewCache: redactions, redactionSource: surface.image, fullResolutionSource: surface.image,
+                magnifierPreviewCache: magnifiers, awaitsPixels: surface.isRefillPending))
+            let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+            return (bytes[(10 * 100 + 10) * 4], bytes[(70 * 100 + 70) * 4])
+        }
+        func purge() {
+            surface.holderBecameHidden()
+            surface.setPurgeable(PurgeableIOSurface.empty)
+            surface.holderBecameVisible()
+        }
+
+        surface.holderBecameVisible()
+        purge()
+        for shapes in [[magnifier], [redaction, magnifier]] {
+            let covered = try draw(shapes)
+            #expect(refills.count == 0, "nothing read the purged pixels")
+            #expect((100...150).contains(covered.loupe), "grey, not the image")
+            if shapes.count == 2 { #expect((100...150).contains(covered.redacted)) }
+        }
+        surface.refillIfPending()
+        let back = try draw([redaction, magnifier])
+        #expect(back.redacted > 180 && back.loupe > 180, "drawn from the image again")
+
+        purge()
+        let cached = try draw([redaction, magnifier])
+        #expect(cached == back && refills.count == 1, "what is cached needs no pixels")
     }
 
     @MainActor private func until(_ done: () -> Bool) async throws {
@@ -441,7 +505,7 @@ struct PurgeableIOSurfaceTests {
         let drawn = rgba(surface.image, space: Self.sRGB)
         #expect(drawn == [200, 100, 50, 255])
         #expect(refills.count == 1)
-        #expect(surface.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.volatile,
+        #expect(surface.setPurgeable(PurgeableIOSurface.keepCurrent) != PurgeableIOSurface.nonVolatile,
                 "unheld surface returns to volatile once CPU read ends")
 
         // `withBytes(readOnly: true)` also refills a purged surface.
@@ -449,7 +513,7 @@ struct PurgeableIOSurfaceTests {
         let byte0 = surface.withBytes(readOnly: true) { $0.load(as: UInt8.self) }
         #expect(byte0 == 50) // BGRA little-endian: B = 50
         #expect(refills.count == 2)
-        #expect(surface.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.volatile)
+        #expect(surface.setPurgeable(PurgeableIOSurface.keepCurrent) != PurgeableIOSurface.nonVolatile)
     }
 
     @Test func refillLessSurfaceStaysNonVolatileAfterCPUReads() throws {

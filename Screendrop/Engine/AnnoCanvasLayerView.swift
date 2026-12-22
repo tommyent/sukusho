@@ -13,6 +13,8 @@ struct AnnoCanvasLayer: NSViewRepresentable {
     let editor: AnnoEditor
     let sourceImage: CGImage?
     let fullResolutionSource: CGImage?
+    /// Where `sourceImage`'s pixels live; nil when nothing can purge them.
+    let surface: PurgeableIOSurface?
     let imageFrame: CGRect
     let imageSize: CGSize
     let spotlightClip: CGPath?
@@ -25,6 +27,7 @@ struct AnnoCanvasLayer: NSViewRepresentable {
             editor: editor,
             sourceImage: sourceImage,
             fullResolutionSource: fullResolutionSource,
+            surface: surface,
             imageFrame: imageFrame,
             imageSize: imageSize,
             spotlightClip: spotlightClip
@@ -37,6 +40,7 @@ struct AnnoCanvasLayer: NSViewRepresentable {
             editor: editor,
             sourceImage: sourceImage,
             fullResolutionSource: fullResolutionSource,
+            surface: surface,
             imageFrame: imageFrame,
             imageSize: imageSize,
             spotlightClip: spotlightClip
@@ -53,6 +57,7 @@ final class AnnoCanvasNSView: NSView {
     private var editor: AnnoEditor?
     private var sourceImage: CGImage?
     private var fullResolutionSource: CGImage?
+    private var surface: PurgeableIOSurface?
     private var imageFrame: CGRect = .zero
     private var imageSize: CGSize = .zero
     private var spotlightClip: CGPath?
@@ -67,6 +72,7 @@ final class AnnoCanvasNSView: NSView {
         editor = nil
         sourceImage = nil
         fullResolutionSource = nil
+        surface = nil
         spotlightClip = nil
         redactionCache.releaseResources()
         magnifierCache.clear()
@@ -87,6 +93,7 @@ final class AnnoCanvasNSView: NSView {
         editor: AnnoEditor,
         sourceImage: CGImage?,
         fullResolutionSource: CGImage?,
+        surface: PurgeableIOSurface?,
         imageFrame: CGRect,
         imageSize: CGSize,
         spotlightClip: CGPath?
@@ -102,6 +109,7 @@ final class AnnoCanvasNSView: NSView {
             if case .magnifier = $0.kind { return true }; return false
         }) { magnifierCache.clear() }
         self.fullResolutionSource = fullResolutionSource
+        self.surface = surface
         redactionCache.configure(source: sourceImage)
         self.spotlightClip = spotlightClip
         self.imageFrame = imageFrame
@@ -168,6 +176,7 @@ final class AnnoCanvasNSView: NSView {
             sampleScale: sourceImage.map { CGFloat($0.width) / imageSize.width } ?? 1,
             fullResolutionSource: fullResolutionSource,
             magnifierPreviewCache: magnifierCache,
+            awaitsPixels: surface?.isRefillPending == true,
             images: editor.images
         )
 

@@ -47,6 +47,9 @@ enum AnnoShapeDrawing {
         /// Decoded base pixels, never the composed canvas or another annotation.
         var fullResolutionSource: CGImage? = nil
         var magnifierPreviewCache: AnnoMagnifierPreviewCache? = nil
+        /// The canvas's pixels were purged and are being decoded again: reading them would hold the main thread until
+        /// they are back. Cached tiles still draw; what isn't cached stays covered, and the canvas draws again after.
+        var awaitsPixels = false
         /// Pasted pictures' decoded pixels, by asset ID (sd-eec).
         var images: [String: CGImage] = [:]
 
@@ -223,8 +226,9 @@ enum AnnoShapeDrawing {
               CGFloat(source.width) == target.pageSize.width,
               CGFloat(source.height) == target.pageSize.height else { return nil }
         let redactions = document.shapes.filter { $0.isRedaction }
-        guard !redactions.isEmpty else { return source }
+        guard !redactions.isEmpty else { return target.awaitsPixels ? nil : source }
         let render = { () -> CGImage? in
+            guard !target.awaitsPixels else { return nil }
             let space = source.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
             guard let clean = CGContext(data: nil, width: source.width, height: source.height,
                 bitsPerComponent: 8, bytesPerRow: 0, space: space,
@@ -398,7 +402,7 @@ enum AnnoShapeDrawing {
                 ).integral.intersection(CGRect(x: 0, y: 0, width: source.width, height: source.height))
                 if sourceBounds.width >= 1, sourceBounds.height >= 1 {
                     processed = cache.image(kind: props.kind.rawValue, density: props.density, bounds: sourceBounds) {
-                        guard let sampled = source.cropping(to: sourceBounds) else { return nil }
+                        guard !target.awaitsPixels, let sampled = source.cropping(to: sourceBounds) else { return nil }
                         return autoreleasepool {
                             switch props.kind {
                             case .blur:

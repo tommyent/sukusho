@@ -73,7 +73,7 @@ final class AnnoMagnifierPreviewCache {
     private var image: CGImage?
 
     func image(source: CGImage, redactions: [AnnoShape], render: () -> CGImage?) -> CGImage? {
-        if self.source === source, self.redactions == redactions { return image }
+        if let image, self.source === source, self.redactions == redactions { return image }
         self.source = source
         self.redactions = redactions
         image = render()

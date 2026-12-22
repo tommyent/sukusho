@@ -20,7 +20,7 @@ struct PixelColorReadout: View {
             let reserve = AnnotationToolDock.canvasReserve
             let bounds = CGRect(x: 0, y: reserve, width: proxy.size.width, height: max(0, proxy.size.height - reserve))
             let screen = projection.project(pointer)
-            if probe.showsColorLoupe, let buffer = probe.buffer, let pixel = buffer.pixel(at: pointer, imageFrame: imageFrame) {
+            if probe.showsColorLoupe, let buffer = probe.readableBuffer, let pixel = buffer.pixel(at: pointer, imageFrame: imageFrame) {
                 let placement = PixelLoupeLayout.placement(pointer: screen, in: bounds)
                 let room = Self.shadowRoom
                 let ring = CGColor(srgbRed: CGFloat(color.red) / 255, green: CGFloat(color.green) / 255,

@@ -535,9 +535,11 @@ struct AnnotationCanvas: View {
                 editor: model.engine,
                 sourceImage: model.previewCGImage,
                 fullResolutionSource: probe?.image(for: model.previewCGImage),
+                surface: model.previewSurface,
                 imageFrame: imageFrame,
                 imageSize: model.imageSize,
-                revision: model.revision
+                // Also once purged pixels are back, for the redactions and magnifiers drawn without them.
+                revision: model.revision &+ (probe?.refills ?? 0)
             )
             // Hit testing is declined everywhere except the text caret, so the drag gesture that
             // drives the engine still receives everything else.
@@ -578,7 +580,7 @@ struct AnnotationCanvas: View {
     @ViewBuilder
     private func screenshotPixels(_ displayedImage: NSImage) -> some View {
         if displayedImage === image, let surface = model.previewSurface, surface.isDisplayable {
-            IOSurfaceLayerView(surface: surface)
+            IOSurfaceLayerView(surface: surface) { [weak probe] in probe?.pixelsReturned() }
         } else {
             Image(nsImage: displayedImage)
                 .resizable()
@@ -587,7 +589,9 @@ struct AnnotationCanvas: View {
                     // renders a derived image, so CPU readers (blur worker, redactions, PixelProbe)
                     // don't see the live surface go volatile on screen.
                     if let surface = model.previewSurface {
-                        IOSurfaceLayerView(surface: surface, drawsContents: false)
+                        IOSurfaceLayerView(surface: surface, drawsContents: false) { [weak probe] in
+                            probe?.pixelsReturned()
+                        }
                     }
                 }
         }
@@ -907,7 +911,7 @@ struct AnnotationCanvas: View {
         guard !model.isCropping, model.selectedTool == .select, NSEvent.modifierFlags.contains(.command),
               let probe else { return false }
         let window = NSApp.currentEvent?.window
-        if let buffer = probe.buffer {
+        if let buffer = probe.readableBuffer {
             return applyRegionCrop(buffer: buffer, at: location, imageFrame: imageFrame, window: window)
         }
         guard imageFrame.contains(location) else { return false }
@@ -1042,6 +1046,7 @@ private struct AnimatedAnnoCanvasLayer: View, Animatable {
     let editor: AnnoEditor
     let sourceImage: CGImage?
     let fullResolutionSource: CGImage?
+    let surface: PurgeableIOSurface?
     var imageFrame: CGRect
     let imageSize: CGSize
     let revision: Int
@@ -1056,6 +1061,7 @@ private struct AnimatedAnnoCanvasLayer: View, Animatable {
             editor: editor,
             sourceImage: sourceImage,
             fullResolutionSource: fullResolutionSource,
+            surface: surface,
             imageFrame: imageFrame,
             imageSize: imageSize,
             spotlightClip: nil,

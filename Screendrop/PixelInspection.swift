@@ -148,7 +148,8 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
     /// Increments each time purged pixels are refilled in place so every layer sharing this surface knows to re-read.
     var currentRefillGeneration: UInt64 { lock.withLock { refillGeneration } }
 
-    /// The kernel took the pixels and they aren't back yet: a read waits for them.
+    /// The kernel took the pixels and they aren't back yet: a read waits for them, or decodes them itself, so what
+    /// draws on the main thread asks this first and draws again when they are back.
     var isRefillPending: Bool { lock.withLock { refillPending } }
 
     /// A window showing the surface came on screen. The first makes it non-volatile. True when the kernel purged it

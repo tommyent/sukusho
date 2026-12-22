@@ -75,6 +75,15 @@ final class PixelProbe {
     /// without the hover ruler or the loupe over it.
     private(set) var measureRestPoint: CGPoint?
 
+    /// Counts the times purged pixels came back, so what draws from them draws again.
+    private(set) var refills = 0
+    private var awaitsPixels: Bool { buffer?.surface.isRefillPending == true }
+    /// `buffer` for drawing: nil, as before the first decode, while its purged pixels are being decoded again.
+    var readableBuffer: PixelBuffer? {
+        _ = refills
+        return awaitsPixels ? nil : buffer
+    }
+
     @ObservationIgnored private var previewID: ObjectIdentifier?
     @ObservationIgnored private var generation = UUID()
     /// A downscaled preview's file, decoded at full resolution the first time a tool or shortcut needs it.
@@ -100,10 +109,10 @@ final class PixelProbe {
         decodeIfNeeded()
     }
 
-    /// Queues an action (such as ⌘-click region crop) to run once the lazy full-resolution decode finishes.
-    /// Returns `true` when queued; callers should use `buffer` directly when already decoded.
+    /// Queues an action (such as ⌘-click region crop) to run once the lazy full-resolution decode, or a purged
+    /// buffer's, finishes. Returns `true` when queued; callers should use `readableBuffer` directly when there is one.
     func queueFullResolutionAction(_ action: @escaping @MainActor (PixelBuffer) -> Void) -> Bool {
-        guard buffer == nil, needsFullResolution else { return false }
+        guard awaitsPixels || (buffer == nil && needsFullResolution) else { return false }
         pendingAction = action
         decodeIfNeeded()
         return true
@@ -165,31 +174,43 @@ final class PixelProbe {
             lazySource = nil // once, even when it fails
             lazySourceResolver = nil
             buffer = decoded
-            if let hover = lastHover {
-                let color = self.buffer?.pixel(at: hover.location, imageFrame: hover.imageFrame)
-                    .flatMap { self.buffer?.color(x: $0.x, y: $0.y) }
-                if color != hovered { hovered = color }
+            catchUp()
+        }
+    }
+
+    /// The canvas's purged pixels are back.
+    func pixelsReturned() {
+        refills &+= 1
+        // Without a buffer its first decode is still to come, and catches up then.
+        if buffer != nil { catchUp() }
+    }
+
+    /// Does what was asked for while there were no pixels to read.
+    private func catchUp() {
+        // Purged again since: the next return does it.
+        guard !awaitsPixels else { return }
+        if let hover = lastHover {
+            let color = buffer?.pixel(at: hover.location, imageFrame: hover.imageFrame)
+                .flatMap { buffer?.color(x: $0.x, y: $0.y) }
+            if color != hovered { hovered = color }
+        }
+        if let pending = pendingCopy {
+            pendingCopy = nil
+            if let color = buffer?.pixel(at: pending.location, imageFrame: pending.imageFrame)
+                .flatMap({ buffer?.color(x: $0.x, y: $0.y) }) {
+                applyCopy(color.hex)
             }
-            if let pending = pendingCopy {
-                pendingCopy = nil
-                if let color = self.buffer?.pixel(at: pending.location, imageFrame: pending.imageFrame)
-                    .flatMap({ self.buffer?.color(x: $0.x, y: $0.y) }) {
-                    applyCopy(color.hex)
-                }
+        }
+        if !pendingMeasurePoints.isEmpty {
+            let queued = pendingMeasurePoints
+            pendingMeasurePoints.removeAll()
+            for point in queued {
+                placeMeasurePoint(at: point.location, imageFrame: point.imageFrame)
             }
-            if !pendingMeasurePoints.isEmpty {
-                let queued = pendingMeasurePoints
-                pendingMeasurePoints.removeAll()
-                for point in queued {
-                    placeMeasurePoint(at: point.location, imageFrame: point.imageFrame)
-                }
-            }
-            if let action = pendingAction {
-                pendingAction = nil
-                if let decoded = self.buffer {
-                    action(decoded)
-                }
-            }
+        }
+        if let action = pendingAction {
+            pendingAction = nil
+            if let buffer { action(buffer) }
         }
     }
 
@@ -227,8 +248,7 @@ final class PixelProbe {
     /// nil once it leaves the canvas. Casual hover never starts a lazy full-res decode.
     func hover(_ location: CGPoint?, imageFrame: CGRect) {
         lastHover = location.map { ($0, imageFrame) }
-        // Reading pixels that are being decoded again would hold the window up until they are back.
-        let buffer = buffer.flatMap { $0.surface.isRefillPending ? nil : $0 }
+        let buffer = readableBuffer
         let color = location
             .flatMap { buffer?.pixel(at: $0, imageFrame: imageFrame) }
             .flatMap { buffer?.color(x: $0.x, y: $0.y) }
@@ -289,7 +309,7 @@ final class PixelProbe {
             measuring = nil
             return false
         }
-        let overLazyImage = needsFullResolution && (lastHover.map { $0.imageFrame.contains($0.location) } ?? false)
+        let overLazyImage = (needsFullResolution || awaitsPixels) && (lastHover.map { $0.imageFrame.contains($0.location) } ?? false)
         guard hovered != nil || measuring != nil || overLazyImage else { return false }
         if overLazyImage { decodeIfNeeded() }
         let starting = measuring == nil && !isMeasuringTool
@@ -302,13 +322,13 @@ final class PixelProbe {
 
     /// Tab or eyedropper click: puts the hovered colour's hex on the pasteboard.
     /// Only over the image, so elsewhere Tab still moves keyboard focus. On a
-    /// downscaled capture not yet decoded, starts the decode and copies once ready.
+    /// downscaled capture not yet decoded, starts the decode and copies once ready, as while purged pixels come back.
     func copyHovered() -> Bool {
         if let hex = hovered?.hex {
             applyCopy(hex)
             return true
         }
-        if needsFullResolution, let hover = lastHover, hover.imageFrame.contains(hover.location) {
+        if needsFullResolution || awaitsPixels, let hover = lastHover, hover.imageFrame.contains(hover.location) {
             pendingCopy = hover
             decodeIfNeeded()
             return true
