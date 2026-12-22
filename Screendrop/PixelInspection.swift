@@ -43,8 +43,15 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
     private var readPins = 0
     private var restoreVolatileAfterRead = false
     private var refillGeneration: UInt64 = 0
-    /// The kernel purged the pixels and the last refill couldn't put them back.
+    /// The kernel purged the pixels and no refill has ended since.
+    private var refillPending = false
+    /// The last refill couldn't put them back.
     private var refillFailed = false
+    /// Held for a whole refill, so a read that comes meanwhile waits for its pixels. Never taken with `lock` held.
+    private let refillLock = NSLock()
+    /// Where a surface coming back on screen is refilled: one at a time, so several editors coming back together
+    /// don't decode together just after the Mac ran short of memory.
+    static let refillQueue = DispatchQueue(label: "PurgeableIOSurface.refill", qos: .userInitiated)
     private var refillPixels: (@Sendable (PurgeableIOSurface) -> Bool)?
 
     private final class DirectBridge: @unchecked Sendable {
@@ -141,31 +148,41 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
     /// Increments each time purged pixels are refilled in place so every layer sharing this surface knows to re-read.
     var currentRefillGeneration: UInt64 { lock.withLock { refillGeneration } }
 
-    /// A window showing the surface came on screen. The first makes it non-volatile and, when the kernel purged it
-    /// meanwhile, refills it in place. True when the pixels changed, so a layer showing them must take them again.
+    /// The kernel took the pixels and they aren't back yet: a read waits for them.
+    var isRefillPending: Bool { lock.withLock { refillPending } }
+
+    /// A window showing the surface came on screen. The first makes it non-volatile. True when the kernel purged it
+    /// meanwhile and its pixels aren't back yet: `refillIfPending()`, off the main thread, puts them back.
     @discardableResult
     func holderBecameVisible() -> Bool {
         lock.withLock {
             visibleHolders += 1
             restoreVolatileAfterRead = false
-            guard visibleHolders == 1, readPins == 0 else { return false }
-            let purged = !makeNonVolatile()
-            guard purged || refillFailed else { return false }
-            return refillAfterPurge()
+            if visibleHolders == 1, readPins == 0, !makeNonVolatile() || refillFailed { refillPending = true }
+            return refillPending
         }
     }
 
-    /// Puts purged pixels back; call with `lock` held. A refill that fails (the file couldn't be read just then)
-    /// leaves `refillFailed` set, so the next show or read tries again rather than leaving the surface blank.
-    /// True when the pixels changed.
-    private func refillAfterPurge() -> Bool {
-        if let refillPixels, !refillPixels(self) {
-            refillFailed = true
-            return false
+    /// Decodes purged pixels again, in place, and returns once they are back, whichever caller's refill it was. Does
+    /// nothing when none is pending or nobody shows or reads the surface any more. One that fails (the file couldn't
+    /// be read just then) is tried again the next time the surface is shown or read after being hidden.
+    func refillIfPending() {
+        refillLock.withLock {
+            let refill = lock.withLock { () -> (@Sendable (PurgeableIOSurface) -> Bool)? in
+                guard refillPending, visibleHolders > 0 || readPins > 0 else { return nil }
+                // Pinned, so a window hidden during the decode doesn't make the surface volatile under it.
+                readPins += 1
+                return refillPixels ?? { _ in true }
+            }
+            guard let refill else { return }
+            let filled = refill(self)
+            lock.withLock {
+                refillPending = false
+                refillFailed = !filled
+                if filled { refillGeneration &+= 1 }
+            }
+            endReadPin()
         }
-        refillFailed = false
-        refillGeneration &+= 1
-        return true
     }
 
     /// A window showing the surface left the screen or was covered; the last one makes it volatile once no CPU read is active.
@@ -184,15 +201,17 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
     }
 
     private func beginReadPin() {
-        lock.withLock {
+        let pending = lock.withLock {
             readPins += 1
-            guard visibleHolders == 0, readPins == 1 else { return }
+            guard visibleHolders == 0, readPins == 1 else { return refillPending }
             let old = setPurgeable(Self.nonVolatile)
-            if old == Self.empty || refillFailed { _ = refillAfterPurge() }
+            if old == Self.empty || refillFailed { refillPending = true }
             // Keep the surface's prior purgeability: a surface that was never made volatile
             // (or has no refill callback, such as a lazy PixelProbe buffer) must stay non-volatile.
             restoreVolatileAfterRead = (old == Self.volatile || old == Self.empty) && refillPixels != nil
+            return refillPending
         }
+        if pending { refillIfPending() }
     }
 
     private func endReadPin() {
@@ -245,6 +264,10 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
 nonisolated final class SurfaceHolder: @unchecked Sendable {
     private(set) var surface: PurgeableIOSurface?
     private(set) var isCounted = false
+    /// The surface is on screen without its pixels, which are being decoded again: show nothing of it yet.
+    private(set) var awaitsRefill = false
+    /// Runs on the main thread when that decode has ended, for the layer to take the surface.
+    var onRefill: @MainActor () -> Void = {}
     private var seenRefillGeneration: UInt64 = 0
 
     /// Shows another surface; the old one loses this holder. Call `setShowing` after.
@@ -255,20 +278,36 @@ nonisolated final class SurfaceHolder: @unchecked Sendable {
         seenRefillGeneration = newSurface?.currentRefillGeneration ?? 0
     }
 
-    /// True when the surface was refilled after a purge since this holder last saw it, so its layer must re-read.
+    /// True when the layer must take its contents again: the surface was purged since this holder last saw it, and was
+    /// refilled or is being refilled now (`awaitsRefill`), off the main thread.
     @discardableResult
     func setShowing(_ showing: Bool) -> Bool {
         guard let surface, showing != isCounted else { return false }
         isCounted = showing
         guard showing else {
+            awaitsRefill = false
             surface.holderBecameHidden()
             return false
         }
-        let refilledNow = surface.holderBecameVisible()
+        if surface.holderBecameVisible() {
+            awaitsRefill = true
+            PurgeableIOSurface.refillQueue.async { [weak self] in
+                surface.refillIfPending()
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.refillEnded(of: surface) } }
+            }
+            return true
+        }
         let generation = surface.currentRefillGeneration
-        let changed = refilledNow || generation != seenRefillGeneration
-        seenRefillGeneration = generation
-        return changed
+        defer { seenRefillGeneration = generation }
+        return generation != seenRefillGeneration
+    }
+
+    @MainActor private func refillEnded(of refilled: PurgeableIOSurface) {
+        // Hidden or given another surface meanwhile, or shown again since, with a later refill on its way.
+        guard awaitsRefill, refilled === surface, !refilled.isRefillPending else { return }
+        awaitsRefill = false
+        seenRefillGeneration = refilled.currentRefillGeneration
+        onRefill()
     }
 
     deinit { if isCounted { surface?.holderBecameHidden() } }

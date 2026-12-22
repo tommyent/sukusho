@@ -227,6 +227,8 @@ final class PixelProbe {
     /// nil once it leaves the canvas. Casual hover never starts a lazy full-res decode.
     func hover(_ location: CGPoint?, imageFrame: CGRect) {
         lastHover = location.map { ($0, imageFrame) }
+        // Reading pixels that are being decoded again would hold the window up until they are back.
+        let buffer = buffer.flatMap { $0.surface.isRefillPending ? nil : $0 }
         let color = location
             .flatMap { buffer?.pixel(at: $0, imageFrame: imageFrame) }
             .flatMap { buffer?.color(x: $0.x, y: $0.y) }

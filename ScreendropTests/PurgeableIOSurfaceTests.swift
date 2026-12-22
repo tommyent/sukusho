@@ -116,14 +116,17 @@ struct PurgeableIOSurfaceTests {
         // Covered and purged, as under memory pressure.
         surface.holderBecameHidden()
         surface.setPurgeable(PurgeableIOSurface.empty)
-        #expect(surface.holderBecameVisible(), "a purged surface reports new pixels")
+        #expect(surface.holderBecameVisible() && surface.isRefillPending, "a purged surface asks for its pixels")
+        #expect(refills.count == 0)
+        surface.refillIfPending()
+        #expect(!surface.isRefillPending)
         #expect(refills.count == 1)
         #expect(rgba(surface.image, space: Self.sRGB) == rgba(source, space: Self.sRGB))
         #expect(surface.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.nonVolatile)
     }
 
     /// A refill that fails once (the file was briefly unreadable) used to count as done: the surface stayed blank for
-    /// the rest of the visit. It reports no new pixels and is tried again the next time the surface is seen or read.
+    /// the rest of the visit. It counts as no new pixels and is tried again the next time the surface is seen or read.
     @Test func aFailedRefillIsTriedAgain() throws {
         let source = try image([[12, 34, 56, 255], [78, 90, 123, 255]], width: 2)
         for seenAgain in [true, false] {
@@ -137,11 +140,15 @@ struct PurgeableIOSurfaceTests {
             surface.holderBecameHidden()
             surface.setPurgeable(PurgeableIOSurface.empty)
             let generation = surface.currentRefillGeneration
-            #expect(!surface.holderBecameVisible(), "nothing was decoded, so there are no pixels for a layer to take")
-            #expect(surface.currentRefillGeneration == generation)
+            surface.holderBecameVisible()
+            surface.refillIfPending()
+            #expect(surface.currentRefillGeneration == generation, "nothing was decoded, so there are no new pixels")
+            surface.withBytes { _ in }
+            #expect(refills.count == 1, "a read on screen doesn't try the file again each time")
             surface.holderBecameHidden()
             if seenAgain {
-                #expect(surface.holderBecameVisible(), "the second try fills it")
+                surface.holderBecameVisible()
+                surface.refillIfPending()
             } else {
                 surface.withBytes { _ in }
             }
@@ -182,6 +189,7 @@ struct PurgeableIOSurfaceTests {
         // A purge while covered decodes the file again, into the same surface.
         image.surface.setPurgeable(PurgeableIOSurface.empty)
         #expect(image.surface.holderBecameVisible())
+        image.surface.refillIfPending()
         #expect(preview.color(x: 10, y: 10) == PixelColor(red: 255, green: 0, blue: 0))
         #expect(preview.color(x: 2870, y: 5750) == PixelColor(red: 0, green: 0, blue: 255))
     }
@@ -206,6 +214,7 @@ struct PurgeableIOSurfaceTests {
         #expect(pixels.surface === image.surface && image.preview === pixels.image)
         image.surface.setPurgeable(PurgeableIOSurface.empty)
         #expect(image.surface.holderBecameVisible())
+        image.surface.refillIfPending()
         #expect(pixels.color(x: 1, y: 1) == PixelColor(red: 255, green: 0, blue: 0))
         #expect(pixels.color(x: 38, y: 18) == PixelColor(red: 0, green: 0, blue: 255))
     }
@@ -271,10 +280,11 @@ struct PurgeableIOSurfaceTests {
         #expect(!libraryWindowChanged(active: false, textEdit: Self.textEditAside), "untouched, nothing to redraw")
         #expect(state() == PurgeableIOSurface.nonVolatile, "uncovered while Sukusho stays in the background")
 
-        // Covered again, purged under memory pressure, then brought forward: refilled before it shows.
+        // Covered again, purged under memory pressure, then brought forward: the layer waits for the refill.
         #expect(!libraryWindowChanged(active: false, textEdit: Self.textEditCovering))
         surface.setPurgeable(PurgeableIOSurface.empty)
         #expect(libraryWindowChanged(active: true, textEdit: Self.textEditCovering), "the layer must read it again")
+        #expect(holder.awaitsRefill)
         #expect(state() == PurgeableIOSurface.nonVolatile)
         #expect(rgba(surface.image, space: Self.sRGB) == before)
         withExtendedLifetime((lease, loaded.hold)) {}
@@ -317,7 +327,7 @@ struct PurgeableIOSurfaceTests {
         #expect(second.setPurgeable(PurgeableIOSurface.keepCurrent) == PurgeableIOSurface.volatile)
     }
 
-    @Test func allHoldersSeeARefillAfterAPurge() throws {
+    @Test @MainActor func allHoldersSeeARefillAfterAPurge() async throws {
         let pixels: [[UInt8]] = [[12, 34, 56, 255]]
         let source = try image(pixels, width: 1)
         let surface = try #require(PurgeableIOSurface(copying: source))
@@ -336,10 +346,85 @@ struct PurgeableIOSurfaceTests {
 
         surface.setPurgeable(PurgeableIOSurface.empty)
         #expect(first.setShowing(true), "first holder triggers refill and invalidates its layer")
-        #expect(second.setShowing(true), "second holder also invalidates its layer after the shared refill")
+        #expect(second.setShowing(true), "second holder also invalidates its layer for the shared refill")
+        #expect(first.awaitsRefill && second.awaitsRefill)
+        try await until { !first.awaitsRefill && !second.awaitsRefill }
         #expect(refills.count == 1)
         #expect(!second.setShowing(false))
         #expect(!second.setShowing(true), "no extra invalidation when no new refill happened")
+    }
+
+    /// Coming back to an editor after memory pressure decoded its image on the main thread, and the window froze
+    /// meanwhile (sd-9ijw).
+    @Test @MainActor func aPurgedSurfaceIsRefilledOffTheMainThread() async throws {
+        let source = try image([[12, 34, 56, 255], [78, 90, 123, 255]], width: 2)
+        let surface = try #require(PurgeableIOSurface(copying: source))
+        let onMain = Counter(), refills = Counter()
+        surface.refill = { target in
+            if Thread.isMainThread { onMain.add() }
+            refills.add()
+            return target.fill(with: source)
+        }
+        let holder = SurfaceHolder()
+        var retakes = 0
+        holder.onRefill = { retakes += 1 }
+        holder.hold(surface)
+        holder.setShowing(true)
+        holder.setShowing(false)
+        surface.setPurgeable(PurgeableIOSurface.empty)
+        #expect(holder.setShowing(true) && holder.awaitsRefill, "the layer shows nothing of it until it is back")
+        try await until { !holder.awaitsRefill }
+        #expect(refills.count == 1 && onMain.count == 0 && retakes == 1)
+        #expect(rgba(surface.image, space: Self.sRGB) == rgba(source, space: Self.sRGB))
+    }
+
+    /// While the pixels are being decoded again: the pointer moving over the image doesn't wait for them, code that
+    /// needs them does, and a window hidden meanwhile leaves the surface volatile once the decode ends, not under it.
+    @Test @MainActor func aRefillUnderWayIsWaitedForAndNotPurged() async throws {
+        let source = try image([[12, 34, 56, 255]], width: 1)
+        let buffer = try #require(PixelBuffer(image: source))
+        let surface = buffer.surface
+        let started = Counter(), refills = Counter(), finish = DispatchSemaphore(value: 0)
+        surface.refill = { target in
+            started.add()
+            finish.wait()
+            refills.add()
+            return target.fill(with: source)
+        }
+        func state() -> UInt32 { surface.setPurgeable(PurgeableIOSurface.keepCurrent) }
+        let probe = PixelProbe()
+        probe.load(nil, preview: buffer.image, pixels: buffer, pixelsPerPoint: 1)
+        let frame = CGRect(x: 0, y: 0, width: 10, height: 10), inside = CGPoint(x: 5, y: 5)
+        let holder = SurfaceHolder()
+        holder.hold(surface)
+        holder.setShowing(true)
+        probe.hover(inside, imageFrame: frame)
+        #expect(probe.hovered == PixelColor(red: 12, green: 34, blue: 56))
+
+        holder.setShowing(false)
+        surface.setPurgeable(PurgeableIOSurface.empty)
+        holder.setShowing(true)
+        try await until { started.count == 1 }
+        probe.hover(inside, imageFrame: frame)
+        #expect(probe.hovered == nil && refills.count == 0, "the pointer didn't wait")
+
+        let read = Task.detached { buffer.color(x: 0, y: 0) }
+        holder.setShowing(false)
+        #expect(state() == PurgeableIOSurface.nonVolatile, "hidden, but still being filled")
+        finish.signal()
+        #expect(await read.value == PixelColor(red: 12, green: 34, blue: 56))
+        #expect(started.count == 1, "the read took the refill under way")
+        try await until { state() == PurgeableIOSurface.volatile }
+        #expect(!holder.awaitsRefill)
+
+        #expect(holder.setShowing(true) && !holder.awaitsRefill, "refilled while hidden: the layer takes it at once")
+        probe.hover(inside, imageFrame: frame)
+        #expect(probe.hovered == PixelColor(red: 12, green: 34, blue: 56))
+    }
+
+    @MainActor private func until(_ done: () -> Bool) async throws {
+        for _ in 0..<500 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(done())
     }
 
     @Test func cpuReadersRefillAPurgedVolatileSurface() throws {
