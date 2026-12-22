@@ -346,8 +346,9 @@ struct PurgeableIOSurfaceTests {
 
         surface.setPurgeable(PurgeableIOSurface.empty)
         #expect(first.setShowing(true), "first holder triggers refill and invalidates its layer")
+        #expect(first.awaitsRefill)
+        // The second holder can see the completed refill before the first holder's callback runs.
         #expect(second.setShowing(true), "second holder also invalidates its layer for the shared refill")
-        #expect(first.awaitsRefill && second.awaitsRefill)
         try await until { !first.awaitsRefill && !second.awaitsRefill }
         #expect(refills.count == 1)
         #expect(!second.setShowing(false))
