@@ -578,14 +578,20 @@ final class ShakeToUpload {
                 let done = await stage.finish(holding) { rows -> (outcomes: [(row: UUID, outcome: ShelfFileSave.Outcome)], folder: URL?)? in
                     var folder = holding.goesToSaveFolder ? ScreendropPreferences.exportDirectory : nil
                     if !replacing, askWhere {
-                        let initial = folder ?? rows.first(where: \.hasNewFile)?.file.deletingLastPathComponent()
-                        let count = rows.count(where: \.hasNewFile)
+                        let toSave = ShelfOptimization.rowsToSave(from: rows, replacing: false)
+                        let initial = folder ?? toSave.first?.file.deletingLastPathComponent()
+                        let count = toSave.count
                         guard count > 0, let picked = await self.chooseSaveFolder(initial: initial, count: count) else { return nil }
                         folder = picked
                     }
                     let destination = folder
                     let outcomes = await Task.detached {
                         ShelfOptimization.rowsToSave(from: rows, replacing: replacing).compactMap { row -> (row: UUID, outcome: ShelfFileSave.Outcome)? in
+                            if !replacing, row.savesAsReceived {
+                                let identity = FileIdentity(row.file)
+                                return (row.id, ShelfFileSave.save(row.file, of: row.file, identity: identity, outputIdentity: identity,
+                                                                   replacing: false, in: destination))
+                            }
                             guard let result = row.result else { return nil }
                             return (row.id, ShelfFileSave.save(result.url, of: row.file, identity: result.source,
                                                                outputIdentity: result.output, replacing: replacing, in: destination))

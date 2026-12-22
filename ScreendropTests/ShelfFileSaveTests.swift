@@ -65,6 +65,16 @@ func rewriteKeepingSizeAndDate(_ url: URL, with data: Data) throws {
         }
     }
 
+    @Test func aReceivedFileIsSavedAsItIsUnderItsOwnName() throws {
+        let desk = try Desk()
+        defer { desk.remove() }
+        let received = try desk.file("bird.jpg", "as small as it gets", in: desk.results)
+        #expect(desk.save(received, of: received, replacing: false, in: desk.folder) == .saved(desk.folder.appending(path: "bird.jpg")))
+        #expect(desk.save(received, of: received, replacing: false, in: desk.folder) == .saved(desk.folder.appending(path: "bird 2.jpg")))
+        #expect(desk.text(desk.folder.appending(path: "bird.jpg")) == "as small as it gets")
+        #expect(desk.text(received) == "as small as it gets")
+    }
+
     @Test func saveWritesBesideTheOriginalAndLeavesIt() throws {
         let desk = try Desk()
         defer { desk.remove() }

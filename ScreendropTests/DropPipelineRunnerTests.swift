@@ -614,7 +614,8 @@ struct DropPipelineRunnerTests {
     }
 
     @MainActor
-    private func webPRun(_ source: URL, _ output: URL, finish: DropPipelineFinish, saveFolder: URL) async -> DropPipelineRun {
+    private func webPRun(_ source: URL, _ output: URL, outcome: ImageOptimizationResult.Outcome = .converted,
+                         finish: DropPipelineFinish, saveFolder: URL) async -> DropPipelineRun {
         let executor = DropPipelineExecutor(
             defaultWebPLossless: { false },
             webPQuality: { 75 },
@@ -623,7 +624,7 @@ struct DropPipelineRunnerTests {
             defaultExportFolder: { saveFolder },
             resizeImage: { _, _ in nil },
             optimizeFile: { url, _, _ in
-                .synthetic(url: output, outcome: .converted, originalByteCount: 6_000, resultByteCount: 2_000,
+                .synthetic(url: output, outcome: outcome, originalByteCount: 6_000, resultByteCount: 2_000,
                            source: FileIdentity(url), output: FileIdentity(output))
             },
             optimizeImage: { _, _, _, _ in nil },
@@ -681,6 +682,13 @@ struct DropPipelineRunnerTests {
         #expect(run.summary?.savedURLs.map(\.path) == [saveFolder.appendingPathComponent("attachment.webp").path])
         run.discard(keeping: [source])
         #expect(FileManager.default.fileExists(atPath: source.path))
+
+        // Nothing smaller came of it: it is saved as it is, and a file with a place of its own isn't.
+        let own = try makeTempFile(named: "own.png", byteCount: 6_000, in: dir)
+        for (file, names) in [(source, ["attachment.png"]), (own, [])] {
+            let same = await webPRun(file, file, outcome: .alreadyOptimized, finish: .saveToFolder(path: saveFolder.path), saveFolder: saveFolder)
+            #expect(same.summary?.savedURLs.map(\.lastPathComponent) == names)
+        }
         run.discard()
         #expect(!FileManager.default.fileExists(atPath: source.path))
     }

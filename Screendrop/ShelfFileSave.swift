@@ -89,6 +89,7 @@ nonisolated enum ShelfFileSave {
     /// the encoder's verified output (`ImageOptimizationResult.output`): the original must still hold
     /// `identity` and the staged copy must match `outputIdentity` before the source is touched. `retire`
     /// takes the original out of the way and says where it went: the Trash, outside tests.
+    /// With `original` itself as the `result`, a received file is written as it is, under its own name.
     static func save(_ result: URL, of original: URL, identity: FileIdentity?,
                      outputIdentity: FileIdentity?, replacing: Bool,
                      in destinationFolder: URL? = nil,
@@ -181,7 +182,8 @@ nonisolated enum ShelfFileSave {
                         coordinatedOutcome = .changed
                         return
                     }
-                    let name = (!sameFormat ? base : "\(base) optimized") + "." + result.pathExtension
+                    let name = result == original ? original.lastPathComponent
+                        : (!sameFormat ? base : "\(base) optimized") + "." + result.pathExtension
                     do {
                         let destination = try installUniquely(from: staged, named: name, in: folder, beforeInstall: beforeInstall)
                         coordinatedOutcome = .saved(destination)

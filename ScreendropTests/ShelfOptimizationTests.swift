@@ -159,6 +159,26 @@ import UniformTypeIdentifiers
         list.discard()
     }
 
+    /// Its copy goes with the shelf, so Save takes a received file even when nothing smaller came of it.
+    @Test func aReceivedFileThatDidNotGetSmallerCanBeSaved() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "SukushoShelfReceived-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let drop = try ShelfReceivedFiles.makeFolder()
+        defer { for url in [folder, drop] { try? FileManager.default.removeItem(at: url) } }
+        let received = drop.appending(path: "noisy.jpeg"), own = folder.appending(path: "own.jpeg")
+        try noisyJPEG(received)
+        try noisyJPEG(own)
+
+        let list = model([received, own], .webP, in: folder)
+        try await settled(list)
+        #expect(list.rows.allSatisfy { !$0.hasNewFile })
+        #expect(list.canSave && !list.canReplace)
+        #expect(ShelfOptimization.rowsToSave(from: list.rows, replacing: false).map(\.file) == [received])
+        #expect(!list.noteSaved([(list.rows[0].id, .saved(folder.appending(path: "noisy.jpeg")))]))
+        #expect(!list.canSave)
+        list.discard()
+    }
+
     /// Seen on 1.5.0: a Save that failed closed the shelf and deleted every result.
     @Test func aFailedSaveKeepsTheResultsAndSavesTheRestOnlyOnce() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "SukushoShelfFailedSave-\(UUID().uuidString)")

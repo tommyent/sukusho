@@ -135,8 +135,8 @@ struct ShakeShelfHolding: View {
 
     private var buttons: some View {
         HStack(spacing: DS.Space.s) {
-            // A choice is on only when it has something to work with: Save and Replace need a smaller file,
-            // and Copy, Share and Upload need a file Sukusho could read.
+            // A choice is on only when it has something to work with: Save and Replace need a smaller file
+            // (Save takes a received one as it is), and Copy, Share and Upload need a file Sukusho could read.
             Button {
                 let event = NSApp.currentEvent
                 let askWhere = ShakeShelfFiles.wantsFolderPicker(eventType: event?.type, modifiers: event?.modifierFlags ?? [])

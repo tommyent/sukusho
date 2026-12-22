@@ -93,6 +93,9 @@ final class ShelfOptimization {
         var isSettled: Bool { result != nil || largerFormat != nil }
         /// A smaller or converted file was made for it: something plain Save can write.
         var hasNewFile: Bool { savedTo == nil && Self.canSave(outcome: result?.outcome) }
+        /// Sent by another app, with no new file made of it. Save writes it as it is, since the received copy goes
+        /// with the shelf.
+        var savesAsReceived: Bool { savedTo == nil && !hasNewFile && !isUnreadable && ShelfReceivedFiles.contains(file) }
         /// A strictly smaller file was made for it: something Replace may swap in for the original.
         var isStrictlySmaller: Bool {
             guard savedTo == nil, let result else { return false }
@@ -208,9 +211,9 @@ final class ShelfOptimization {
         return await work(rows)
     }
 
-    /// Rows eligible for Save (any new file) or Replace (strictly smaller results only).
+    /// Rows eligible for Save (any new file, and received files as they are) or Replace (strictly smaller results only).
     nonisolated static func rowsToSave(from rows: [Row], replacing: Bool) -> [Row] {
-        rows.filter { replacing ? $0.isStrictlySmaller : $0.hasNewFile }
+        rows.filter { replacing ? $0.isStrictlySmaller : $0.hasNewFile || $0.savesAsReceived }
     }
 
     /// Notes where Save put each file, so another Save takes only the rest. True when any of them failed.
@@ -227,7 +230,7 @@ final class ShelfOptimization {
         return failed
     }
 
-    /// Save has something to write: at least one file came out smaller or converted.
+    /// Save has something to write: at least one file came out smaller or converted, or was received.
     var canSave: Bool { !Self.rowsToSave(from: rows, replacing: false).isEmpty }
     /// Replace has something to swap in: at least one file came out strictly smaller than its original.
     var canReplace: Bool { !goesToSaveFolder && !Self.rowsToSave(from: rows, replacing: true).isEmpty }

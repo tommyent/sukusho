@@ -558,6 +558,7 @@ final class DropPipelineRun: Identifiable {
                 rows[index].skippedForTransparency = true
                 rows[index].status = .keptOriginal("Skipped · Has transparency")
                 rows[index].activeStep = nil
+                if isSaveFinish, ShelfReceivedFiles.contains(source) { await saveRow(at: index, settledStatus: rows[index].status) }
                 return
             }
         }
@@ -721,6 +722,11 @@ final class DropPipelineRun: Identifiable {
                 }
                 if row.hasNewPrimaryFile, let primary = row.primaryResult {
                     collected.append(saveFile(primary.url, row.source, primary.source, primary.output, false, destinationFolder))
+                }
+                // No new file was made of a received one, whose copy goes with the run: it is saved as it is.
+                if collected.isEmpty, !row.isUnreadable, ShelfReceivedFiles.contains(row.source) {
+                    let identity = FileIdentity(row.source)
+                    collected.append(saveFile(row.source, row.source, identity, identity, false, destinationFolder))
                 }
             }
             return collected
