@@ -385,6 +385,36 @@ struct PurgeableIOSurfaceTests {
         #expect(rgba(surface.image, space: Self.sRGB) == rgba(source, space: Self.sRGB))
     }
 
+    /// Switching to Sukusho after macOS had taken the backdrop showed the bare dark ground until the photo was decoded
+    /// again, 0.2 to 0.9 s on the owner's Air (2026-12-22). A small copy of the photo shows meanwhile.
+    @Test @MainActor func aPurgedBackdropShowsASmallCopyUntilItIsBack() async throws {
+        let url = try writePNG(width: 96, height: 48)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let lease = AnnotationWallpaperPreviewCache.beginUse()
+        let loaded = try #require(await AnnotationWallpaperPreviewCache.shared.heldImage(for: url, maxPixelSize: 96))
+        let surface = try #require(loaded.surface)
+        let holder = SurfaceHolder()
+        holder.hold(surface)
+        holder.setShowing(true)
+        try await until { !holder.awaitsRefill }
+        #expect(holder.layerContents as AnyObject? === surface.surface)
+
+        holder.setShowing(false)
+        surface.setPurgeable(PurgeableIOSurface.empty)
+        #expect(holder.setShowing(true) && holder.awaitsRefill)
+        let shown = try #require(holder.layerContents, "nothing in the photo's place: the dark ground shows")
+        #expect(CFGetTypeID(shown as CFTypeRef) == CGImage.typeID)
+        let small = shown as! CGImage
+        #expect(small.width == 32 && small.height == 16)
+        // Red on the left, blue on the right, as the photo is.
+        let pixels = rgba(small, space: Self.sRGB)
+        #expect(pixels[0] > 200 && pixels[2] < 50 && pixels[31 * 4 + 2] > 200 && pixels[31 * 4] < 50)
+
+        try await until { !holder.awaitsRefill }
+        #expect(holder.layerContents as AnyObject? === surface.surface, "the photo itself is back")
+        withExtendedLifetime((lease, loaded.hold)) {}
+    }
+
     /// While the pixels are being decoded again: the pointer moving over the image doesn't wait for them, code that
     /// needs them does, and a window hidden meanwhile leaves the surface volatile once the decode ends, not under it.
     @Test @MainActor func aRefillUnderWayIsWaitedForAndNotPurged() async throws {

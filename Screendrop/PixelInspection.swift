@@ -37,6 +37,9 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
     /// to a layer and Core Animation copies it, which is what this type is for avoiding.
     let image: CGImage
     var isDisplayable: Bool { max(width, height) <= Self.maxDisplayableSide }
+    /// A small copy that stays in memory, shown while purged pixels are decoded again; with none, nothing shows
+    /// meanwhile. Set before the surface is shared.
+    var standIn: CGImage?
 
     private let lock = NSLock()
     private var visibleHolders = 0
@@ -265,8 +268,10 @@ nonisolated final class PurgeableIOSurface: @unchecked Sendable {
 nonisolated final class SurfaceHolder: @unchecked Sendable {
     private(set) var surface: PurgeableIOSurface?
     private(set) var isCounted = false
-    /// The surface is on screen without its pixels, which are being decoded again: show nothing of it yet.
+    /// The surface is on screen without its pixels, which are being decoded again: show its `standIn` until then.
     private(set) var awaitsRefill = false
+    /// What a layer showing the surface draws now.
+    var layerContents: Any? { awaitsRefill ? surface?.standIn : surface?.surface }
     /// Runs on the main thread when that decode has ended, for the layer to take the surface.
     var onRefill: @MainActor () -> Void = {}
     private var seenRefillGeneration: UInt64 = 0

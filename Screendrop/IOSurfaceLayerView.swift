@@ -6,7 +6,7 @@ import SwiftUI
 /// (a `CGImage` given to SwiftUI or a layer is copied once more). It counts as one of the surface's visible holders
 /// while its window is on screen and not covered, so a surface nobody can see is volatile and costs nothing until
 /// the kernel needs the memory; coming back, an untouched surface shows at once and a purged one once it is decoded
-/// again, off the main thread, with nothing in its place until then.
+/// again, off the main thread, with its `standIn`, or nothing if it has none, in its place until then.
 struct IOSurfaceLayerView: NSViewRepresentable {
     let surface: PurgeableIOSurface
     var gravity: CALayerContentsGravity = .resize
@@ -86,7 +86,7 @@ struct IOSurfaceLayerView: NSViewRepresentable {
             // gravities scale the surface to the layer's bounds, so `contentsScale` plays no part in sharpness.
             layer.magnificationFilter = .linear
             layer.minificationFilter = .trilinear
-            layer.contents = holder.awaitsRefill ? nil : holder.surface?.surface
+            layer.contents = holder.layerContents
         }
 
         /// Refilled in place, it is the same surface object, so Core Animation must be told to read it again.

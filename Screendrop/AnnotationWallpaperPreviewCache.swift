@@ -65,11 +65,23 @@ actor AnnotationWallpaperPreviewCache {
         guard let surface = PurgeableIOSurface(copying: image) else {
             return Self.imageCache.insertHeld(image, for: targetKey, generation: generation)
         }
+        surface.standIn = Self.smallCopy(of: surface)
         // A purge while every window was covered: the same decode again, into the same surface.
         surface.refill = { surface in
             Self.downsampledCGImage(at: url, maxPixelSize: targetSize).map(surface.fill(with:)) ?? false
         }
         return Self.imageCache.insertHeld(surface.image, surface: surface, for: targetKey, generation: generation)
+    }
+
+    /// The backdrop at a third of its size (about 2 MB for a 17 MB photo), so a window coming back shows it, not the
+    /// bare ground, while the photo is decoded again.
+    nonisolated private static func smallCopy(of surface: PurgeableIOSurface) -> CGImage? {
+        let width = max(1, surface.width / 3), height = max(1, surface.height / 3)
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: surface.colorSpace, bitmapInfo: PurgeableIOSurface.bitmapInfo.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(surface.image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 
     /// One decode per key at a time; nil when it failed or the caller was cancelled.
