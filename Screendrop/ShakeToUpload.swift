@@ -416,6 +416,13 @@ final class ShakeToUpload {
             case .quick(let tile):
                 if tile == .optimize || tile == .webP { return showHolding(files, format: tile == .webP ? .webP : .same) }
                 let gallery = tile == .gallery
+                // Stop or a failed promise can leave fewer images than the tile offered.
+                if gallery, !ShakeShelfFiles.canShareGallery(files, workerSupportsGalleries: CloudLibraryModel.shared.supportsGalleries) {
+                    CaptureTextFeedbackPresenter.shared.showDone("Galleries Need 2 or More Images",
+                        detail: receipt.failureNote?.detail ?? "Too few readable images remained for a gallery.",
+                        symbol: "square.grid.2x2", displayID: Self.display)
+                    return dismiss()
+                }
                 if tile == .upload || optionHeld {
                     start(files, gallery: gallery, options: .savedDefaults, missing: receipt.failureNote?.detail)
                 } else {

@@ -74,6 +74,18 @@ import UniformTypeIdentifiers
         }
     }
 
+    @Test func aGalleryNeedsTwoImagesEvenAfterStoppingTheDrop() {
+        board([promise(.jpeg), promise(.png)]) {
+            #expect(ShakeShelfFiles.canShareGallery(ShelfDrag($0).files, workerSupportsGalleries: true))
+        }
+        let receipt = ShelfReceipt()
+        let first = receipt.expect(1), second = receipt.expect(1)
+        receipt.record(file("one.jpg"), from: first)
+        receipt.finish()
+        receipt.record(file("two.png"), from: second)
+        #expect(!ShakeShelfFiles.canShareGallery(receipt.files, workerSupportsGalleries: true))
+    }
+
     /// A photo's promised copy is taken, never the library's file; any other file on disk is used as it is.
     @Test func aPhotoComesAsItsPromisedCopy() {
         let photo = PhotoPromise(fileType: UTType.jpeg.identifier, delegate: promiser)
