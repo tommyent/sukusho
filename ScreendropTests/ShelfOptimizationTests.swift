@@ -179,6 +179,32 @@ import UniformTypeIdentifiers
         list.discard()
     }
 
+    @Test func stoppedAttachmentsThatSavedStayInGalleryAndSkipTheNextConversion() async throws {
+        let drop = try ShelfReceivedFiles.makeFolder()
+        defer { try? FileManager.default.removeItem(at: drop) }
+        let files = ["one.png", "two.png", "three.png"].map { drop.appending(path: $0) }
+        for file in files { try picture(file, shade: 0.7) }
+        let list = model(files, .same, in: drop)
+        list.stop()
+        let rows = ShelfOptimization.rowsToSave(from: list.rows, replacing: false)
+        try #require(rows.count == 3)
+        let saved = files.prefix(2).map { drop.appending(path: "saved-\($0.lastPathComponent)") }
+        for (source, destination) in zip(files, saved) {
+            try FileManager.default.copyItem(at: source, to: destination)
+        }
+        let failed = list.noteSaved([(rows[0].id, .saved(saved[0])), (rows[1].id, .saved(saved[1])),
+                                     (rows[2].id, .failed("No space"))])
+        #expect(failed)
+        #expect(list.galleryCandidates == saved)
+        #expect(await ShelfOptimization.galleryFiles(of: list.rows) == saved)
+
+        list.rerun(as: .webP)
+        #expect(list.currentIndex == 2)
+        try await settled(list)
+        #expect(list.rows.prefix(2).allSatisfy { $0.result == nil })
+        list.discard()
+    }
+
     /// Seen on 1.5.0: a Save that failed closed the shelf and deleted every result.
     @Test func aFailedSaveKeepsTheResultsAndSavesTheRestOnlyOnce() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "SukushoShelfFailedSave-\(UUID().uuidString)")

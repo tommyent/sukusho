@@ -89,8 +89,8 @@ final class ShelfOptimization {
             return result
         }
 
-        /// True once the optimizer has finished this row, whether it produced a result or kept the original.
-        var isSettled: Bool { result != nil || largerFormat != nil }
+        /// Stop can leave a received file unprocessed even though Save later wrote it as it was.
+        var isSettled: Bool { savedTo != nil || result != nil || largerFormat != nil }
         /// A smaller or converted file was made for it: something plain Save can write.
         var hasNewFile: Bool { savedTo == nil && Self.canSave(outcome: result?.outcome) }
         /// Sent by another app, with no new file made of it. Save writes it as it is, since the received copy goes
