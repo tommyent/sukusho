@@ -61,6 +61,28 @@ nonisolated enum ShelfFileSave {
         return nil
     }
 
+    /// Whether `url` lies inside a Photos library, going by its path alone, so it can be asked on the main actor.
+    static func isInPhotosLibrary(_ url: URL) -> Bool {
+        url.pathComponents.contains { component in
+            ["photoslibrary", "photolibrary", "migratedphotolibrary", "aplibrary"].contains((component as NSString).pathExtension.lowercased())
+        }
+    }
+
+    /// Why nothing may be written at `url`: what is in a Photos library is Photos' own, whatever macOS lets Sukusho
+    /// change there. Follows links, up to the nearest folder that exists.
+    static func photosLibraryRefusal(_ url: URL) -> String? {
+        var existing = url
+        while existing.path != "/", !FileManager.default.fileExists(atPath: existing.path) { existing.deleteLastPathComponent() }
+        guard isInPhotosLibrary(url) || isInPhotosLibrary(existing.resolvingSymlinksInPath()) else { return nil }
+        return "Sukusho doesn’t change anything inside a Photos library. Choose another folder."
+    }
+
+    /// Files without a place Sukusho may save beside: a batch with one goes to the save folder, and isn't offered
+    /// Replace Originals.
+    static func goToSaveFolder(_ files: [URL]) -> Bool {
+        files.contains(where: isInPhotosLibrary)
+    }
+
     /// Writes `result` beside `original` ("name optimized.png", or "name.webp" for another format), in
     /// `destinationFolder` when one was chosen, or with `replacing` in `original`'s place. `identity` is
     /// the contents the result was made from (`ImageOptimizationResult.source`), and `outputIdentity` is
@@ -74,10 +96,11 @@ nonisolated enum ShelfFileSave {
                      beforeRetire: (URL) throws -> Void = { _ in },
                      replaceItem: ReplaceItem = defaultReplaceItem,
                      retire: (URL) throws -> URL = moveToTrash) -> Outcome {
+        let folder = replacing ? original.deletingLastPathComponent() : (destinationFolder ?? original.deletingLastPathComponent())
+        if let refusal = photosLibraryRefusal(folder) ?? (replacing ? photosLibraryRefusal(original) : nil) { return .failed(refusal) }
         guard let identity, identity == FileIdentity(original) else { return .changed }
         guard let outputIdentity else { return .failed("The optimized file couldn't be verified.") }
         let files = FileManager.default
-        let folder = replacing ? original.deletingLastPathComponent() : (destinationFolder ?? original.deletingLastPathComponent())
         let base = original.deletingPathExtension().lastPathComponent
         let sameFormat = result.pathExtension.lowercased() == original.pathExtension.lowercased()
 
@@ -87,7 +110,8 @@ nonisolated enum ShelfFileSave {
         var keepStaging = false
         defer { if !keepStaging { try? files.removeItem(at: staging) } }
         do {
-            try files.createDirectory(at: staging, withIntermediateDirectories: false)
+            // A chosen folder may be gone, or the save folder not made yet.
+            try files.createDirectory(at: staging, withIntermediateDirectories: destinationFolder != nil)
             try files.copyItem(at: result, to: staged)
             guard let written = FileIdentity(staged), written == outputIdentity else {
                 return .failed("The file couldn't be written completely.")

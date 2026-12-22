@@ -113,6 +113,47 @@ func rewriteKeepingSizeAndDate(_ url: URL, with data: Data) throws {
         #expect(desk.text(photo) == "jpeg bytes")
     }
 
+    /// A made-up library, writable as a real one is with Full Disk Access: only Sukusho's own rule protects it.
+    @Test func nothingInAPhotosLibraryIsWrittenReplacedOrRetired() throws {
+        let desk = try Desk()
+        defer { desk.remove() }
+        let files = FileManager.default
+        let library = desk.folder.appending(path: "Made Up.photoslibrary")
+        let originals = library.appending(path: "originals/F")
+        try files.createDirectory(at: originals, withIntermediateDirectories: true)
+        let photo = try desk.file("F1.png", "original pixels, long", in: originals)
+        let same = try desk.file("F1.png", "smaller", in: desk.results)
+        let webP = try desk.file("F1.webp", "webp", in: desk.results)
+        // The same picture and the same folder, by links from outside the library.
+        let link = desk.folder.appending(path: "link.png"), folderLink = desk.folder.appending(path: "linked")
+        try files.createSymbolicLink(at: link, withDestinationURL: photo)
+        try files.createSymbolicLink(at: folderLink, withDestinationURL: originals)
+        let outside = try desk.file("shot.png", "original pixels, long")
+
+        func refused(_ outcome: ShelfFileSave.Outcome) -> Bool {
+            if case .failed(let reason, nil) = outcome { return reason.contains("Photos library") }
+            return false
+        }
+        for result in [same, webP] {
+            #expect(refused(desk.save(result, of: photo, replacing: true)))
+            #expect(refused(desk.save(result, of: photo, replacing: false)))
+            #expect(refused(desk.save(result, of: link, replacing: true)))
+            #expect(refused(desk.save(result, of: outside, replacing: false, in: originals)))
+            #expect(refused(desk.save(result, of: outside, replacing: false, in: folderLink)))
+            #expect(refused(desk.save(result, of: outside, replacing: false, in: folderLink.appending(path: "not/made yet"))))
+        }
+        #expect(try files.subpathsOfDirectory(atPath: library.path).sorted() == ["originals", "originals/F", "originals/F/F1.png"])
+        #expect(desk.text(photo) == "original pixels, long")
+        #expect(try files.contentsOfDirectory(atPath: desk.trash.path).isEmpty)
+
+        // Reading from it is fine: a chosen folder takes the result, made if it isn't there.
+        let chosen = desk.folder.appending(path: "Save Folder")
+        #expect(desk.save(webP, of: photo, replacing: false, in: chosen) == .saved(chosen.appending(path: "F1.webp")))
+        #expect(ShelfFileSave.goToSaveFolder([outside, photo]))
+        #expect(!ShelfFileSave.goToSaveFolder([outside]))
+        #expect(!ShelfFileSave.isInPhotosLibrary(URL(fileURLWithPath: "/Users/me/photoslibrary/a.png")))
+    }
+
     @Test func replaceInstallsTheNewFileAndRetiresTheOriginal() throws {
         let desk = try Desk()
         defer { desk.remove() }

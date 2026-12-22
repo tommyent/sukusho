@@ -230,7 +230,8 @@ final class ShelfOptimization {
     /// Save has something to write: at least one file came out smaller or converted.
     var canSave: Bool { !Self.rowsToSave(from: rows, replacing: false).isEmpty }
     /// Replace has something to swap in: at least one file came out strictly smaller than its original.
-    var canReplace: Bool { !Self.rowsToSave(from: rows, replacing: true).isEmpty }
+    var canReplace: Bool { !goesToSaveFolder && !Self.rowsToSave(from: rows, replacing: true).isEmpty }
+    var goesToSaveFolder: Bool { ShelfFileSave.goToSaveFolder(rows.map(\.file)) }
     /// Copy, Share and Upload have something to take: at least one file Sukusho could read.
     var canHandOver: Bool { rows.contains { !$0.isUnreadable } }
     /// Settled, readable URLs eligible for Gallery. Unread rows left after Stop are excluded so an

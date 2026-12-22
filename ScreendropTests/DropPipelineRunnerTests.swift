@@ -614,6 +614,58 @@ struct DropPipelineRunnerTests {
     }
 
     @MainActor
+    private func webPRun(_ source: URL, _ output: URL, finish: DropPipelineFinish, saveFolder: URL) async -> DropPipelineRun {
+        let executor = DropPipelineExecutor(
+            defaultWebPLossless: { false },
+            webPQuality: { 75 },
+            jpegQuality: { 75 },
+            effort: { .balanced },
+            defaultExportFolder: { saveFolder },
+            resizeImage: { _, _ in nil },
+            optimizeFile: { url, _, _ in
+                .synthetic(url: output, outcome: .converted, originalByteCount: 6_000, resultByteCount: 2_000,
+                           source: FileIdentity(url), output: FileIdentity(output))
+            },
+            optimizeImage: { _, _, _, _ in nil },
+            recognizeText: { _ in nil },
+            saveFile: { result, original, sourceID, outputID, replacing, folder in
+                ShelfFileSave.save(result, of: original, identity: sourceID, outputIdentity: outputID, replacing: replacing, in: folder,
+                                   retire: { _ in throw CocoaError(.fileWriteNoPermission) })
+            },
+            copyFiles: { _ in },
+            copyText: { _ in },
+            uploadFiles: { _, _, _ in (0, false) },
+            canShareGallery: { _ in false }
+        )
+        let run = DropPipelineRun(files: [source], pipeline: DropPipeline(name: "Test", format: .webP, finish: finish), executor: executor)
+        run.start()
+        await waitUntilSettled(run)
+        return run
+    }
+
+    /// A made-up library: a chain changes nothing in it, and doesn't make its folder there either.
+    @MainActor
+    @Test func aChainLeavesAPhotosLibraryAlone() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelinePhotos-\(UUID().uuidString)")
+        let originals = dir.appendingPathComponent("Made Up.photoslibrary/originals", isDirectory: true)
+        try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let photo = try makeTempFile(named: "F1.png", byteCount: 6_000, in: originals)
+        let output = try makeTempFile(named: "F1.webp", byteCount: 2_000, in: dir)
+        let saveFolder = dir.appendingPathComponent("Save Folder", isDirectory: true)
+
+        for (finish, name) in [(DropPipelineFinish.replaceOriginals, "F1.webp"), (.saveBeside, "F1 2.webp")] {
+            let run = await webPRun(photo, output, finish: finish, saveFolder: saveFolder)
+            #expect(run.summary?.savedURLs.map(\.path) == [saveFolder.appendingPathComponent(name).path])
+            #expect(run.summary?.detail == "In Save Folder")
+        }
+        let inside = originals.appendingPathComponent("Exports", isDirectory: true)
+        let run = await webPRun(photo, output, finish: .saveToFolder(path: inside.path), saveFolder: saveFolder)
+        #expect(run.summary?.isFailure == true)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: originals.path) == ["F1.png"])
+    }
+
+    @MainActor
     @Test func resizeSameFormatPreservesJPEGAndSkipsAlreadySmallImages() async throws {
         // 1. Target mapping preserves source format for Same Format instead of funneling everything through PNG.
         #expect(DropPipelineRun.resizedEncodeTarget(

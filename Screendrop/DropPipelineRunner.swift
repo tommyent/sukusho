@@ -401,8 +401,8 @@ final class DropPipelineRun: Identifiable {
         let savedURLs = rows.flatMap(\.savedURLs)
         let recoveryURLs = ShelfFileSave.summary(
             of: savedOutcomes,
-            replacing: pipeline.finish == .replaceOriginals,
-            folder: pipeline.finish.resolvedFolder(defaultFolder: executor.defaultExportFolder())
+            replacing: replacesOriginals,
+            folder: saveFolder
         ).recoveryURLs
         let detail: String
         if finishedCount == 0 && savedURLs.isEmpty {
@@ -682,14 +682,25 @@ final class DropPipelineRun: Identifiable {
         }
     }
 
+    private var goesToSaveFolder: Bool { ShelfFileSave.goToSaveFolder(rows.map(\.source)) }
+
+    private var replacesOriginals: Bool { pipeline.finish == .replaceOriginals && !goesToSaveFolder }
+
+    /// Where the files are saved; nil beside each original, or in its place.
+    private var saveFolder: URL? {
+        let folder = executor.defaultExportFolder()
+        return pipeline.finish.resolvedFolder(defaultFolder: folder) ?? (goesToSaveFolder ? folder : nil)
+    }
+
     private func saveRow(at index: Int, settledStatus: RowStatus) async {
-        let replacing = pipeline.finish == .replaceOriginals
-        let destinationFolder = pipeline.finish.resolvedFolder(defaultFolder: executor.defaultExportFolder())
+        let replacing = replacesOriginals
+        let destinationFolder = saveFolder
         let saveFile = executor.saveFile
         let row = rows[index]
 
         let outcomes: [ShelfFileSave.Outcome] = await Task.detached(priority: .utility) {
             if let destinationFolder {
+                if let refusal = ShelfFileSave.photosLibraryRefusal(destinationFolder) { return [.failed(refusal)] }
                 do {
                     try FileManager.default.createDirectory(at: destinationFolder, withIntermediateDirectories: true)
                 } catch {
@@ -890,8 +901,8 @@ final class DropPipelineRun: Identifiable {
     }
 
     private func finishBySaving() async {
-        let replacing = pipeline.finish == .replaceOriginals
-        let destinationFolder = pipeline.finish.resolvedFolder(defaultFolder: executor.defaultExportFolder())
+        let replacing = replacesOriginals
+        let destinationFolder = saveFolder
         let saveSummary = ShelfFileSave.summary(of: savedOutcomes, replacing: replacing, folder: destinationFolder)
         let extractedCount = extractedTextCount
         let skippedTransparent = rows.count { $0.skippedForTransparency }

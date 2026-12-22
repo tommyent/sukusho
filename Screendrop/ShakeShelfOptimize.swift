@@ -153,7 +153,7 @@ struct ShakeShelfHolding: View {
                 finish(.save(replacing: false, askWhere: true))
             }
             .disabled(!model.canSave)
-            .help("Save beside originals (⌥-click or ⇧⌘S to choose folder)")
+            .help("\(model.goesToSaveFolder ? "Save to your save folder" : "Save beside originals") (⌥-click or ⇧⌘S to choose folder)")
 
             actionButton("doc.on.doc", label: "Copy", help: "Copy", disabled: !model.canHandOver) {
                 finish(.copy)
@@ -168,8 +168,10 @@ struct ShakeShelfHolding: View {
                 }
             }
 
-            actionButton("arrow.left.arrow.right", label: "Replace Originals", help: "Replace originals (originals go to Trash)", disabled: !model.canReplace) {
-                finish(.save(replacing: true))
+            if !model.goesToSaveFolder {
+                actionButton("arrow.left.arrow.right", label: "Replace Originals", help: "Replace originals (originals go to Trash)", disabled: !model.canReplace) {
+                    finish(.save(replacing: true))
+                }
             }
 
             if offersGallery {

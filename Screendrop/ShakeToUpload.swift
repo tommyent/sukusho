@@ -231,7 +231,10 @@ final class ShakeToUpload {
             case .optimize, .webP: true
             }
         }
+        // A chain that replaces originals is left out where there are none to replace; the others keep their order.
+        let hasOriginals = !ShelfFileSave.goToSaveFolder(files)
         let chains = DropPipelineStore.shared.shelfPipelines(offersCloud: offersCloud, limit: 3)
+            .filter { hasOriginals || $0.finish != .replaceOriginals }
         let view = ShakeShelfView(
             tiles: tiles,
             chains: chains,
@@ -524,12 +527,12 @@ final class ShakeToUpload {
         Task {
             if case .save(let replacing, let askWhere) = finish {
                 // Each new file beside its original (or in a folder chosen with Option), as
-                // "name optimized.png" or "name.webp", or with `replacing` in its place, with the original
-                // in the Trash (ShelfFileSave).
+                // "name optimized.png" or "name.webp", or with `replacing` in its place, with the original in the
+                // Trash (ShelfFileSave). Files with no place of their own go to the save folder.
                 let done = await stage.finish(holding) { rows -> (outcomes: [(row: UUID, outcome: ShelfFileSave.Outcome)], folder: URL?)? in
-                    var folder: URL?
+                    var folder = holding.goesToSaveFolder ? ScreendropPreferences.exportDirectory : nil
                     if !replacing, askWhere {
-                        let initial = rows.first(where: \.hasNewFile)?.file.deletingLastPathComponent()
+                        let initial = folder ?? rows.first(where: \.hasNewFile)?.file.deletingLastPathComponent()
                         let count = rows.count(where: \.hasNewFile)
                         guard count > 0, let picked = await self.chooseSaveFolder(initial: initial, count: count) else { return nil }
                         folder = picked

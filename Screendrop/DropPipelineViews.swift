@@ -161,6 +161,8 @@ struct DropStageTrayView: View {
         offersCloud && ShakeShelfFiles.canShareGallery(files, workerSupportsGalleries: workerSupportsGalleries)
     }
 
+    private var hasOriginals: Bool { !ShelfFileSave.goToSaveFolder(files) }
+
     private var draftPipeline: DropPipeline {
         DropPipeline(
             name: presetName.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -180,6 +182,7 @@ struct DropStageTrayView: View {
             header
             stagedFilesStrip
             stepControls
+                .onAppear { if !hasOriginals { finish = .saveToFolder(path: nil) } }
             saveRow
             footerButtons
         }
@@ -271,9 +274,9 @@ struct DropStageTrayView: View {
             VStack(alignment: .leading, spacing: 5) {
                 sectionLabel("Destination")
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
-                    finishChip(.saveBeside)
+                    if hasOriginals { finishChip(.saveBeside) }
                     finishChip(.saveToFolder(path: nil))
-                    finishChip(.replaceOriginals)
+                    if hasOriginals { finishChip(.replaceOriginals) }
                     finishChip(.copyFiles)
                     if offersCloud {
                         finishChip(.uploadNow)
