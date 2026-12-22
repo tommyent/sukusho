@@ -173,6 +173,15 @@ struct StageTrayTests {
         #expect(await tray.filesToRun() == [quick, silent])
     }
 
+    @Test func makingAnEntryURLDoesNotLookUpThePathOnDisk() throws {
+        let desk = try Desk()
+        defer { desk.remove() }
+        // A directory now at the file's path must only be discovered by the background lookup.
+        let entry = StageTray.Entry(id: UUID(), path: desk.folder.path)
+        #expect(!entry.url.hasDirectoryPath)
+        #expect(StageTray.find(entry) == nil)
+    }
+
     @Test func replaceOriginalsTakesTheEntryAlong() async throws {
         let desk = try Desk()
         defer { desk.remove() }

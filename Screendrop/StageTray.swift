@@ -20,7 +20,7 @@ final class StageTray {
         var path: String
         /// Finds the file again once it was moved or renamed.
         var bookmark: Data?
-        var url: URL { URL(fileURLWithPath: path) }
+        var url: URL { URL(fileURLWithPath: path, isDirectory: false) }
     }
 
     /// Where an entry's file is now; nil when it is gone or in the Trash.
