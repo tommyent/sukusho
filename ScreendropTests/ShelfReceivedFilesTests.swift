@@ -63,6 +63,21 @@ import UniformTypeIdentifiers
         }
     }
 
+    /// Seen with a real drag on macOS 27: the first item, a file on disk, also carried the drag's older promise types,
+    /// and the shelf took the promise in its place.
+    @Test func aFileOnDiskIsTakenAsItselfWhateverPromiseTypesItCarries() {
+        func item(_ path: String) -> NSPasteboardItem {
+            let item = NSPasteboardItem()
+            item.setString(URL(fileURLWithPath: path).absoluteString, forType: .fileURL)
+            item.setString("public.png", forType: NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-content-type"))
+            for type in NSFilePromiseReceiver.readableDraggedTypes { item.setPropertyList(["png"], forType: .init(type)) }
+            return item
+        }
+        #expect(ShelfDrag.fileOnDisk(item("/tmp/Desk/a picture.jpg")) == URL(fileURLWithPath: "/tmp/Desk/a picture.jpg"))
+        #expect(ShelfDrag.fileOnDisk(item("/tmp/Made Up.photoslibrary/originals/F1.jpg")) == nil)
+        #expect(ShelfDrag.fileOnDisk(NSPasteboardItem()) == nil)
+    }
+
     @Test func severalPromisedPicturesCouldBeAGallery() {
         board([promise(.jpeg), promise(.png)]) {
             let drag = ShelfDrag($0)

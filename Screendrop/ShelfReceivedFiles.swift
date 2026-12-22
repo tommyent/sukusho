@@ -59,12 +59,24 @@ nonisolated struct ShelfDrag {
             return
         }
         isPromised = true
-        let items = (pasteboard.pasteboardItems ?? []).filter { Self.carriesFiles($0.types) }
+        let items = Self.fileItems(pasteboard)
         files = items.count == 1 ? [URL(fileURLWithPath: "/1 file")] : items.map { item in
+            if let file = Self.fileOnDisk(item) { return file }
             let type = item.string(forType: Self.promisedContentType).flatMap { UTType($0) }
-            if type == nil, let path = item.string(forType: .fileURL), let file = URL(string: path), file.isFileURL { return file }
             return URL(fileURLWithPath: "/file").appendingPathExtension(type?.preferredFilenameExtension ?? "")
         }
+    }
+
+    static func fileItems(_ pasteboard: NSPasteboard) -> [NSPasteboardItem] {
+        (pasteboard.pasteboardItems ?? []).filter { carriesFiles($0.types) }
+    }
+
+    /// The file an item is taken from; nil when its promise is. macOS puts a drag's older promise types on its first
+    /// item, whatever that is, so a file on disk there can look like a promise too.
+    static func fileOnDisk(_ item: NSPasteboardItem) -> URL? {
+        guard let text = item.string(forType: .fileURL), let file = (NSURL(string: text)?.filePathURL),
+              !ShelfFileSave.isInPhotosLibrary(file) else { return nil }
+        return file
     }
 
     /// A file URL can stand in for its own promise, never another item's. Photos' promise carries the name and edits.
@@ -123,8 +135,12 @@ final class ShelfReceipt {
             if promises, let folder = try? ShelfReceivedFiles.makeFolder(in: root) {
                 let receipt = ShelfReceipt()
                 receipt.folder = folder
-                for object in objects {
-                    if let promise = object as? NSFilePromiseReceiver { receipt.ask(promise, for: folder) }
+                // One object for each item, in the same order.
+                let items = ShelfDrag.fileItems(pasteboard)
+                for (index, object) in objects.enumerated() {
+                    if items.count == objects.count, let file = ShelfDrag.fileOnDisk(items[index]) {
+                        receipt.sources.append(Source(expected: 1, files: [file]))
+                    } else if let promise = object as? NSFilePromiseReceiver { receipt.ask(promise, for: folder) }
                     else if let file = object as? URL { receipt.sources.append(Source(expected: 1, files: [file])) }
                 }
                 return receipt

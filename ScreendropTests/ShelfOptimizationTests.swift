@@ -166,15 +166,18 @@ import UniformTypeIdentifiers
         let drop = try ShelfReceivedFiles.makeFolder()
         defer { for url in [folder, drop] { try? FileManager.default.removeItem(at: url) } }
         let received = drop.appending(path: "noisy.jpeg"), own = folder.appending(path: "own.jpeg")
+        let quote = drop.appending(path: "quote.pdf")
+        try Data("%PDF-1.4 not a picture".utf8).write(to: quote)
         try noisyJPEG(received)
         try noisyJPEG(own)
 
-        let list = model([received, own], .webP, in: folder)
+        let list = model([received, own, quote], .webP, in: folder)
         try await settled(list)
         #expect(list.rows.allSatisfy { !$0.hasNewFile })
         #expect(list.canSave && !list.canReplace)
-        #expect(ShelfOptimization.rowsToSave(from: list.rows, replacing: false).map(\.file) == [received])
-        #expect(!list.noteSaved([(list.rows[0].id, .saved(folder.appending(path: "noisy.jpeg")))]))
+        #expect(ShelfOptimization.rowsToSave(from: list.rows, replacing: false).map(\.file) == [received, quote])
+        #expect(!list.noteSaved([(list.rows[0].id, .saved(folder.appending(path: "noisy.jpeg"))),
+                                 (list.rows[2].id, .saved(folder.appending(path: "quote.pdf")))]))
         #expect(!list.canSave)
         list.discard()
     }
