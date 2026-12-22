@@ -689,17 +689,19 @@ final class DropPipelineRun: Identifiable {
 
     private var replacesOriginals: Bool { pipeline.finish == .replaceOriginals && !goesToSaveFolder }
 
-    /// Where the files are saved; nil beside each original, or in its place.
-    private var saveFolder: URL? {
+    private func saveFolder(for file: URL) -> URL? {
         let folder = executor.defaultExportFolder()
-        return pipeline.finish.resolvedFolder(defaultFolder: folder) ?? (goesToSaveFolder ? folder : nil)
+        return ShelfFileSave.folder(for: file, chosen: pipeline.finish.resolvedFolder(defaultFolder: folder), saveFolder: folder)
     }
+
+    /// The folder a summary names; nil when every file is saved beside its original, or in its place.
+    private var saveFolder: URL? { rows.lazy.compactMap { self.saveFolder(for: $0.source) }.first }
 
     private func saveRow(at index: Int, settledStatus: RowStatus) async {
         let replacing = replacesOriginals
-        let destinationFolder = saveFolder
         let saveFile = executor.saveFile
         let row = rows[index]
+        let destinationFolder = saveFolder(for: row.source)
 
         let outcomes: [ShelfFileSave.Outcome] = await Task.detached(priority: .utility) {
             if let destinationFolder {

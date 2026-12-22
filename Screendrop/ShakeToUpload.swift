@@ -576,17 +576,19 @@ final class ShakeToUpload {
                 // "name optimized.png" or "name.webp", or with `replacing` in its place, with the original in the
                 // Trash (ShelfFileSave). Files with no place of their own go to the save folder.
                 let done = await stage.finish(holding) { rows -> (outcomes: [(row: UUID, outcome: ShelfFileSave.Outcome)], folder: URL?)? in
-                    var folder = holding.goesToSaveFolder ? ScreendropPreferences.exportDirectory : nil
+                    let saveFolder = ScreendropPreferences.exportDirectory
+                    var chosen: URL?
                     if !replacing, askWhere {
                         let toSave = ShelfOptimization.rowsToSave(from: rows, replacing: false)
-                        let initial = folder ?? toSave.first?.file.deletingLastPathComponent()
+                        let initial = holding.goesToSaveFolder ? saveFolder : toSave.first?.file.deletingLastPathComponent()
                         let count = toSave.count
                         guard count > 0, let picked = await self.chooseSaveFolder(initial: initial, count: count) else { return nil }
-                        folder = picked
+                        chosen = picked
                     }
-                    let destination = folder
+                    let folder = chosen
                     let outcomes = await Task.detached {
                         ShelfOptimization.rowsToSave(from: rows, replacing: replacing).compactMap { row -> (row: UUID, outcome: ShelfFileSave.Outcome)? in
+                            let destination = ShelfFileSave.folder(for: row.file, chosen: folder, saveFolder: saveFolder)
                             if !replacing, row.savesAsReceived {
                                 let identity = FileIdentity(row.file)
                                 return (row.id, ShelfFileSave.save(row.file, of: row.file, identity: identity, outputIdentity: identity,
@@ -597,7 +599,7 @@ final class ShakeToUpload {
                                                                outputIdentity: result.output, replacing: replacing, in: destination))
                         }
                     }.value
-                    return (outcomes, destination)
+                    return (outcomes, folder ?? (holding.goesToSaveFolder ? saveFolder : nil))
                 }
                 guard let done else { return }
                 guard let saved = done.value else {

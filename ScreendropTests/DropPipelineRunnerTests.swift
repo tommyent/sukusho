@@ -614,7 +614,7 @@ struct DropPipelineRunnerTests {
     }
 
     @MainActor
-    private func webPRun(_ source: URL, _ output: URL, outcome: ImageOptimizationResult.Outcome = .converted,
+    private func webPRun(_ sources: URL..., output: URL, outcome: ImageOptimizationResult.Outcome = .converted,
                          finish: DropPipelineFinish, saveFolder: URL) async -> DropPipelineRun {
         let executor = DropPipelineExecutor(
             defaultWebPLossless: { false },
@@ -638,7 +638,7 @@ struct DropPipelineRunnerTests {
             uploadFiles: { _, _, _ in (0, false) },
             canShareGallery: { _ in false }
         )
-        let run = DropPipelineRun(files: [source], pipeline: DropPipeline(name: "Test", format: .webP, finish: finish), executor: executor)
+        let run = DropPipelineRun(files: sources, pipeline: DropPipeline(name: "Test", format: .webP, finish: finish), executor: executor)
         run.start()
         await waitUntilSettled(run)
         return run
@@ -656,14 +656,41 @@ struct DropPipelineRunnerTests {
         let saveFolder = dir.appendingPathComponent("Save Folder", isDirectory: true)
 
         for (finish, name) in [(DropPipelineFinish.replaceOriginals, "F1.webp"), (.saveBeside, "F1 2.webp")] {
-            let run = await webPRun(photo, output, finish: finish, saveFolder: saveFolder)
+            let run = await webPRun(photo, output: output, finish: finish, saveFolder: saveFolder)
             #expect(run.summary?.savedURLs.map(\.path) == [saveFolder.appendingPathComponent(name).path])
             #expect(run.summary?.detail == "In Save Folder")
         }
         let inside = originals.appendingPathComponent("Exports", isDirectory: true)
-        let run = await webPRun(photo, output, finish: .saveToFolder(path: inside.path), saveFolder: saveFolder)
+        let run = await webPRun(photo, output: output, finish: .saveToFolder(path: inside.path), saveFolder: saveFolder)
         #expect(run.summary?.isFailure == true)
         #expect(try FileManager.default.contentsOfDirectory(atPath: originals.path) == ["F1.png"])
+    }
+
+    /// One received file or photo doesn't take the others' place from them: each is saved where it can be.
+    @MainActor
+    @Test func eachFileOfAMixedRunIsSavedInItsOwnPlace() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DropPipelineMixed-\(UUID().uuidString)/desk")
+        let library = dir.appendingPathComponent("Made Up.photoslibrary/originals", isDirectory: true)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let drop = try ShelfReceivedFiles.makeFolder()
+        defer { try? FileManager.default.removeItem(at: drop) }
+        let own = try makeTempFile(named: "own.png", byteCount: 6_000, in: dir)
+        let received = try makeTempFile(named: "attachment.png", byteCount: 6_000, in: drop)
+        let photo = try makeTempFile(named: "photo.png", byteCount: 6_000, in: library)
+        let output = try makeTempFile(named: "output.webp", byteCount: 2_000, in: dir)
+        let saveFolder = dir.appendingPathComponent("Save Folder", isDirectory: true)
+        let beside = dir.appendingPathComponent("own.webp").path
+        let inFolder = ["attachment.webp", "photo.webp"].map { saveFolder.appendingPathComponent($0).path }
+
+        let mixed = await webPRun(own, received, photo, output: output, finish: .saveBeside, saveFolder: saveFolder)
+        #expect(mixed.summary?.savedURLs.map(\.path) == [beside] + inFolder)
+        #expect(mixed.summary?.detail == "Beside the originals and in Save Folder")
+        let alone = await webPRun(own, output: output, finish: .saveBeside, saveFolder: saveFolder)
+        #expect(alone.summary?.detail == "Beside the originals")
+        // A folder that was asked for takes them all.
+        let folder = await webPRun(own, received, output: output, finish: .saveToFolder(path: nil), saveFolder: saveFolder)
+        #expect(folder.summary?.detail == "In Save Folder")
     }
 
     /// The files an app sent for a drop go when their run does, unless Run Again is about to take them.
@@ -678,7 +705,7 @@ struct DropPipelineRunnerTests {
         let output = try makeTempFile(named: "attachment.webp", byteCount: 2_000, in: dir)
         let saveFolder = dir.appendingPathComponent("Save Folder", isDirectory: true)
 
-        let run = await webPRun(source, output, finish: .replaceOriginals, saveFolder: saveFolder)
+        let run = await webPRun(source, output: output, finish: .replaceOriginals, saveFolder: saveFolder)
         #expect(run.summary?.savedURLs.map(\.path) == [saveFolder.appendingPathComponent("attachment.webp").path])
         run.discard(keeping: [source])
         #expect(FileManager.default.fileExists(atPath: source.path))
@@ -686,7 +713,7 @@ struct DropPipelineRunnerTests {
         // Nothing smaller came of it: it is saved as it is, and a file with a place of its own isn't.
         let own = try makeTempFile(named: "own.png", byteCount: 6_000, in: dir)
         for (file, names) in [(source, ["attachment.png"]), (own, [])] {
-            let same = await webPRun(file, file, outcome: .alreadyOptimized, finish: .saveToFolder(path: saveFolder.path), saveFolder: saveFolder)
+            let same = await webPRun(file, output: file, outcome: .alreadyOptimized, finish: .saveToFolder(path: saveFolder.path), saveFolder: saveFolder)
             #expect(same.summary?.savedURLs.map(\.lastPathComponent) == names)
         }
         run.discard()

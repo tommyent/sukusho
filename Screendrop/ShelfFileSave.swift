@@ -77,10 +77,15 @@ nonisolated enum ShelfFileSave {
         return "Sukusho doesn’t change anything inside a Photos library. Choose another folder."
     }
 
-    /// Files without a place Sukusho may save beside, received ones and a Photos library's: a batch with one goes to
-    /// the save folder, and isn't offered Replace Originals.
+    /// Whether any of `files` has no place Sukusho may save beside: received ones and a Photos library's. Each such file
+    /// goes to the save folder, and a batch with one isn't offered Replace Originals.
     static func goToSaveFolder(_ files: [URL]) -> Bool {
         files.contains { ShelfReceivedFiles.contains($0) || isInPhotosLibrary($0) }
+    }
+
+    /// Where one file of a batch is saved: in the `chosen` folder, else beside it (nil), else in the save folder.
+    static func folder(for file: URL, chosen: URL?, saveFolder: URL) -> URL? {
+        chosen ?? (goToSaveFolder([file]) ? saveFolder : nil)
     }
 
     /// Writes `result` beside `original` ("name optimized.png", or "name.webp" for another format), in
@@ -202,6 +207,7 @@ nonisolated enum ShelfFileSave {
 
     /// Builds the user-facing summary for a batch of Save/Replace outcomes, preserving structured recovery
     /// URLs from both failed Trash moves and `NSFileOriginalItemLocationKey` errors across the batch.
+    /// `folder`: the one some or all of the files were meant for; the others went beside their originals.
     static func summary(of outcomes: [Outcome], replacing: Bool, folder: URL? = nil) -> Summary {
         var saved: [URL] = []
         var changed = 0
@@ -250,10 +256,17 @@ nonisolated enum ShelfFileSave {
                            isFailure: false, saved: [], recoveryURLs: recoveryURLs)
         }
         let destination = replacing ? "The originals are in the Trash."
-            : folder.map { "In \($0.lastPathComponent)" } ?? "Beside the originals"
+            : place(of: saved, folder: folder)
         return Summary(title: saved.count == 1 ? "Saved" : "\(saved.count) Files Saved",
                        detail: notes.isEmpty ? destination : notes.joined(separator: "\n\n"),
                        isFailure: false, saved: saved, recoveryURLs: recoveryURLs)
+    }
+
+    private static func place(of saved: [URL], folder: URL?) -> String {
+        guard let folder else { return "Beside the originals" }
+        let inFolder = saved.count { $0.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path }
+        if inFolder == 0 { return "Beside the originals" }
+        return inFolder == saved.count ? "In \(folder.lastPathComponent)" : "Beside the originals and in \(folder.lastPathComponent)"
     }
 
     /// Short, fixed-prefix + full-UUID backup name independent of the original stem length so 240+ byte

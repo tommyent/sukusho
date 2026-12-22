@@ -153,7 +153,7 @@ struct ShakeShelfHolding: View {
                 finish(.save(replacing: false, askWhere: true))
             }
             .disabled(!model.canSave)
-            .help("\(model.goesToSaveFolder ? "Save to your save folder" : "Save beside originals") (⌥-click or ⇧⌘S to choose folder)")
+            .help("\(model.goesToSaveFolder ? "Save beside originals, or in your save folder where that isn’t possible" : "Save beside originals") (⌥-click or ⇧⌘S to choose folder)")
 
             actionButton("doc.on.doc", label: "Copy", help: "Copy", disabled: !model.canHandOver) {
                 finish(.copy)
