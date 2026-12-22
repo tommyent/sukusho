@@ -298,16 +298,19 @@ nonisolated final class SurfaceHolder: @unchecked Sendable {
             }
             return true
         }
-        let generation = surface.currentRefillGeneration
-        defer { seenRefillGeneration = generation }
-        return generation != seenRefillGeneration
+        guard surface.currentRefillGeneration != seenRefillGeneration else { return false }
+        // The layer can retake now. Notify its readers outside the view update that may have shown it.
+        DispatchQueue.main.async { [weak self] in self?.refillEnded(of: surface) }
+        return true
     }
 
     @MainActor private func refillEnded(of refilled: PurgeableIOSurface) {
         // Hidden or given another surface meanwhile, or shown again since, with a later refill on its way.
-        guard awaitsRefill, refilled === surface, !refilled.isRefillPending else { return }
+        guard isCounted, refilled === surface, !refilled.isRefillPending else { return }
+        let generation = refilled.currentRefillGeneration
+        guard awaitsRefill || generation != seenRefillGeneration else { return }
         awaitsRefill = false
-        seenRefillGeneration = refilled.currentRefillGeneration
+        seenRefillGeneration = generation
         onRefill()
     }
 

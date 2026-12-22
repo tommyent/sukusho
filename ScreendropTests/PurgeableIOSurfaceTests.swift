@@ -403,6 +403,7 @@ struct PurgeableIOSurfaceTests {
         probe.load(nil, preview: buffer.image, pixels: buffer, pixelsPerPoint: 1)
         let frame = CGRect(x: 0, y: 0, width: 10, height: 10), inside = CGPoint(x: 5, y: 5)
         let holder = SurfaceHolder()
+        holder.onRefill = { probe.pixelsReturned() }
         holder.hold(surface)
         holder.setShowing(true)
         probe.hover(inside, imageFrame: frame)
@@ -429,8 +430,7 @@ struct PurgeableIOSurfaceTests {
 
         finish.signal() // For the kernel really taking it while it was volatile.
         #expect(holder.setShowing(true), "refilled while hidden: the layer takes it again")
-        try await until { !holder.awaitsRefill }
-        probe.pixelsReturned()
+        try await until { !holder.awaitsRefill && cropped != nil }
         #expect(probe.hovered == PixelColor(red: 12, green: 34, blue: 56), "without the pointer moving again")
         #expect(probe.readableBuffer != nil && cropped == probe.hovered)
     }
