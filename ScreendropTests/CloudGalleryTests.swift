@@ -715,6 +715,32 @@ struct CloudGalleryTests {
         #expect(harness.backend.cloudDeletions.first?.ids == Set([Self.galleryID] + Self.ids))
     }
 
+    /// Any 404 counted as deleted, so a link that may still work was forgotten (sd-ght9).
+    @Test func anAgentDeleteAcceptsOnlyTheWorkersNotFound() async {
+        let id = "a1b2c3d4e5f60004"
+        func delete(_ body: String) async -> (status: String?, forgotten: Int) {
+            GalleryURLProtocol.configure { call, _ in
+                switch call.line {
+                case "GET /api/galleries": (200, #"{"items":[],"total":0}"#)
+                case "GET /api/uploads":
+                    (200, #"{"uploads":[{"id":"\#(id)","url":"https://share.example/\#(id)","filename":"a.png","mediaType":"image","createdAt":"2026-11-08T10:00:00Z"}],"next":null}"#)
+                case "DELETE /api/upload/\(id)": (404, body)
+                default: (500, "")
+                }
+            }
+            let harness = AgentHarness()
+            harness.backend.cloud = AgentCloud(workerBase: base, token: "test-token", session: GalleryURLProtocol.session)
+            harness.asker.reply = .allow(.once)
+            return (agentStatus(await harness.call("link_delete", ["id": id])), harness.backend.cloudDeletions.count)
+        }
+        for body in ["", "Not Found", #"{"error":"Not found"}"#] {
+            let answer = await delete(body)
+            #expect(answer.status != "deleted" && answer.forgotten == 0, "404 \(body)")
+        }
+        let gone = await delete(#"{"error":"Upload not found"}"#)
+        #expect(gone.status == "deleted" && gone.forgotten == 1)
+    }
+
     @Test func agentSessionShareAndDeleteApprovalsDoNotAuthorizeLaterDeletes() async {
         let receivedID = "a1b2c3d4e5f60004"
         let gallery = Self.galleryJSON()

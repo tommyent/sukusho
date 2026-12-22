@@ -1499,12 +1499,7 @@ nonisolated struct AgentCloud: Sendable {
     }
 
     func deleteUpload(_ id: String) async throws {
-        guard let request = CloudGalleryAPI.deleteUploadRequest(workerBase: workerBase, token: token, uploadID: id) else {
-            throw CloudUploadError.invalidURL
-        }
-        let (data, response) = try await CloudTransport.data(for: request, session: session)
-        if (response as? HTTPURLResponse)?.statusCode == 404 { return }
-        try CloudGalleryAPI.expect(200, data, response)
+        try await CloudUploadList.delete(uploadID: id, workerBase: workerBase, token: token, session: session)
     }
 
     func deleteGallery(_ id: String) async throws {
