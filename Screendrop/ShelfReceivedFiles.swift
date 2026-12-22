@@ -62,15 +62,16 @@ nonisolated struct ShelfDrag {
         let items = (pasteboard.pasteboardItems ?? []).filter { Self.carriesFiles($0.types) }
         files = items.count == 1 ? [URL(fileURLWithPath: "/1 file")] : items.map { item in
             let type = item.string(forType: Self.promisedContentType).flatMap { UTType($0) }
+            if type == nil, let path = item.string(forType: .fileURL), let file = URL(string: path), file.isFileURL { return file }
             return URL(fileURLWithPath: "/file").appendingPathExtension(type?.preferredFilenameExtension ?? "")
         }
     }
 
-    /// Files on disk are used as they are, unless one is a Photos library's own original: the promise beside it brings a
-    /// copy with the picture's name, and its edits.
+    /// A file URL can stand in for its own promise, never another item's. Photos' promise carries the name and edits.
     static func usesPromises(_ pasteboard: NSPasteboard, onDisk: [URL]) -> Bool {
         guard promiseTypes.contains(where: (pasteboard.types ?? []).contains) else { return false }
         return onDisk.isEmpty || onDisk.contains(where: ShelfFileSave.isInPhotosLibrary)
+            || pasteboard.pasteboardItems?.contains { !$0.types.contains(.fileURL) && carriesFiles($0.types) } == true
     }
 }
 

@@ -53,6 +53,16 @@ import UniformTypeIdentifiers
         }
     }
 
+    @Test func aFileOnDiskDoesNotHideAnotherItemsPromise() {
+        let local = URL(fileURLWithPath: "/tmp/Desk/picture.jpg")
+        board([local as NSURL, promise(.png)]) {
+            let drag = ShelfDrag($0)
+            #expect(drag.isPromised)
+            #expect(drag.files.count == 2)
+            #expect(ShakeShelfFiles.canShareGallery(drag.files, workerSupportsGalleries: true))
+        }
+    }
+
     @Test func severalPromisedPicturesCouldBeAGallery() {
         board([promise(.jpeg), promise(.png)]) {
             let drag = ShelfDrag($0)
