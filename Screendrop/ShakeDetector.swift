@@ -94,6 +94,12 @@ nonisolated enum ShakeShelfFiles {
         }
     }
 
+    /// Names what a drop held that isn't a file.
+    static func leftOutDetail(_ folders: [URL]) -> String {
+        folders.map(\.lastPathComponent).joined(separator: ", ")
+            + ". Drop the files inside \(folders.count == 1 ? "it" : "them") instead."
+    }
+
     /// True only for a deliberate Option-click on Save. VoiceOver activates controls with Control-Option-Space
     /// (or via Accessibility without a mouse event), which must stay ordinary Save.
     static func wantsFolderPicker(eventType: NSEvent.EventType?, modifiers: NSEvent.ModifierFlags) -> Bool {

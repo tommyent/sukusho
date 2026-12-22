@@ -142,7 +142,7 @@ struct DropDestinationButton: View {
 struct DropStageTrayView: View {
     static let width: CGFloat = 376
 
-    let files: [URL]
+    let tray: StageTray
     let offersCloud: Bool
     let workerSupportsGalleries: Bool
     let onRun: (DropPipeline, Bool) -> Void
@@ -157,11 +157,15 @@ struct DropStageTrayView: View {
     @State private var saveAsPreset = false
     @State private var presetName = ""
 
+    /// What Run takes.
+    private var files: [URL] { tray.chosen.map(\.url) }
+
     private var canOfferGallery: Bool {
         offersCloud && ShakeShelfFiles.canShareGallery(files, workerSupportsGalleries: workerSupportsGalleries)
     }
 
     private var hasOriginals: Bool { !ShelfFileSave.goToSaveFolder(files) }
+    private var canSaveBeside: Bool { files.isEmpty || files.contains { !ShelfFileSave.goToSaveFolder([$0]) } }
 
     private var draftPipeline: DropPipeline {
         DropPipeline(
@@ -182,7 +186,12 @@ struct DropStageTrayView: View {
             header
             stagedFilesStrip
             stepControls
-                .onAppear { if !hasOriginals { finish = .saveToFolder(path: nil) } }
+                // The files change while the tray is open, and with them what can be done.
+                .onChange(of: [hasOriginals, canSaveBeside], initial: true) {
+                    if (finish == .replaceOriginals && !hasOriginals) || (finish == .saveBeside && !canSaveBeside) {
+                        finish = canSaveBeside ? .saveBeside : .saveToFolder(path: nil)
+                    }
+                }
             saveRow
             footerButtons
         }
@@ -274,7 +283,7 @@ struct DropStageTrayView: View {
             VStack(alignment: .leading, spacing: 5) {
                 sectionLabel("Destination")
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
-                    if hasOriginals { finishChip(.saveBeside) }
+                    if canSaveBeside { finishChip(.saveBeside) }
                     finishChip(.saveToFolder(path: nil))
                     if hasOriginals { finishChip(.replaceOriginals) }
                     finishChip(.copyFiles)
@@ -327,6 +336,7 @@ struct DropStageTrayView: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.return, modifiers: [])
+            .disabled(files.isEmpty)
         }
     }
 

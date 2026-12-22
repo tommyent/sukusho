@@ -117,7 +117,9 @@ final class DropZoneCoordinator {
             optionOverridesShare: optionOverridesShare,
             executor: liveExecutor()
         )
+        run.onReplace = { StageTray.shared.follow($0, to: $1) }
         activeRun = run
+        StageTray.shared.deleteLeaving()
         run.start()
         watchCompletion(of: run)
         return run
@@ -133,6 +135,7 @@ final class DropZoneCoordinator {
         guard let run = activeRun, !run.phase.isActive else { return }
         run.discard()
         activeRun = nil
+        StageTray.shared.deleteLeaving()
     }
 
     private func watchCompletion(of run: DropPipelineRun) {

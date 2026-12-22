@@ -16,6 +16,7 @@
 		0F7300000000000000000003 /* Screendrop/DropPipelineRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F7300000000000000000004 /* Screendrop/DropPipelineRunner.swift */; };
 		0F7100000000000000000007 /* Screendrop/ShelfFileSave.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F7100000000000000000008 /* Screendrop/ShelfFileSave.swift */; };
 		0F7A00000000000000000001 /* Screendrop/ShelfReceivedFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F7A00000000000000000002 /* Screendrop/ShelfReceivedFiles.swift */; };
+		0F7A00000000000000000003 /* Screendrop/StageTray.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F7A00000000000000000004 /* Screendrop/StageTray.swift */; };
 		0F7100000000000000000001 /* Screendrop/ImageOptimizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F7100000000000000000002 /* Screendrop/ImageOptimizer.swift */; };
 		0F7100000000000000000003 /* Screendrop/OptimizedImageCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F7100000000000000000004 /* Screendrop/OptimizedImageCopy.swift */; };
 		0F7100000000000000000011 /* oxipng in Embed Helpers */ = {isa = PBXBuildFile; fileRef = 0F7100000000000000000012 /* oxipng */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
@@ -287,6 +288,7 @@
 		0F7300000000000000000004 /* Screendrop/DropPipelineRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/DropPipelineRunner.swift; sourceTree = SOURCE_ROOT; };
 		0F7100000000000000000008 /* Screendrop/ShelfFileSave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ShelfFileSave.swift; sourceTree = SOURCE_ROOT; };
 		0F7A00000000000000000002 /* Screendrop/ShelfReceivedFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ShelfReceivedFiles.swift; sourceTree = SOURCE_ROOT; };
+		0F7A00000000000000000004 /* Screendrop/StageTray.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/StageTray.swift; sourceTree = SOURCE_ROOT; };
 		0F7100000000000000000002 /* Screendrop/ImageOptimizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/ImageOptimizer.swift; sourceTree = SOURCE_ROOT; };
 		0F7100000000000000000004 /* Screendrop/OptimizedImageCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screendrop/OptimizedImageCopy.swift; sourceTree = SOURCE_ROOT; };
 		0F7100000000000000000012 /* oxipng */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; name = oxipng; path = Vendor/optimizers/oxipng; sourceTree = SOURCE_ROOT; };
@@ -621,6 +623,7 @@
 				0F7300000000000000000004 /* Screendrop/DropPipelineRunner.swift */,
 				0F7100000000000000000008 /* Screendrop/ShelfFileSave.swift */,
 				0F7A00000000000000000002 /* Screendrop/ShelfReceivedFiles.swift */,
+				0F7A00000000000000000004 /* Screendrop/StageTray.swift */,
 				0F7100000000000000000002 /* Screendrop/ImageOptimizer.swift */,
 				0F7100000000000000000004 /* Screendrop/OptimizedImageCopy.swift */,
 				0F7200000000000000000002 /* Screendrop/UpdateChannels.swift */,
@@ -1040,6 +1043,7 @@
 				0F7300000000000000000003 /* Screendrop/DropPipelineRunner.swift in Sources */,
 				0F7100000000000000000007 /* Screendrop/ShelfFileSave.swift in Sources */,
 				0F7A00000000000000000001 /* Screendrop/ShelfReceivedFiles.swift in Sources */,
+				0F7A00000000000000000003 /* Screendrop/StageTray.swift in Sources */,
 				0F7100000000000000000001 /* Screendrop/ImageOptimizer.swift in Sources */,
 				0F7100000000000000000003 /* Screendrop/OptimizedImageCopy.swift in Sources */,
 				0F7200000000000000000001 /* Screendrop/UpdateChannels.swift in Sources */,

@@ -278,6 +278,8 @@ final class DropPipelineRun: Identifiable {
     private(set) var phase: Phase = .running
     private(set) var currentIndex: Int?
 
+    /// Told as Replace Originals puts a new file in an original's place.
+    @ObservationIgnored var onReplace: ((_ original: URL, _ new: URL) -> Void)?
     @ObservationIgnored private let executor: DropPipelineExecutor
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var retainedForUpload = false
@@ -739,6 +741,7 @@ final class DropPipelineRun: Identifiable {
             return nil
         }
         rows[index].savedURLs = saved
+        if replacing, let new = saved.first { onReplace?(row.source, new) }
         if !rows[index].completedSteps.contains(.finish) {
             rows[index].completedSteps.append(.finish)
         }

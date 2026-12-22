@@ -88,6 +88,9 @@ final class ShakeToUpload {
     /// The target tile a drag is over, for its highlight.
     private(set) var targeted: ShelfTarget?
 
+    /// Whether a file drag is over the open Stage Tray.
+    fileprivate(set) var isDragOverTray = false
+
     /// Whether the drop panel is currently visible (used by `MenuBarDropMonitor`).
     var isPanelOpen: Bool { panel != nil }
 
@@ -401,16 +404,11 @@ final class ShakeToUpload {
             let files = await ShelfOptimization.regularFiles(urls)
             // Put away meanwhile, or another shelf by now.
             guard showsShelf, panel === shelf else { return }
-            // As the Files page says it; the files go on without the folders.
-            if files.count < urls.count {
-                let isLocalWork: Bool = switch target {
-                case .quick(let t): t == .optimize || t == .webP
-                case .chain, .stageTray: true
-                }
-                CaptureTextFeedbackPresenter.shared.showDone(isLocalWork ? "Folders Are Left Out" : "Folders Can’t Be Shared",
-                                                             detail: "Drop the files inside them instead.",
-                                                             symbol: "folder", displayID: Self.display)
+            let isLocalWork: Bool = switch target {
+            case .quick(let t): t == .optimize || t == .webP
+            case .chain, .stageTray: true
             }
+            Self.noteLeftOut(urls.filter { !files.contains($0) }, isLocalWork: isLocalWork)
             guard !files.isEmpty else { return dismiss() }
             switch target {
             case .quick(let tile):
@@ -432,29 +430,77 @@ final class ShakeToUpload {
                 guard let pipeline = DropPipelineStore.shared.pipeline(id: id) else { return dismiss() }
                 runPipeline(files, pipeline: pipeline, optionHeld: optionHeld)
             case .stageTray:
-                showStageTray(files)
+                // The tray's now, even if the shelf is put away meanwhile.
+                received = []
+                await Self.putInTray(files)
+                guard panel === shelf else { return }
+                showStageTray()
             }
         }
     }
 
-    private func showStageTray(_ files: [URL]) {
+    /// As the Files page says it; the files of a drop go on without the folders.
+    private static func noteLeftOut(_ folders: [URL], isLocalWork: Bool) {
+        guard !folders.isEmpty else { return }
+        CaptureTextFeedbackPresenter.shared.showDone(isLocalWork ? "Folders Are Left Out" : "Folders Can’t Be Shared",
+                                                     detail: ShakeShelfFiles.leftOutDetail(folders),
+                                                     symbol: "folder", displayID: display)
+    }
+
+    private static func putInTray(_ files: [URL]) async {
+        let failed = await StageTray.shared.add(files)
+        // Moved into the tray's folder, or there already.
+        ShelfReceivedFiles.discard(files)
+        guard !failed.isEmpty else { return }
+        CaptureTextFeedbackPresenter.shared.showDone(failed.count == 1 ? "Couldn’t Keep a File" : "Couldn’t Keep \(failed.count) Files",
+                                                     detail: failed.joined(separator: ", "), symbol: "exclamationmark.triangle", displayID: display)
+    }
+
+    /// A drop on the open Stage Tray. Its files are taken even when the tray is closed before they have all come.
+    fileprivate func addToTray(_ receipt: ShelfReceipt) {
+        receipt.whenDone {
+            Task {
+                if let note = receipt.failureNote {
+                    CaptureTextFeedbackPresenter.shared.showDone(note.title, detail: note.detail, symbol: "exclamationmark.triangle", displayID: Self.display)
+                }
+                let files = await ShelfOptimization.regularFiles(receipt.files)
+                Self.noteLeftOut(receipt.files.filter { !files.contains($0) }, isLocalWork: true)
+                await Self.putInTray(files)
+                if let folder = receipt.folder { try? FileManager.default.removeItem(at: folder) }
+            }
+        }
+    }
+
+    private func showStageTray() {
         guard let panel else { return }
         stopWatchingDrag()
         showsShelf = false
         showsPipelineRun = false
         targeted = nil
         let view = DropStageTrayView(
-            files: files,
+            tray: StageTray.shared,
             offersCloud: offersCloud,
             workerSupportsGalleries: CloudLibraryModel.shared.supportsGalleries,
-            onRun: { [weak self] pipeline, optionHeld in
-                self?.runPipeline(files, pipeline: pipeline, optionHeld: optionHeld)
+            onRun: { [weak self, weak panel] pipeline, optionHeld in
+                Task {
+                    let files = await StageTray.shared.filesToRun()
+                    // Closed meanwhile, or another shelf by now.
+                    guard let self, let panel, self.panel === panel, !files.isEmpty else { return }
+                    self.runPipeline(files, pipeline: pipeline, optionHeld: optionHeld)
+                }
             },
             onCancel: { [weak self] in self?.dismiss() }
         )
+        StageTray.shared.refresh()
         let size = NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 2000, height: 2000))
         let top = CGPoint(x: panel.frame.midX, y: panel.frame.maxY)
         install(view, in: panel)
+        if let host = panel.contentView {
+            let drops = StageTrayDropView(frame: host.frame)
+            host.autoresizingMask = [.width, .height]
+            panel.contentView = drops
+            drops.addSubview(host)
+        }
         panel.setFrame(Self.onScreen(CGRect(x: top.x - size.width / 2, y: top.y - size.height, width: size.width, height: size.height),
                                      near: top), display: true)
         panel.makeKey()
@@ -764,6 +810,7 @@ final class ShakeToUpload {
     }
 
     private func stopWatchingDrag() {
+        isDragOverTray = false
         dragEndTimer?.invalidate()
         dragEndTimer = nil
         releasedAt = nil
@@ -826,8 +873,11 @@ private final class ShakeShelfPanel: NSPanel {
 
     /// A drag that rests on a window makes it key and brings its app to the front (AppKit's spring-loading), so Esc would
     /// close the grid and never reach the app the drag came from: the drag went on, and a release moved the files.
-    /// AppKit leaves out a window that is main already, so the grid says it is while a drag can be over it.
-    override var isMainWindow: Bool { ShakeToUpload.shared.showsShelf || super.isMainWindow }
+    /// AppKit leaves out a window that is main already, so the grid says it is while a drag can be over it, and the
+    /// Stage Tray while one is.
+    override var isMainWindow: Bool {
+        ShakeToUpload.shared.showsShelf || ShakeToUpload.shared.isDragOverTray || super.isMainWindow
+    }
 
     override func cancelOperation(_ sender: Any?) {
         ShakeToUpload.shared.escape()
@@ -1174,6 +1224,32 @@ private final class ShelfDropView: NSView {
         // Once the drop is over: the shelf swaps its content and moves its window, which is not for the
         // middle of a drag session.
         DispatchQueue.main.async { ShakeToUpload.shared.drop(receipt, on: hit) }
+        return true
+    }
+}
+
+/// Under the open Stage Tray: takes more files anywhere on it.
+private final class StageTrayDropView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes(ShelfDrag.types)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        ShakeToUpload.shared.isDragOverTray = true
+        return ShakeShelfDrop.dragOperation(overTile: true, sourceMask: sender.draggingSourceOperationMask)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) { ShakeToUpload.shared.isDragOverTray = false }
+    override func draggingEnded(_ sender: NSDraggingInfo) { ShakeToUpload.shared.isDragOverTray = false }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        // Promised files can only be asked for in here (ShelfReceipt.receive).
+        guard let receipt = ShelfReceipt.receive(sender.draggingPasteboard) else { return false }
+        DispatchQueue.main.async { ShakeToUpload.shared.addToTray(receipt) }
         return true
     }
 }

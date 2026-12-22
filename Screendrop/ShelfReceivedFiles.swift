@@ -23,11 +23,17 @@ nonisolated enum ShelfReceivedFiles {
         return folder
     }
 
-    static func contains(_ file: URL, in root: URL = root) -> Bool {
+    /// Those the Stage Tray keeps are in its own folder (`StageTray.add`).
+    static func contains(_ file: URL) -> Bool {
+        contains(file, in: root) || contains(file, in: StageTray.receivedRoot())
+    }
+
+    static func contains(_ file: URL, in root: URL) -> Bool {
         file.path.hasPrefix(root.path + "/")
     }
 
-    /// Deletes the received ones of `files`, each with the folder its drop was given. Any other file is left alone.
+    /// Deletes the received ones of `files`, each with the folder its drop was given. Any other file is left alone,
+    /// the Stage Tray's received ones too.
     static func discard(_ files: [URL], root: URL = root) {
         for folder in Set(files.filter { contains($0, in: root) }.map { $0.deletingLastPathComponent() }) where folder.path != root.path {
             try? FileManager.default.removeItem(at: folder)
