@@ -101,7 +101,7 @@ struct LibrarySavedPage: View {
         VStack(spacing: 0) {
             LibraryFilterRow { filterChips }
                 .padding(.horizontal, DS.Space.xl).padding(.vertical, DS.Space.m)
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(LibrarySecondaryBarSurface())
             // The marks file can't be fully read: Saved shows what could be read and won't change it (Astra M1).
             if let problem = history.historyProblem ?? history.savedMarksProblem { LibraryProblemBar(problem: problem) }
@@ -154,17 +154,12 @@ struct LibrarySavedPage: View {
 /// Why the Library can't be read or saved whole, above the cards it could read. One line, the full reason in its help
 /// tag. Sized to its text (fixedSize(vertical:)), the page asked for more height than the window and the Library slid up
 /// out of it (Astra F1); wrapped, its height followed the width, so resizing changed the split view's minimum size inside
-/// AppKit's constraint pass, which looped until it crashed (VM, 2026-11-17). Its padding counted in the column's minimum
-/// width, and in the smallest window with a wide sidebar both side panes ran off the window (m1, 2026-12-22).
+/// AppKit's constraint pass, which looped until it crashed (VM, 2026-11-17).
 struct LibraryProblemBar: View {
     let problem: String
     @FloatingGlassChrome private var floatingChrome
 
     var body: some View {
-        bar.frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity)
-    }
-
-    @ViewBuilder private var bar: some View {
         let label = Label(problem, systemImage: "exclamationmark.triangle.fill")
             .font(DS.TypeScale.label)
             .symbolRenderingMode(.multicolor)

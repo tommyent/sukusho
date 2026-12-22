@@ -534,9 +534,11 @@ struct CaptureLibraryView: View {
     private func detailColumn(cardWidth: Binding<Double>) -> some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
-                // Empty pages are only as tall as their message; fill the column anyway.
+                // Empty pages are only as tall as their message; fill the column anyway. And keep every page out of the
+                // column's minimum width: a bar's padding or an empty page's text counted in it pushed the side panes
+                // off the smallest window with a wide sidebar (m1, 2026-12-22).
                 browser(cardWidth: cardWidth.wrappedValue)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                 if floatingChrome && dropZone.isShown {
                     glassFooter(cardWidth: cardWidth)
                 }
