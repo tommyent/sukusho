@@ -710,14 +710,13 @@ struct ClipboardPopupView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
                     if sections.isEmpty { emptyList }
-                    ForEach(sections) { section in
-                        Text(section.title)
-                            .font(DS.TypeScale.labelSemibold).foregroundStyle(.secondary)
-                            .padding(.horizontal, DS.Space.ml).padding(.top, DS.Space.ml).padding(.bottom, DS.Space.xs)
-                        ForEach(section.entries) { entry in
+                    // One flat ForEach: a row that a search moves between nested ones isn't drawn again, so its highlight goes missing.
+                    // Header and row share a stack, or scrollTo stops at the header.
+                    ForEach(sections.flatMap { section in section.entries.map { (section, $0) } }, id: \.1.id) { section, entry in
+                        VStack(alignment: .leading, spacing: 1) {
+                            if entry.id == section.entries.first?.id { sectionHeader(section.title) }
                             row(entry, isSelected: entry.id == selected?.id,
                                 pinNumber: numbered.firstIndex(of: entry.id).map { ($0 + 1) % 10 })
-                                .id(entry.id)
                         }
                     }
                 }
@@ -727,6 +726,12 @@ struct ClipboardPopupView: View {
                 if let id { proxy.scrollTo(id) }
             }
         }
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(DS.TypeScale.labelSemibold).foregroundStyle(.secondary)
+            .padding(.horizontal, DS.Space.ml).padding(.top, DS.Space.ml).padding(.bottom, DS.Space.xs)
     }
 
     private var emptyList: some View {
@@ -831,15 +836,11 @@ struct ClipboardPopupView: View {
                             .font(DS.TypeScale.body).foregroundStyle(.secondary)
                             .padding(DS.Space.ml)
                     }
-                    ForEach(sections) { section in
-                        if showHeaders {
-                            Text(section.title)
-                                .font(DS.TypeScale.labelSemibold).foregroundStyle(.secondary)
-                                .padding(.horizontal, DS.Space.ml).padding(.top, DS.Space.ml).padding(.bottom, DS.Space.xs)
-                        }
-                        ForEach(section.rows) { row in
+                    // Flat for the same reason as the clipboard's list.
+                    ForEach(sections.flatMap { section in section.rows.map { (section, $0) } }, id: \.1.id) { section, row in
+                        VStack(alignment: .leading, spacing: 1) {
+                            if showHeaders, row.id == section.rows.first?.id { sectionHeader(section.title) }
                             launcherRow(row, isSelected: row.id == selected?.id)
-                                .id(row.id)
                         }
                     }
                 }
