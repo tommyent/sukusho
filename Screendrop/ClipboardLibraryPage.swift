@@ -27,7 +27,8 @@ struct ClipboardLibraryPage: View {
                     }
                 }
                     .padding(.horizontal, DS.Space.xl).padding(.vertical, DS.Space.m)
-                    .frame(maxWidth: .infinity)
+                    // The bar counts for nothing in the column's minimum width (see LibraryProblemBar).
+                    .frame(minWidth: 0, maxWidth: .infinity)
                     .modifier(LibrarySecondaryBarSurface())
                 if sections.isEmpty {
                     emptyPage.frame(maxWidth: .infinity, maxHeight: .infinity)

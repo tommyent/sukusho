@@ -101,7 +101,7 @@ struct LibrarySavedPage: View {
         VStack(spacing: 0) {
             LibraryFilterRow { filterChips }
                 .padding(.horizontal, DS.Space.xl).padding(.vertical, DS.Space.m)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .modifier(LibrarySecondaryBarSurface())
             // The marks file can't be fully read: Saved shows what could be read and won't change it (Astra M1).
             if let problem = history.historyProblem ?? history.savedMarksProblem { LibraryProblemBar(problem: problem) }
