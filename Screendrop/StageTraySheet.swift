@@ -226,7 +226,9 @@ struct StageTraySlot: View {
 /// The keys Finder has, and drags that copy.
 final class StageTraySheetView: NSCollectionView {
     /// The files of the drag that left from here.
-    var dragged: [URL] = []
+    var dragged: [URL] = [] { didSet { offered = [] } }
+    /// Where this drag has said what it allows.
+    private var offered: Set<NSDraggingContext.RawValue> = []
 
     static func first(in view: NSView) -> StageTraySheetView? {
         (view as? StageTraySheetView) ?? view.subviews.lazy.compactMap { first(in: $0) }.first
@@ -248,17 +250,22 @@ final class StageTraySheetView: NSCollectionView {
         }
     }
 
-    /// Finder moves on one disk whenever it may, so the drag offers a copy only, and a move once Command is down
-    /// and nothing may be copied. A Photos library's own files are never moved out of it.
-    static func operations(modifiers: NSEvent.ModifierFlags, files: [URL]) -> NSDragOperation {
-        modifiers.contains(.command) && !files.contains(where: ShelfFileSave.isInPhotosLibrary) ? .move : .copy
+    /// Finder moves on one disk whenever it may, so the drag offers a copy only, and a move only while Command is down.
+    /// AppKit asks at every move, but takes away from its first answer and never adds to it, so that one has both.
+    func operations(modifiers: NSEvent.ModifierFlags, in context: NSDraggingContext) -> NSDragOperation {
+        if ignoresModifiers { return .copy }
+        if offered.insert(context.rawValue).inserted { return [.copy, .move] }
+        return modifiers.contains(.command) ? .move : .copy
     }
+
+    /// A Photos library's own files are never moved out of it, whatever is held.
+    var ignoresModifiers: Bool { dragged.contains(where: ShelfFileSave.isInPhotosLibrary) }
 
     override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        Self.operations(modifiers: NSEvent.modifierFlags, files: dragged)
+        operations(modifiers: NSEvent.modifierFlags, in: context)
     }
 
-    override func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
+    override func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { ignoresModifiers }
 }
 
 final class StageTrayItem: NSCollectionViewItem {

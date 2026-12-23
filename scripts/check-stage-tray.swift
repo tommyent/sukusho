@@ -170,8 +170,20 @@ import SwiftUI
 
     static func checkDragOffers(_ files: [URL]) {
         let photo = URL(fileURLWithPath: "/Users/someone/Pictures/Photos Library.photoslibrary/originals/1/a.jpeg")
-        expect(StageTraySheetView.operations(modifiers: [], files: files) == .copy, "a drag out copies")
-        expect(StageTraySheetView.operations(modifiers: .command, files: files) == .move, "with Command it moves")
-        expect(StageTraySheetView.operations(modifiers: .command, files: files + [photo]) == .copy, "a Photos library's file is never moved")
+        // As AppKit asks: once for each context as the drag starts, then at every move, narrowing the first answer.
+        let sheet = StageTraySheetView()
+        func ask(_ modifiers: NSEvent.ModifierFlags, _ context: NSDraggingContext = .outsideApplication) -> NSDragOperation {
+            sheet.operations(modifiers: modifiers, in: context)
+        }
+        for _ in 1...2 {
+            sheet.dragged = files
+            expect(ask([], .withinApplication) == [.copy, .move] && ask([]) == [.copy, .move], "a drag out starts with both, or Command could only count at the press")
+            expect(ask([]) == .copy, "it copies")
+            expect(ask(.command) == .move, "with Command it moves")
+            expect(ask([]) == .copy, "and copies again when Command is let go")
+        }
+        expect(!sheet.ignoresModifiers, "AppKit asks again as the keys change")
+        sheet.dragged = files + [photo]
+        expect(sheet.ignoresModifiers && ask(.command) == .copy && ask(.command) == .copy, "a Photos library's file is never moved")
     }
 }
