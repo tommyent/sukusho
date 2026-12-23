@@ -163,6 +163,26 @@ struct ShakeDetectorTests {
         #expect(ShakeShelfDrop.dragOperation(overTile: false, sourceMask: []) == [])
     }
 
+    @Test func theStepsCardOpensWhereThereIsRoomAndTheTrayMovesOnlyWhenThereIsNone() {
+        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 800), steps = CGSize(width: 300, height: 400)
+        func place(_ x: CGFloat, _ bounds: CGRect) -> (tray: CGRect, steps: CGRect) {
+            ShakeShelfDrop.stepsPlace(tray: CGRect(x: x, y: 500, width: 400, height: 280), steps: steps, in: bounds, margin: 20)
+        }
+        // The frames overlap by their margins, so that the glass stands 10 pt apart.
+        let left = place(500, bounds)
+        #expect(left.tray.minX == 500 && left.steps == CGRect(x: 230, y: 380, width: 300, height: 400))
+        let right = place(100, bounds)
+        #expect(right.tray.minX == 100 && right.steps == CGRect(x: 470, y: 380, width: 300, height: 400))
+        // Room on neither side: the tray moves the shorter way, and both are on the screen.
+        let narrow = CGRect(x: 0, y: 0, width: 700, height: 800)
+        let toTheRight = place(200, narrow)
+        #expect(toTheRight.tray.minX == 270 && toTheRight.steps.minX == 0)
+        let toTheLeft = place(60, narrow)
+        #expect(toTheLeft.tray.minX == 30 && toTheLeft.steps.maxX == 700)
+        // Taller than what is left below the tray's top: up, not off the screen.
+        #expect(ShakeShelfDrop.stepsPlace(tray: CGRect(x: 500, y: 20, width: 400, height: 280), steps: steps, in: bounds, margin: 20).steps.minY == 0)
+    }
+
     @Test func shelfHoverHitTestingAndCaptionTrackTargetedTile() {
         let tiles = [
             CGRect(x: 10, y: 32, width: 88, height: 72),

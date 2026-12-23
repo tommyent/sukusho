@@ -167,7 +167,7 @@ struct StageTraySheet: NSViewRepresentable {
         }
 
         /// AppKit hides the pictures it drags, so these stand behind them.
-        private func showAway(_ indexPaths: Set<IndexPath>) {
+        func showAway(_ indexPaths: Set<IndexPath>) {
             away.forEach { $0.removeFromSuperview() }
             away = []
             guard let sheet, let shown else { return }
@@ -285,14 +285,20 @@ final class StageTrayItem: NSCollectionViewItem {
     }
 }
 
-private struct StageTrayCell: View {
+struct StageTrayCell: View {
     let entry: StageTray.Entry
     let isMissing: Bool
     let isFound: Bool
     let isSelected: Bool
     let size: CGSize
     var isAway = false
-    @State private var isHovered = false
+    /// The file under the pointer, by name: the cell can show another one while the pointer rests.
+    @State private var hovered: StageTray.Entry.ID?
+
+    /// The × is for the file the pointer is on, and stays at a missing one.
+    static func showsRemove(on entry: StageTray.Entry.ID, hovered: StageTray.Entry.ID?, isMissing: Bool, isAway: Bool) -> Bool {
+        isMissing || (hovered == entry && !isAway)
+    }
 
     private var name: String { entry.url.lastPathComponent }
 
@@ -309,7 +315,7 @@ private struct StageTrayCell: View {
                 }
                 .opacity(isAway ? 0.45 : 1)
                 .overlay(alignment: .topLeading) {
-                    if (isHovered && !isAway) || isMissing { removeButton.offset(x: -6, y: -6) }
+                    if Self.showsRemove(on: entry.id, hovered: hovered, isMissing: isMissing, isAway: isAway) { removeButton.offset(x: -6, y: -6) }
                 }
             Text(name)
                 .font(DS.TypeScale.label)
@@ -318,9 +324,7 @@ private struct StageTrayCell: View {
                 .truncationMode(.middle)
                 .frame(width: size.width, height: StageTraySheet.nameHeight - DS.Space.xs)
         }
-        .onHover { isHovered = $0 }
-        // The cell shows another file now, and the pointer needn't be on it.
-        .onChange(of: entry.id) { isHovered = false }
+        .onHover { hovered = $0 ? entry.id : nil }
         .help(isMissing ? "\(name) can’t be found" : name)
         .accessibilityElement(children: .ignore)
         .accessibilityHidden(isAway)

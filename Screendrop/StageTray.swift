@@ -193,6 +193,12 @@ final class StageTray {
 
     // MARK: - What Run takes
 
+    static func files(_ count: Int) -> String { count == 1 ? "1 File" : "\(count) Files" }
+
+    /// Run says how many files it takes, the menu how many there are.
+    var runTitle: String { chosen.isEmpty ? "Run" : "Run on \(Self.files(chosen.count))" }
+    var menuTitle: String? { entries.isEmpty ? nil : "Stage Tray (\(Self.files(entries.count)))" }
+
     /// The selected files, or all when none is selected, without the missing ones.
     var chosen: [Entry] {
         entries.filter { (selection.isEmpty || selection.contains($0.id)) && !missing.contains($0.id) }

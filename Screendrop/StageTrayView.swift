@@ -181,13 +181,11 @@ struct StageTrayView: View {
             .help(shelf.showsTraySteps ? "Hide the steps" : "Change the steps")
             .accessibilityLabel("Steps: \(steps.summary)")
 
-            let count = tray.chosen.count
-            GlassCapsuleButton(title: count == 0 ? "Run" : "Run on \(count == 1 ? "1 File" : "\(count) Files")",
-                               height: InspectorMetrics.controlHeight, isProminent: true) {
+            GlassCapsuleButton(title: tray.runTitle, height: InspectorMetrics.controlHeight, isProminent: true) {
                 onRun(steps.pipeline, NSEvent.modifierFlags.contains(.option))
             }
             .keyboardShortcut(.return, modifiers: [])
-            .disabled(count == 0)
+            .disabled(tray.chosen.isEmpty)
         }
         .onChange(of: tray.chosen.map(\.path), initial: true) {
             steps.fit(tray.chosen.map(\.url), offersCloud: shelf.offersCloud, offersGallery: shelf.offersTrayGallery)

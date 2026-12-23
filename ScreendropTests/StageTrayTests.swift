@@ -154,6 +154,43 @@ struct StageTrayTests {
         #expect(await tray.filesToRun().isEmpty)
     }
 
+    @Test func runSaysHowManyFilesItTakesAndTheMenuHowManyThereAre() async throws {
+        let desk = try Desk()
+        defer { desk.remove() }
+        let files = try ["a", "b", "c"].map { try desk.file($0) }
+        let tray = desk.tray()
+        #expect(tray.runTitle == "Run" && tray.menuTitle == nil)
+        await add(files, to: tray)
+        #expect(tray.runTitle == "Run on 3 Files" && tray.menuTitle == "Stage Tray (3 Files)")
+        tray.selection = [tray.entries[0].id, tray.entries[2].id]
+        #expect(tray.runTitle == "Run on 2 Files" && tray.menuTitle == "Stage Tray (3 Files)")
+        // A selected file that is gone isn't one Run takes.
+        try FileManager.default.removeItem(at: files[2])
+        tray.refresh()
+        await wait("the file is missing") { !tray.missing.isEmpty }
+        #expect(tray.runTitle == "Run on 1 File")
+        tray.remove(Set(tray.entries.dropFirst().map(\.id)))
+        #expect(tray.menuTitle == "Stage Tray (1 File)")
+    }
+
+    /// The app it was dragged to may still be copying it, and nothing says when it is done.
+    @Test func aReceivedFileDraggedOutStaysUntilTheNextLaunch() async throws {
+        let desk = try Desk()
+        defer { desk.remove() }
+        let tray = desk.tray()
+        await add([try desk.receivedFile("dragged.pdf", "one"), try desk.receivedFile("other.pdf", "two")], to: tray)
+        let dragged = tray.entries[0].url, other = tray.entries[1].url
+        tray.noteDraggedOut([dragged])
+        tray.clear()
+        // The next removal ends the Undo that held both.
+        await add([try desk.file("own.png")], to: tray)
+        tray.clear()
+        await wait("the other one goes") { !exists(other) }
+        #expect(exists(dragged))
+        desk.tray().deleteLeftovers()
+        await wait("the dragged one goes at the next launch") { !exists(dragged) }
+    }
+
     /// One file on a server that is gone holds up neither the app nor the others.
     @Test func filesAreLookedForOffTheMainActorAndASilentOneIsLeftOut() async throws {
         let desk = try Desk()

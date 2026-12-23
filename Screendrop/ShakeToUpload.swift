@@ -535,16 +535,21 @@ final class ShakeToUpload {
         if let sheet = StageTraySheetView.first(in: root) { panel.makeFirstResponder(sheet) }
     }
 
+    /// Every card of the shelf: used while another app is in front, and sized by its panel.
+    static func cardHost(_ view: some View) -> NSView {
+        let host = ShelfHostingView(rootView: view.environment(\.keepsProminentBlue, true))
+        host.sizingOptions = []
+        return host
+    }
+
     /// `view`, whose panel follows its size as files and choices come and go.
     private func fitting(_ view: some View, in panel: NSPanel) -> NSView {
-        let host = ShelfHostingView(rootView: view
+        let host = Self.cardHost(view
             .onGeometryChange(for: CGSize.self, of: \.size) { [weak self, weak panel] size in
                 // A turn later, never inside the window's own layout pass, where AppKit throws.
                 DispatchQueue.main.async { if let panel { self?.fit(panel, to: size) } }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .environment(\.keepsProminentBlue, true))
-        host.sizingOptions = []
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
         host.frame = CGRect(origin: .zero, size: panel.frame.size)
         host.autoresizingMask = [.width, .height]
         return host
@@ -937,9 +942,8 @@ final class ShakeToUpload {
 
     /// `takesDrops` is for the tiles: the drop view lies over them.
     private func install(_ view: some View, in panel: NSPanel, takesDrops: Bool = false) {
-        let host = ShelfHostingView(rootView: view.environment(\.keepsProminentBlue, true))
         // The panel sets the size and the hosting view follows, as the capture bars do.
-        host.sizingOptions = []
+        let host = Self.cardHost(view)
         guard takesDrops else {
             panel.contentView = host
             return

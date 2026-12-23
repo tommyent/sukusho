@@ -41,6 +41,15 @@ struct DropPipelineTests {
         #expect(!webReady.skipTransparentImages)
     }
 
+    /// The grid's tiles, the steps card and the Library's Pipelines page name the same thing the same way.
+    @Test func aDestinationHasOneNameEverywhere() {
+        #expect(DropPipelineFinish.saveBeside.title == "Save Beside")
+        #expect(DropPipelineFinish.saveToFolder(path: nil).title == "Save Folder")
+        for finish in [DropPipelineFinish.saveBeside, .saveToFolder(path: nil), .copyFiles] {
+            #expect(finish.shortSubtitle == finish.title)
+        }
+    }
+
     @Test func normalizationClearsContradictoryCombinationsAndEmptyNames() throws {
         // Dual output cannot apply to same-format optimize or replace-originals.
         let sameFormat = DropPipeline(name: "   ", format: .same, webPMode: .smaller, keepOptimizedOriginal: true, skipTransparentImages: true, finish: .saveBeside).normalized()

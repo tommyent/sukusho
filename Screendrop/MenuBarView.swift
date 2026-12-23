@@ -113,11 +113,11 @@ struct MenuBarView: View {
                 Divider()
             }
 
-            if !stageTray.entries.isEmpty {
+            if let title = stageTray.menuTitle {
                 Button {
                     ShakeToUpload.shared.openStageTray()
                 } label: {
-                    Label("Stage Tray (\(stageTray.entries.count == 1 ? "1 File" : "\(stageTray.entries.count) Files"))", systemImage: "tray.full")
+                    Label(title, systemImage: "tray.full")
                 }
                 Divider()
             }
