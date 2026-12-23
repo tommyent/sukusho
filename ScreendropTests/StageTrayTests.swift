@@ -169,8 +169,13 @@ struct StageTrayTests {
         tray.refresh()
         await wait("the file is missing") { !tray.missing.isEmpty }
         #expect(tray.runTitle == "Run on 1 File")
+        #expect(tray.found.isDisjoint(with: tray.missing))
         tray.remove(Set(tray.entries.dropFirst().map(\.id)))
         #expect(tray.menuTitle == "Stage Tray (1 File)")
+        #expect(tray.missing.isEmpty)
+        #expect(tray.found == [tray.entries[0].id])
+        tray.undo()
+        #expect(tray.missing == [tray.entries[2].id])
     }
 
     /// The app it was dragged to may still be copying it, and nothing says when it is done.

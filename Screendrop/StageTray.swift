@@ -36,12 +36,12 @@ final class StageTray {
     private(set) var entries: [Entry] = []
     /// The entries whose file couldn't be found when it was last looked for.
     private(set) var missing: Set<Entry.ID> = []
-    /// The entries whose file answered since launch. A picture is read only then, so that a file on a server that is
+    /// The entries whose file answered at the last check. A picture is read only then, so that a file on a server that is
     /// gone doesn't hold up the others'.
     private(set) var found: Set<Entry.ID> = []
     var selection: Set<Entry.ID> = []
     /// What ⌘Z brings back: the last removal, each entry with the place it had.
-    private var lastRemoved: [(index: Int, entry: Entry)] = []
+    private var lastRemoved: [(index: Int, entry: Entry, wasMissing: Bool)] = []
     var canUndo: Bool { !lastRemoved.isEmpty }
 
     /// Whether a run still reads a received file, which then stays until it is done.
@@ -146,7 +146,9 @@ final class StageTray {
 
     /// Takes entries off the list; the files on disk stay.
     func remove(_ ids: Set<Entry.ID>) {
-        let removed = entries.enumerated().filter { ids.contains($0.element.id) }.map { (index: $0.offset, entry: $0.element) }
+        let removed = entries.enumerated().filter { ids.contains($0.element.id) }.map {
+            (index: $0.offset, entry: $0.element, wasMissing: missing.contains($0.element.id))
+        }
         guard !removed.isEmpty else { return }
         // A drop can reclaim a received copy that Undo was holding.
         leaving += lastRemoved.map(\.entry.url).filter { file in
@@ -154,6 +156,8 @@ final class StageTray {
         }
         lastRemoved = removed
         entries.removeAll { ids.contains($0.id) }
+        missing.subtract(ids)
+        found.subtract(ids)
         selection.subtract(ids)
         save()
         deleteLeaving()
@@ -164,8 +168,9 @@ final class StageTray {
     /// Brings back the last removal or Clear.
     func undo() {
         guard canUndo else { return }
-        for (index, entry) in lastRemoved where !entries.contains(where: { $0.path == entry.path }) {
+        for (index, entry, wasMissing) in lastRemoved where !entries.contains(where: { $0.path == entry.path }) {
             entries.insert(entry, at: min(index, entries.count))
+            if wasMissing { missing.insert(entry.id) }
         }
         lastRemoved = []
         save()
@@ -185,6 +190,7 @@ final class StageTray {
         missing.remove(entry.id)
         if let existing = entries.first(where: { $0.id != entry.id && $0.path == entry.path }) {
             entries.remove(at: index)
+            found.remove(entry.id)
             if selection.remove(entry.id) != nil { selection.insert(existing.id) }
         } else {
             entries[index] = entry
@@ -225,6 +231,7 @@ final class StageTray {
                 guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
                 guard entries[index].path == entry.path else { return refresh() }
                 guard let found else {
+                    self.found.remove(entry.id)
                     missing.insert(entry.id)
                     return
                 }
