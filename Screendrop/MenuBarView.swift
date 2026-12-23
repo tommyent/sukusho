@@ -91,6 +91,7 @@ struct MenuBarView: View {
     @State private var historyStore = ScreenshotHistoryStore.shared
     @State private var projectStore = RecordingProjectStore.shared
     @State private var dropZone = DropZoneCoordinator.shared
+    @State private var stageTray = StageTray.shared
 
     var body: some View {
         // Shortcuts change in Settings; this re-reads them.
@@ -108,6 +109,15 @@ struct MenuBarView: View {
                     } else {
                         Label("Drop Zone: \(run.pipeline.name)", systemImage: "tray.and.arrow.down")
                     }
+                }
+                Divider()
+            }
+
+            if !stageTray.entries.isEmpty {
+                Button {
+                    ShakeToUpload.shared.openStageTray()
+                } label: {
+                    Label("Stage Tray (\(stageTray.entries.count == 1 ? "1 File" : "\(stageTray.entries.count) Files"))", systemImage: "tray.full")
                 }
                 Divider()
             }

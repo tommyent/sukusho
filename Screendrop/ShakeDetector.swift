@@ -123,6 +123,25 @@ nonisolated enum ShakeShelfDrop {
         return bounds.insetBy(dx: inset, dy: inset)
     }
 
+    /// Where the steps card opens beside the tray: to the left, else to the right. With room on neither side the tray
+    /// moves over, as far as it has to. Frames have `margin` around the glass on every side; the cards stand 10 pt apart.
+    static func stepsPlace(tray: CGRect, steps: CGSize, in bounds: CGRect, margin: CGFloat) -> (tray: CGRect, steps: CGRect) {
+        let overlap = 2 * margin - 10
+        var tray = tray
+        var x = tray.minX + overlap - steps.width
+        if x < bounds.minX {
+            x = tray.maxX - overlap
+            if x + steps.width > bounds.maxX {
+                // Whichever side needs the shorter move.
+                let right = bounds.minX - (tray.minX + overlap - steps.width), left = x + steps.width - bounds.maxX
+                tray.origin.x += right <= left ? right : -left
+                x = right <= left ? bounds.minX : tray.maxX - overlap
+            }
+        }
+        let y = max(tray.maxY - steps.height, bounds.minY)
+        return (tray, CGRect(x: x, y: y, width: steps.width, height: steps.height))
+    }
+
     /// Drag operation reported while a file drag is inside the shelf's visible pill.
     /// Over a tile: `.copy` (showing the `+` badge) when the source allows it, else `.generic` or whatever the source allows.
     /// Over the pill's inset, tile gaps, or caption: still a non-empty operation (`.generic`, no `+` badge) so macOS keeps

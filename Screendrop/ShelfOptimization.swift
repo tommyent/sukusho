@@ -171,13 +171,13 @@ final class ShelfOptimization {
 
     /// A small picture of the file for its row, read off the main actor; nil when it isn't an image or
     /// can't be read.
-    nonisolated static func thumbnail(of url: URL) async -> CGImage? {
+    nonisolated static func thumbnail(of url: URL, maxPixelSize: Int = 120) async -> CGImage? {
         await reading {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
             return CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 120,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
             ] as CFDictionary)
         }
     }

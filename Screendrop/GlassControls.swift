@@ -75,6 +75,12 @@ private func glassForeground(isInked: Bool, tint: Color?, isEnabled: Bool) -> Co
     return isEnabled ? Palette.label : Palette.disabledLabel
 }
 
+extension EnvironmentValues {
+    /// Glass drops its tint in a window that isn't active, which leaves a prominent button white on pale. Set on cards
+    /// that are used while another app is in front, whose prominent button stays blue.
+    @Entry var keepsProminentBlue = false
+}
+
 // MARK: - Buttons
 
 /// A round glass icon button. `isOn` inks it solid, for the selected tool in
@@ -124,11 +130,16 @@ struct GlassCapsuleButton: View {
     var tint: Color? = nil
     /// Set true for buttons floating directly over the workspace picture.
     var matchesFloatingChrome = false
+    /// Takes the width its row has left.
+    var fillsWidth = false
     let action: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.keepsProminentBlue) private var keepsProminentBlue
 
     var body: some View {
+        let isFilled = isProminent && tint == nil && isEnabled && keepsProminentBlue && !appearsActive
         Button(action: action) {
             HStack(spacing: 6) {
                 if let systemImage {
@@ -144,12 +155,14 @@ struct GlassCapsuleButton: View {
             }
             .foregroundStyle(glassForeground(isInked: isProminent, tint: tint, isEnabled: isEnabled))
             .padding(.horizontal, height < 28 ? 11 : 13)
+            .frame(maxWidth: fillsWidth ? .infinity : nil)
             .frame(height: height)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .floatingGlassShade(in: Capsule(), shown: matchesFloatingChrome && !isProminent && tint == nil)
-        .glassEffect(.screendrop(isInked: isProminent, tint: tint, isEnabled: isEnabled), in: .capsule)
+        .background { if isFilled { Capsule().fill(Palette.accent) } }
+        .glassEffect(isFilled ? .identity : .screendrop(isInked: isProminent, tint: tint, isEnabled: isEnabled), in: .capsule)
     }
 }
 

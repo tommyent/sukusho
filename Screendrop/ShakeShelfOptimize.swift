@@ -50,9 +50,9 @@ extension ShelfOptimization.Format {
 }
 
 struct ShakeShelfHolding: View {
-    static let width: CGFloat = 340
-    private static let rowHeight: CGFloat = 40
-    private static let visibleRows = 6
+    static let width = StageTrayView.width
+    private static let pictureSize = CGSize(width: 82, height: 62)
+    private static let rowHeight = pictureSize.height + 34
 
     let model: ShelfOptimization
     let offersCloud: Bool
@@ -67,23 +67,34 @@ struct ShakeShelfHolding: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.ml) {
             header
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, row in
-                        if index > 0 { Divider() }
-                        ShelfRow(row: row, isCurrent: model.currentIndex == index, isWaiting: model.isWorking)
-                            .frame(height: Self.rowHeight)
-                    }
-                }
+            if model.rows.count == 1 {
+                ShelfSingleResult(row: model.rows[0], isCurrent: model.currentIndex == 0, isWaiting: model.isWorking)
+            } else {
+                results
             }
-            .frame(height: CGFloat(min(model.rows.count, Self.visibleRows)) * Self.rowHeight)
-            .scrollBounceBehavior(.basedOnSize)
             buttons
         }
         .padding(DS.Space.l)
         .frame(width: Self.width)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
+        .shelfCardGlass()
         .padding(DS.Space.l)
+    }
+
+    /// Four to a row; three rows, and then half of the next picture to say there are more.
+    private var results: some View {
+        let rows = (model.rows.count + 3) / 4
+        let gap = DS.Space.ml
+        return ScrollView {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(Self.pictureSize.width), spacing: DS.Space.m), count: 4), spacing: gap) {
+                ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, row in
+                    ShelfResultCell(row: row, isCurrent: model.currentIndex == index, isWaiting: model.isWorking, size: Self.pictureSize)
+                        .frame(height: Self.rowHeight, alignment: .top)
+                }
+            }
+        }
+        .frame(height: rows > 3 ? 3 * (Self.rowHeight + gap) + Self.pictureSize.height / 2
+            : CGFloat(rows) * Self.rowHeight + CGFloat(rows - 1) * gap)
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private var header: some View {
@@ -134,72 +145,59 @@ struct ShakeShelfHolding: View {
     }
 
     private var buttons: some View {
-        HStack(spacing: DS.Space.s) {
-            // A choice is on only when it has something to work with: Save and Replace need a smaller file
-            // (Save takes a received one as it is), and Copy, Share and Upload need a file Sukusho could read.
-            Button {
-                let event = NSApp.currentEvent
-                let askWhere = ShakeShelfFiles.wantsFolderPicker(eventType: event?.type, modifiers: event?.modifierFlags ?? [])
-                finish(.save(replacing: false, askWhere: askWhere))
-            } label: {
-                Image(systemName: "square.and.arrow.down")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(maxWidth: .infinity, minHeight: 22)
-            }
-            .buttonStyle(.borderedProminent)
-            .accessibilityLabel("Save")
-            .accessibilityAction(named: "Save to Folder…") {
-                guard !model.isWorking, !model.isFinishing, model.canSave else { return }
-                finish(.save(replacing: false, askWhere: true))
-            }
-            .disabled(!model.canSave)
-            .help("\(model.goesToSaveFolder ? "Save beside originals, or in your save folder where that isn’t possible" : "Save beside originals") (⌥-click or ⇧⌘S to choose folder)")
-
-            actionButton("doc.on.doc", label: "Copy", help: "Copy", disabled: !model.canHandOver) {
-                finish(.copy)
-            }
-
-            if offersCloud {
-                actionButton("square.and.arrow.up", label: "Share", help: "Share with Share Options…", disabled: !model.canHandOver) {
-                    finish(.share)
+        VStack(alignment: .leading, spacing: DS.Space.s) {
+            HStack(spacing: DS.Space.s) {
+                // A choice is on only when it has something to work with: Save and Replace need a smaller file
+                // (Save takes a received one as it is), and Copy, Share and Upload need a file Sukusho could read.
+                button("Save", "square.and.arrow.down", isProminent: true) {
+                    let event = NSApp.currentEvent
+                    let askWhere = ShakeShelfFiles.wantsFolderPicker(eventType: event?.type, modifiers: event?.modifierFlags ?? [])
+                    finish(.save(replacing: false, askWhere: askWhere))
                 }
-                actionButton("icloud.and.arrow.up", label: "Upload Now", help: "Upload Now", disabled: !model.canHandOver) {
-                    finish(.upload)
+                .accessibilityAction(named: "Save to Folder…") {
+                    guard !model.isWorking, !model.isFinishing, model.canSave else { return }
+                    finish(.save(replacing: false, askWhere: true))
+                }
+                .disabled(!model.canSave)
+                .help("\(model.goesToSaveFolder ? "Save beside the originals, or in your save folder where that isn’t possible" : "Save beside the originals") (⌥-click or ⇧⌘S to choose a folder)")
+
+                Group {
+                    button("Copy", "doc.on.doc") { finish(.copy) }
+                    if offersCloud {
+                        button("Share…", "square.and.arrow.up") { finish(.share) }
+                        button("Upload Now", "icloud.and.arrow.up") { finish(.upload) }
+                    }
+                }
+                .disabled(!model.canHandOver)
+                // Set apart: at the far end where Cloud's buttons leave room, else on a row of its own.
+                if !offersCloud, !model.goesToSaveFolder {
+                    replaceButton.padding(.leading, DS.Space.m)
                 }
             }
-
-            if !model.goesToSaveFolder {
-                actionButton("arrow.left.arrow.right", label: "Replace Originals", help: "Replace originals (originals go to Trash)", disabled: !model.canReplace) {
-                    finish(.save(replacing: true))
+            if offersCloud, !model.goesToSaveFolder || offersGallery {
+                HStack(spacing: DS.Space.s) {
+                    if !model.goesToSaveFolder { replaceButton }
+                    if offersGallery {
+                        button("Gallery…", "square.grid.2x2") { finish(.gallery) }
+                            .disabled(!model.canHandOver)
+                    }
                 }
             }
-
-            if offersGallery {
-                Menu {
-                    Button("Gallery…") { finish(.gallery) }.disabled(!model.canHandOver)
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 13, weight: .medium))
-                        .frame(width: 22, height: 22)
-                }
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("More")
-                .accessibilityLabel("More")
-            }
+            Text(model.goesToSaveFolder ? "Save keeps the originals." : "Save keeps the originals. Replace moves them to the Trash.")
+                .font(DS.TypeScale.label)
+                .foregroundStyle(Palette.secondaryLabel)
         }
         .disabled(model.isWorking || model.isFinishing)
     }
 
-    private func actionButton(_ symbol: String, label: String, help: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
-                .frame(width: 24, height: 22)
-        }
-        .disabled(disabled)
-        .help(help)
-        .accessibilityLabel(label)
+    private var replaceButton: some View {
+        button("Replace Originals", "arrow.left.arrow.right") { finish(.save(replacing: true)) }
+            .disabled(!model.canReplace)
+    }
+
+    private func button(_ title: String, _ symbol: String, isProminent: Bool = false, action: @escaping () -> Void) -> some View {
+        GlassCapsuleButton(title: title, systemImage: symbol, height: GlassMetrics.compactHeight, isProminent: isProminent,
+                           fillsWidth: isProminent, action: action)
     }
 }
 
@@ -235,80 +233,124 @@ struct ShakeShelfReceiving: View {
         .controlSize(.small)
         .padding(DS.Space.l)
         .frame(width: ShakeShelfHolding.width)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
+        .shelfCardGlass()
         .padding(DS.Space.l)
     }
 }
 
-private struct ShelfRow: View {
+/// One of several files: its picture, its name and what came of it.
+private struct ShelfResultCell: View {
+    let row: ShelfOptimization.Row
+    let isCurrent: Bool
+    let isWaiting: Bool
+    let size: CGSize
+
+    var body: some View {
+        VStack(spacing: 1) {
+            ShelfPicture(url: row.file, size: size)
+                .overlay { if isCurrent { ProgressView().controlSize(.small) } }
+                .padding(.bottom, DS.Space.xxs)
+            Text(row.file.lastPathComponent)
+                .font(DS.TypeScale.label)
+                .foregroundStyle(Palette.label)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            let result = ShelfRow(row: row, isWaiting: isWaiting)
+            Text(isCurrent ? " " : result.short)
+                .font(result.isNew ? DS.TypeScale.labelSemibold : DS.TypeScale.label)
+                .foregroundStyle(result.isNew ? Palette.label : Palette.secondaryLabel)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .help(result.detail)
+        }
+        .frame(width: size.width)
+        .opacity(!row.isSettled && isWaiting && !isCurrent ? 0.55 : 1)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(result.detail)
+    }
+
+    private var result: ShelfRow { ShelfRow(row: row, isWaiting: isWaiting) }
+}
+
+/// The only file: a large picture, and the words beside it.
+private struct ShelfSingleResult: View {
     let row: ShelfOptimization.Row
     let isCurrent: Bool
     let isWaiting: Bool
 
     var body: some View {
-        HStack(spacing: DS.Space.ml) {
-            ShelfThumbnail(url: row.file)
-            VStack(alignment: .leading, spacing: 1) {
+        let result = ShelfRow(row: row, isWaiting: isWaiting)
+        HStack(spacing: DS.Space.l) {
+            ShelfPicture(url: row.file, size: CGSize(width: 172, height: 128))
+            VStack(alignment: .leading, spacing: DS.Space.xs) {
                 Text(row.file.lastPathComponent)
-                    .font(DS.TypeScale.secondary.weight(.medium))
+                    .font(DS.TypeScale.body.weight(.semibold))
                     .foregroundStyle(Palette.label)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .truncationMode(.middle)
-                Text(sizes)
-                    .font(DS.TypeScale.caption)
+                Text(result.detail)
+                    .font(DS.TypeScale.label)
                     .foregroundStyle(Palette.secondaryLabel)
                     .monospacedDigit()
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
+                if isCurrent {
+                    ProgressView().controlSize(.small)
+                } else if result.isNew {
+                    Text(result.short)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(Palette.success)
+                        .monospacedDigit()
+                }
             }
-            Spacer(minLength: DS.Space.s)
-            status
+            Spacer(minLength: 0)
         }
-        .opacity(!row.isSettled && isWaiting && !isCurrent ? 0.55 : 1)
         .accessibilityElement(children: .combine)
     }
+}
 
-    private var isNew: Bool { row.result?.outcome == .optimized || row.result?.outcome == .converted }
+/// What a file's result reads as: in a word under a small picture, and in full.
+private struct ShelfRow {
+    let row: ShelfOptimization.Row
+    let isWaiting: Bool
 
-    private var sizes: String {
-        if let larger = row.largerFormat { return larger.largerNote }
-        // Not read yet, or not readable.
-        guard let result = row.result, isNew else { return row.bytes > 0 ? Self.size(row.bytes) : "—" }
-        return "\(Self.size(result.originalByteCount)) → \(Self.size(result.resultByteCount))"
+    var isNew: Bool {
+        row.savedTo == nil && row.largerFormat == nil && (row.result?.outcome == .optimized || row.result?.outcome == .converted)
     }
 
-    @ViewBuilder private var status: some View {
-        if row.savedTo != nil {
-            note("Saved")
-        } else if row.largerFormat != nil {
-            if row.bytes > 0 { note(Self.size(row.bytes)).monospacedDigit() }
-        } else {
-            switch row.result?.outcome {
-            case nil where isCurrent:
-                ProgressView().controlSize(.small)
-            case nil:
-                note(isWaiting ? "Waiting" : "Not optimized")
-            case .optimized, .converted:
-                let change = Self.change(from: row.result?.originalByteCount ?? 0, to: row.result?.resultByteCount ?? 0)
-                Text(change)
-                    .font(DS.TypeScale.secondary.weight(.semibold))
-                    .foregroundStyle(Palette.success)
-                    .monospacedDigit()
-            case .alreadyOptimized:
-                note("Already optimized")
-            case .timedOut:
-                note("Not optimized")
-            case .failed(let reason):
-                // Anything that isn't a picture goes on as it is, which is no failure. A file macOS won't let
-                // Sukusho open, such as one in a folder the person said no for, says so.
-                note(reason == ImageOptimizer.unreadableReason ? "Couldn’t read the file"
-                    : reason == ImageOptimizer.animatedReason ? "Animated, not converted"
-                    : reason.contains("isn't an image") ? "Not an image" : "Couldn’t optimize").help(reason)
-            }
+    var short: String {
+        if row.savedTo != nil { return "Saved" }
+        if row.largerFormat != nil { return "Kept original" }
+        return switch row.result?.outcome {
+        case nil: isWaiting ? "Waiting" : "Not optimized"
+        case .optimized, .converted: Self.change(from: row.result?.originalByteCount ?? 0, to: row.result?.resultByteCount ?? 0)
+        case .alreadyOptimized: "Already small"
+        case .timedOut: "Not optimized"
+        case .failed(let reason):
+            // Anything that isn't a picture goes on as it is, which is no failure. A file macOS won't let
+            // Sukusho open, such as one in a folder the person said no for, says so.
+            reason == ImageOptimizer.unreadableReason ? "Couldn’t read" : reason == ImageOptimizer.animatedReason ? "Animated"
+                : reason.contains("isn't an image") ? "Not an image" : "Not optimized"
         }
     }
 
-    private func note(_ text: String) -> some View {
-        Text(text).font(DS.TypeScale.secondary).foregroundStyle(Palette.secondaryLabel)
+    var detail: String {
+        if let larger = row.largerFormat { return larger.largerNote }
+        let size = row.bytes > 0 ? Self.size(row.bytes) : ""
+        let note: String
+        switch row.result?.outcome {
+        case .optimized, .converted:
+            let sizes = "\(Self.size(row.result?.originalByteCount ?? 0)) → \(Self.size(row.result?.resultByteCount ?? 0))"
+            return row.savedTo == nil ? sizes : "Saved · \(sizes)"
+        case nil: note = row.savedTo != nil ? "Saved" : isWaiting ? "" : "Not optimized"
+        case .alreadyOptimized: note = "Already optimized"
+        case .timedOut: note = "Not optimized"
+        case .failed(let reason):
+            note = reason == ImageOptimizer.unreadableReason ? "Couldn’t read the file"
+                : reason == ImageOptimizer.animatedReason ? "Animated, not converted"
+                : reason.contains("isn't an image") ? "Not an image" : "Couldn’t optimize: \(reason)"
+        }
+        return [size, note].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     static func size(_ bytes: Int64) -> String {
@@ -320,25 +362,5 @@ private struct ShelfRow: View {
         guard original > 0 else { return "" }
         let percent = Int((Double(result - original) / Double(original) * 100).rounded())
         return percent > 0 ? "+\(percent)%" : "−\(-percent)%"
-    }
-}
-
-private struct ShelfThumbnail: View {
-    let url: URL
-    @State private var image: CGImage?
-
-    var body: some View {
-        Group {
-            if let image {
-                Image(decorative: image, scale: 2).resizable().aspectRatio(contentMode: .fill)
-            } else {
-                Image(systemName: "doc").foregroundStyle(Palette.secondaryLabel)
-            }
-        }
-        .frame(width: 38, height: 27)
-        .clipShape(.rect(cornerRadius: 5))
-        // Read off the main actor (ShelfOptimization.thumbnail): the file may be behind a macOS prompt.
-        .task { image = await ShelfOptimization.thumbnail(of: url) }
-        .accessibilityHidden(true)
     }
 }

@@ -33,15 +33,20 @@ final class QuickLookPreviewPresenter: NSObject, QLPreviewPanelDataSource, QLPre
     private var sourceURLs: [URL] = []
     private weak var libraryWindow: NSWindow?
 
+    /// The panel's own level, while it is raised above the Stage Tray.
+    private var usualLevel: NSWindow.Level?
+
     /// Where a preview came from: the Library's selection, which it follows; the floating preview stack, which it
-    /// tucks away; or on its own, as the command palette's Recent Captures opens it, following nothing.
+    /// tucks away; the Stage Tray, which it opens above; or on its own, as the command palette's Recent Captures opens it, following nothing.
     enum Origin {
-        case library, previewStack, standalone
+        case library, previewStack, stageTray, standalone
 
         var followsLibrary: Bool { self == .library }
         var collapsesPreviewStack: Bool { self == .previewStack }
         /// Takes the keyboard, so its arrows are its own; the Library's leaves the Library its keys.
         var takesKey: Bool { self != .library }
+        /// These float over other apps, with Sukusho behind them.
+        var activates: Bool { self == .previewStack || self == .stageTray }
     }
 
     static func toggleLibrarySelection(_ urls: [URL]) {
@@ -61,6 +66,10 @@ final class QuickLookPreviewPresenter: NSObject, QLPreviewPanelDataSource, QLPre
     /// One file on its own: the Library's selection doesn't replace it, and it takes the keyboard.
     static func show(standalone url: URL) {
         shared.show(urls: [url], origin: .standalone)
+    }
+
+    static func show(stageTray urls: [URL]) {
+        shared.show(urls: urls, origin: .stageTray)
     }
 
     /// Several files, stepped through with the arrow keys as in Finder.
@@ -145,7 +154,13 @@ final class QuickLookPreviewPresenter: NSObject, QLPreviewPanelDataSource, QLPre
         // Activate the app *before* presenting the panel so macOS considers
         // it the frontmost process. Without this, the QuickLook window opens
         // unfocused and videos won't autoplay until manually clicked.
-        if collapsingPreviewStack, !keepingFocus { NSApp.activate() }
+        if origin.activates, !keepingFocus { NSApp.activate() }
+
+        restoreLevel()
+        if origin == .stageTray {
+            usualLevel = panel.level
+            panel.level = NSWindow.Level(NSWindow.Level.statusBar.rawValue + 1)
+        }
 
         panel.dataSource = self
         panel.delegate = self
@@ -194,6 +209,7 @@ final class QuickLookPreviewPresenter: NSObject, QLPreviewPanelDataSource, QLPre
 
         panel.orderOut(nil)
         previewURLs = []
+        leaveStageTray()
         restorePreviewStack()
     }
 
@@ -205,7 +221,21 @@ final class QuickLookPreviewPresenter: NSObject, QLPreviewPanelDataSource, QLPre
         previewURLs = []
         sourceURLs = []
         openedFromLibrary = false
+        leaveStageTray()
         restorePreviewStack()
+    }
+
+    private func restoreLevel() {
+        guard let usualLevel else { return }
+        QLPreviewPanel.shared()?.level = usualLevel
+        self.usualLevel = nil
+    }
+
+    private func leaveStageTray() {
+        guard usualLevel != nil else { return }
+        restoreLevel()
+        // Once the panel has given the keys up.
+        DispatchQueue.main.async { ShakeToUpload.shared.takeKeysBack() }
     }
 
     nonisolated func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {

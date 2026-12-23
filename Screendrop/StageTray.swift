@@ -20,6 +20,8 @@ final class StageTray {
         var path: String
         /// Finds the file again once it was moved or renamed.
         var bookmark: Data?
+        /// The file's size when it was last looked at.
+        var bytes: Int64?
         var url: URL { URL(fileURLWithPath: path, isDirectory: false) }
     }
 
@@ -34,6 +36,9 @@ final class StageTray {
     private(set) var entries: [Entry] = []
     /// The entries whose file couldn't be found when it was last looked for.
     private(set) var missing: Set<Entry.ID> = []
+    /// The entries whose file answered since launch. A picture is read only then, so that a file on a server that is
+    /// gone doesn't hold up the others'.
+    private(set) var found: Set<Entry.ID> = []
     var selection: Set<Entry.ID> = []
     /// What ⌘Z brings back: the last removal, each entry with the place it had.
     private var lastRemoved: [(index: Int, entry: Entry)] = []
@@ -41,6 +46,9 @@ final class StageTray {
 
     /// Whether a run still reads a received file, which then stays until it is done.
     @ObservationIgnored var isInUse: (URL) -> Bool = { _ in false }
+    /// Received files dragged out: the app they went to may still be copying them, and nothing says when it is done.
+    /// They stay until the next launch.
+    @ObservationIgnored private var draggedOut: Set<String> = []
     /// Received files removed for good, not deleted yet.
     @ObservationIgnored private var leaving: [URL] = []
     /// Entries being looked for now.
@@ -215,6 +223,7 @@ final class StageTray {
                     return
                 }
                 missing.remove(entry.id)
+                self.found.insert(entry.id)
                 guard found != entries[index] else { return }
                 moved(index, to: found)
                 save()
@@ -228,13 +237,15 @@ final class StageTray {
         if isThere(entry.url) {
             var entry = entry
             entry.bookmark = (try? entry.url.bookmarkData()) ?? entry.bookmark
+            entry.bytes = ScreendropStorage.fileMetadata(at: entry.url)?.size
             return entry
         }
         var isStale = false
         guard let bookmark = entry.bookmark,
               let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting], bookmarkDataIsStale: &isStale),
               isThere(url) else { return nil }
-        return Entry(id: entry.id, path: url.path, bookmark: (try? url.bookmarkData()) ?? bookmark)
+        return Entry(id: entry.id, path: url.path, bookmark: (try? url.bookmarkData()) ?? bookmark,
+                     bytes: ScreendropStorage.fileMetadata(at: url)?.size)
     }
 
     private nonisolated static func isThere(_ url: URL) -> Bool {
@@ -256,9 +267,11 @@ final class StageTray {
         }
     }
 
-    /// Deletes the received files removed for good, but none that a run still reads. Call it again when a run goes.
+    func noteDraggedOut(_ files: [URL]) { draggedOut.formUnion(files.map(\.path)) }
+
+    /// Deletes the received files removed for good, but none that a run or a drag out may still read. Call it again when a run goes.
     func deleteLeaving() {
-        let files = leaving.filter { !isInUse($0) }
+        let files = leaving.filter { !isInUse($0) && !draggedOut.contains($0.path) }
         guard !files.isEmpty else { return }
         leaving.removeAll(where: files.contains)
         Self.ownFiles.async { [receivedRoot] in ShelfReceivedFiles.discard(files, root: receivedRoot) }

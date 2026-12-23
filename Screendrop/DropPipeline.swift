@@ -139,11 +139,11 @@ nonisolated enum DropPipelineFinish: Codable, Hashable, Sendable {
 
     var shortSubtitle: String {
         switch self {
-        case .saveBeside: "Save beside"
-        case .saveToFolder: "Save folder"
+        case .saveBeside: "Save Beside"
+        case .saveToFolder: "Save Folder"
         case .replaceOriginals: "Replace"
-        case .copyFiles: "Copy files"
-        case .uploadNow: "Copy links"
+        case .copyFiles: "Copy Files"
+        case .uploadNow: "Copy Links"
         case .shareOptions: "Share…"
         case .gallery: "Gallery…"
         }

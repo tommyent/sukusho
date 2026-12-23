@@ -90,6 +90,12 @@ final class ShakeToUpload {
 
     /// Whether a file drag is over the open Stage Tray.
     fileprivate(set) var isDragOverTray = false
+    fileprivate(set) var trayDragCount = 0
+    /// Drops on the open tray whose promised files are still on their way.
+    private(set) var trayReceipts: [ShelfReceipt] = []
+    private(set) var showsTraySteps = false
+    @ObservationIgnored fileprivate private(set) var showsTray = false
+    @ObservationIgnored private var stepsPanel: NSPanel?
 
     /// Whether the drop panel is currently visible (used by `MenuBarDropMonitor`).
     var isPanelOpen: Bool { panel != nil }
@@ -186,11 +192,18 @@ final class ShakeToUpload {
     // MARK: - Shelf
 
     /// The sharing tiles need Cloud set up and no upload still running; Optimize and WebP are always there.
-    private var offersCloud: Bool {
+    var offersCloud: Bool {
         CloudUploader.shared.isConfigured && CloudLibraryModel.shared.fileUploads == nil
     }
 
+    var offersTrayGallery: Bool {
+        offersCloud && ShakeShelfFiles.canShareGallery(StageTray.shared.chosen.map(\.url),
+                                                       workerSupportsGalleries: CloudLibraryModel.shared.supportsGalleries)
+    }
+
     private func showShelf() {
+        // The tile shows what the tray holds.
+        StageTray.shared.refresh()
         presentShelf(menuBarAnchor: nil)
     }
 
@@ -208,17 +221,7 @@ final class ShakeToUpload {
         if let existing = panel {
             targetPanel = existing
         } else {
-            let made = ShakeShelfPanel(contentRect: CGRect(x: 0, y: 0, width: 380, height: 240),
-                                       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            made.isOpaque = false
-            made.backgroundColor = .clear
-            made.hasShadow = false
-            made.ignoresMouseEvents = false
-            made.hidesOnDeactivate = false
-            made.isReleasedWhenClosed = false
-            made.level = .statusBar
-            made.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            PreviewWindowCaptureExclusion.shared.register(window: made)
+            let made = Self.makePanel(CGRect(x: 0, y: 0, width: 380, height: 240))
             panel = made
             targetPanel = made
         }
@@ -272,8 +275,8 @@ final class ShakeToUpload {
         default: break
         }
         #endif
-        let tileCenter = CGPoint(x: ShakeShelfView.margin + ShakeShelfView.inset + ShakeShelfView.tileSize.width / 2,
-                                 y: ShakeShelfView.margin + ShakeShelfView.inset + 18 + ShakeShelfView.tileSize.height / 2)
+        let tileCenter = CGPoint(x: ShakeShelfView.margin + ShakeShelfView.inset + ShakeShelfView.tileWidth(of: tiles.count) / 2,
+                                 y: ShakeShelfView.margin + ShakeShelfView.inset + 24 + ShakeShelfView.tileHeight / 2)
         var origin = CGPoint(x: pointer.x - tileCenter.x, y: pointer.y - (size.height - tileCenter.y))
         let screen = (NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main)?.visibleFrame
         if let anchor = menuBarAnchor {
@@ -458,7 +461,9 @@ final class ShakeToUpload {
 
     /// A drop on the open Stage Tray. Its files are taken even when the tray is closed before they have all come.
     fileprivate func addToTray(_ receipt: ShelfReceipt) {
+        trayReceipts.append(receipt)
         receipt.whenDone {
+            self.trayReceipts.removeAll { $0 === receipt }
             Task {
                 if let note = receipt.failureNote {
                     CaptureTextFeedbackPresenter.shared.showDone(note.title, detail: note.detail, symbol: "exclamationmark.triangle", displayID: Self.display)
@@ -471,39 +476,147 @@ final class ShakeToUpload {
         }
     }
 
+    /// Opens the tray under the menu bar icon, from its menu.
+    func openStageTray() {
+        // A choice on the list after Optimize is still working with its files.
+        guard holding?.isFinishing != true else { return }
+        if panel != nil, !showsTray { escape() }
+        let top = MenuBarDropMonitor.resultAnchor.map { CGPoint(x: $0.midX, y: $0.minY + ShakeShelfView.margin - 4) } ?? Self.pointer
+        let panel = self.panel ?? Self.makePanel(CGRect(x: top.x - 200, y: top.y, width: 400, height: 0))
+        self.panel = panel
+        showStageTray()
+        panel.orderFrontRegardless()
+        panel.makeKey()
+    }
+
     private func showStageTray() {
         guard let panel else { return }
         stopWatchingDrag()
         showsShelf = false
         showsPipelineRun = false
+        showsTray = true
         targeted = nil
-        let view = DropStageTrayView(
-            tray: StageTray.shared,
-            offersCloud: offersCloud,
-            workerSupportsGalleries: CloudLibraryModel.shared.supportsGalleries,
-            onRun: { [weak self, weak panel] pipeline, optionHeld in
-                Task {
-                    let files = await StageTray.shared.filesToRun()
-                    // Closed meanwhile, or another shelf by now.
-                    guard let self, let panel, self.panel === panel, !files.isEmpty else { return }
-                    self.runPipeline(files, pipeline: pipeline, optionHeld: optionHeld)
+        let tray = StageTray.shared
+        tray.refresh()
+        let view = StageTrayView { [weak self, weak panel] pipeline, optionHeld in
+            Task {
+                let files = await tray.filesToRun()
+                // Closed meanwhile, or another shelf by now.
+                guard let self, let panel, self.panel === panel, self.showsTray, !files.isEmpty else { return }
+                if StageTraySteps.shared.saveAsPreset {
+                    DropPipelineStore.shared.add(pipeline)
+                    StageTraySteps.shared.saveAsPreset = false
+                    StageTraySteps.shared.presetName = ""
                 }
-            },
-            onCancel: { [weak self] in self?.dismiss() }
-        )
-        StageTray.shared.refresh()
-        let size = NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 2000, height: 2000))
-        let top = CGPoint(x: panel.frame.midX, y: panel.frame.maxY)
-        install(view, in: panel)
-        if let host = panel.contentView {
-            let drops = StageTrayDropView(frame: host.frame)
-            host.autoresizingMask = [.width, .height]
-            panel.contentView = drops
-            drops.addSubview(host)
+                self.closeTraySteps()
+                self.showsTray = false
+                self.runPipeline(files, pipeline: pipeline, optionHeld: optionHeld)
+            }
         }
-        panel.setFrame(Self.onScreen(CGRect(x: top.x - size.width / 2, y: top.y - size.height, width: size.width, height: size.height),
-                                     near: top), display: true)
+        let drops = StageTrayDropView(frame: CGRect(origin: .zero, size: panel.frame.size))
+        drops.hold(fitting(view, in: panel))
+        panel.contentView = drops
+        fit(panel, to: NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 2000, height: 2000)))
         panel.makeKey()
+        focusTraySheet()
+    }
+
+    /// Quick Look closed: the keys are the tray's again.
+    func takeKeysBack() {
+        guard showsTray else { return }
+        panel?.makeKey()
+        focusTraySheet()
+    }
+
+    /// The keys go to the files.
+    private func focusTraySheet() {
+        guard let panel, let root = panel.contentView else { return }
+        root.layoutSubtreeIfNeeded()
+        if let sheet = StageTraySheetView.first(in: root) { panel.makeFirstResponder(sheet) }
+    }
+
+    /// `view`, whose panel follows its size as files and choices come and go.
+    private func fitting(_ view: some View, in panel: NSPanel) -> NSView {
+        let host = ShelfHostingView(rootView: view
+            .onGeometryChange(for: CGSize.self, of: \.size) { [weak self, weak panel] size in
+                // A turn later, never inside the window's own layout pass, where AppKit throws.
+                DispatchQueue.main.async { if let panel { self?.fit(panel, to: size) } }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .environment(\.keepsProminentBlue, true))
+        host.sizingOptions = []
+        host.frame = CGRect(origin: .zero, size: panel.frame.size)
+        host.autoresizingMask = [.width, .height]
+        return host
+    }
+
+    /// Gives a card's panel the size its content has now. Its top stays where it is while there is room below.
+    private func fit(_ card: NSPanel, to size: CGSize) {
+        guard size.width > 0, size.height > 0, card === panel || card === stepsPanel, card.frame.size != size else { return }
+        let top = CGPoint(x: card.frame.midX, y: card.frame.maxY)
+        card.setFrame(Self.onScreen(CGRect(x: top.x - size.width / 2, y: top.y - size.height, width: size.width, height: size.height),
+                                    near: CGPoint(x: top.x, y: top.y - 1)), display: true)
+    }
+
+    func toggleTraySteps() {
+        if showsTraySteps { closeTraySteps() } else { openTraySteps() }
+    }
+
+    private func openTraySteps() {
+        guard showsTray, let panel else { return }
+        let view = StageTrayStepsView()
+        let size = NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 2000, height: 2000))
+        let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
+        let bounds = (NSScreen.screens.first { $0.frame.contains(center) } ?? NSScreen.main)?.visibleFrame ?? panel.frame
+        let places = ShakeShelfDrop.stepsPlace(tray: panel.frame, steps: size, in: bounds, margin: ShakeShelfView.margin)
+        let steps = Self.makePanel(places.steps)
+        steps.contentView = fitting(view, in: steps)
+        if panel.frame != places.tray { panel.setFrame(places.tray, display: true, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) }
+        stepsPanel = steps
+        showsTraySteps = true
+        panel.addChildWindow(steps, ordered: .above)
+    }
+
+    func closeTraySteps() {
+        showsTraySteps = false
+        guard let steps = stepsPanel else { return }
+        stepsPanel = nil
+        steps.parent?.removeChildWindow(steps)
+        steps.orderOut(nil)
+        if showsTray { panel?.makeKey() }
+    }
+
+    /// Space: the selected files in Quick Look, or all when none is selected.
+    func previewTray() {
+        let files = StageTray.shared.chosen.map(\.url)
+        guard !files.isEmpty else { return }
+        QuickLookPreviewPresenter.show(stageTray: files)
+    }
+
+    /// Keys the tray answers wherever the focus is in it.
+    fileprivate func trayKey(_ event: NSEvent) -> Bool {
+        guard showsTray, event.type == .keyDown, !(event.window?.firstResponder is NSText),
+              event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command else { return false }
+        switch event.charactersIgnoringModifiers {
+        case "z": StageTray.shared.undo()
+        case "a": StageTray.shared.selection = Set(StageTray.shared.entries.map(\.id))
+        default: return false
+        }
+        return true
+    }
+
+    private static func makePanel(_ frame: CGRect) -> ShakeShelfPanel {
+        let panel = ShakeShelfPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = false
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        PreviewWindowCaptureExclusion.shared.register(window: panel)
+        return panel
     }
 
     private func runPipeline(_ files: [URL], pipeline: DropPipeline, optionHeld: Bool) {
@@ -519,6 +632,8 @@ final class ShakeToUpload {
 
     private func showPipelineRun(_ run: DropPipelineRun, in targetPanel: NSPanel, menuBarAnchor: CGRect?) {
         stopWatchingDrag()
+        closeTraySteps()
+        showsTray = false
         showsShelf = false
         showsPipelineRun = true
         targeted = nil
@@ -597,7 +712,8 @@ final class ShakeToUpload {
 
     /// Esc on the list is Done; on a pipeline run it tucks the panel; anywhere else it puts the shelf away.
     func escape() {
-        if holding != nil { finishHolding(.done) }
+        if showsTraySteps { closeTraySteps() }
+        else if holding != nil { finishHolding(.done) }
         else if showsPipelineRun { closePipelinePanel() }
         else { dismiss() }
     }
@@ -801,6 +917,8 @@ final class ShakeToUpload {
         if holding?.isFinishing != true { ShelfReceivedFiles.discard(received) }
         received = []
         stage.putAway()
+        showsTray = false
+        closeTraySteps()
         panel?.orderOut(nil)
         panel = nil
         showsShelf = false
@@ -819,7 +937,7 @@ final class ShakeToUpload {
 
     /// `takesDrops` is for the tiles: the drop view lies over them.
     private func install(_ view: some View, in panel: NSPanel, takesDrops: Bool = false) {
-        let host = NSHostingView(rootView: view)
+        let host = ShelfHostingView(rootView: view.environment(\.keepsProminentBlue, true))
         // The panel sets the size and the hosting view follows, as the capture bars do.
         host.sizingOptions = []
         guard takesDrops else {
@@ -884,6 +1002,7 @@ private final class ShakeShelfPanel: NSPanel {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if ShakeToUpload.shared.trayKey(event) { return true }
         if ShakeShelfFiles.isSaveToFolderShortcut(eventType: event.type,
                                                   characters: event.charactersIgnoringModifiers,
                                                   modifiers: event.modifierFlags),
@@ -899,8 +1018,10 @@ private final class ShakeShelfPanel: NSPanel {
 /// Unified 2-row Liquid Glass Drop Grid:
 /// Row 1 holds today's quick one-shot tiles; Row 2 holds saved chains plus the Stage Tray tile.
 struct ShakeShelfView: View {
-    static let tileSize = CGSize(width: 92, height: 70)
-    static let chainTileSize = CGSize(width: 92, height: 78)
+    static let contentWidth: CGFloat = 456
+    static let tileHeight: CGFloat = 62
+    static func tileWidth(of count: Int) -> CGFloat { (contentWidth + DS.Space.m) / CGFloat(max(1, count)) - DS.Space.m }
+    static let chainTileHeight: CGFloat = 74
     static let inset = DS.Space.ml
     /// Room around the glass for its shadow.
     static let margin = DS.Space.l
@@ -916,10 +1037,6 @@ struct ShakeShelfView: View {
     @AppStorage(OptimizePreferences.webPLosslessKey) private var defaultWebPLossless = true
     @AppStorage(OptimizePreferences.jpegQualityKey) private var jpegQuality = OptimizePreferences.defaultQuality
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var columnsCount: Int {
-        max(tiles.count, chains.count + 1)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.m) {
@@ -947,20 +1064,21 @@ struct ShakeShelfView: View {
 
             HStack(spacing: DS.Space.m) {
                 ForEach(chains) { chainTile($0) }
-                stageTrayTile
             }
+
+            stageTrayTile
 
             Text(caption)
                 .font(shelf.targeted != nil ? DS.TypeScale.labelSemibold : DS.TypeScale.label)
                 .foregroundStyle(shelf.targeted != nil ? Palette.label : Palette.secondaryLabel)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: CGFloat(columnsCount) * Self.tileSize.width + CGFloat(max(0, columnsCount - 1)) * DS.Space.m, alignment: .center)
+                .frame(maxWidth: .infinity)
                 .accessibilityHidden(true)
         }
-        .fixedSize(horizontal: true, vertical: false)
+        .frame(width: Self.contentWidth)
         .padding(Self.inset)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
+        .floatingGlass(in: RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
         .scaleEffect(appeared || reduceMotion ? 1 : 0.94)
         .padding(Self.margin)
         .onAppear {
@@ -1001,7 +1119,7 @@ struct ShakeShelfView: View {
             }
         case .stageTray:
             let what = files.count == 1 ? files[0].lastPathComponent : "\(files.count) files"
-            return "Stage Tray · \(what) · Pick steps & run"
+            return "Stage Tray · \(what)"
         case nil:
             break
         }
@@ -1022,12 +1140,14 @@ struct ShakeShelfView: View {
         return VStack(spacing: DS.Space.s) {
             Image(systemName: tile.symbol)
                 .font(.system(size: 19, weight: isTargeted ? .semibold : .medium))
+                .frame(height: 24)
             Text(tile.title)
                 .font(DS.TypeScale.labelSemibold)
                 .lineLimit(1)
         }
         .foregroundStyle(isTargeted ? Palette.onAccent : Palette.label)
-        .frame(width: Self.tileSize.width, height: Self.tileSize.height)
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.tileHeight)
         .background(isTargeted ? Palette.accent : Palette.selectedFill, in: tileShape)
         .overlay(tileShape.strokeBorder(Palette.onAccent.opacity(isTargeted ? 0.9 : 0), lineWidth: 2))
         .shadow(color: isTargeted ? Palette.accent.opacity(0.55) : .clear, radius: 6)
@@ -1048,22 +1168,21 @@ struct ShakeShelfView: View {
         return VStack(spacing: 4) {
             Image(systemName: chain.symbol)
                 .font(.system(size: 16, weight: isTargeted ? .semibold : .medium))
+                .frame(height: 20)
             Text(chain.name)
                 .font(DS.TypeScale.labelSemibold)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
             Text(chain.gridSubtitle)
-                .font(.system(size: 9.5, weight: .medium))
+                .font(DS.TypeScale.label)
                 .foregroundStyle(isTargeted ? Palette.onAccent.opacity(0.92) : Palette.secondaryLabel)
                 .lineLimit(1)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1.5)
-                .background((isTargeted ? Palette.onAccent.opacity(0.20) : Palette.selectedFill),
-                            in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .minimumScaleFactor(0.85)
         }
-        .padding(.horizontal, 5)
+        .padding(.horizontal, DS.Space.s)
         .foregroundStyle(isTargeted ? Palette.onAccent : Palette.label)
-        .frame(width: Self.chainTileSize.width, height: Self.chainTileSize.height)
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.chainTileHeight)
         .background(isTargeted ? Palette.accent : Palette.selectedFill, in: tileShape)
         .overlay(tileShape.strokeBorder(Palette.onAccent.opacity(isTargeted ? 0.9 : 0), lineWidth: 2))
         .shadow(color: isTargeted ? Palette.accent.opacity(0.55) : .clear, radius: 6)
@@ -1081,20 +1200,29 @@ struct ShakeShelfView: View {
         let isTargeted = shelf.targeted == target
         let isDimmed = shelf.targeted != nil && !isTargeted
         let tileShape = RoundedRectangle(cornerRadius: DS.Radius.panel - Self.inset, style: .continuous)
-        return VStack(spacing: 4) {
-            Image(systemName: "plus.square.dashed")
-                .font(.system(size: 17, weight: isTargeted ? .semibold : .medium))
-            Text("Stage Tray")
-                .font(DS.TypeScale.labelSemibold)
-                .lineLimit(1)
-            Text("Pick steps…")
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(isTargeted ? Palette.onAccent.opacity(0.92) : Palette.secondaryLabel)
-                .lineLimit(1)
+        let held = StageTray.shared.entries
+        return HStack(spacing: DS.Space.l) {
+            Image(systemName: "tray.and.arrow.down")
+                .font(.system(size: 19, weight: isTargeted ? .semibold : .medium))
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Stage Tray").font(DS.TypeScale.labelSemibold)
+                Text(trayNote)
+                    .font(DS.TypeScale.label)
+                    .foregroundStyle(isTargeted ? Palette.onAccent.opacity(0.92) : Palette.secondaryLabel)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            HStack(spacing: DS.Space.xs) {
+                // The newest three.
+                ForEach(held.suffix(3)) { entry in
+                    ShelfPicture(url: StageTray.shared.found.contains(entry.id) ? entry.url : nil, size: CGSize(width: 38, height: 28))
+                }
+            }
         }
-        .padding(.horizontal, 5)
+        .padding(.horizontal, DS.Space.l)
         .foregroundStyle(isTargeted ? Palette.onAccent : Palette.label)
-        .frame(width: Self.chainTileSize.width, height: Self.chainTileSize.height)
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.tileHeight)
         .background(isTargeted ? Palette.accent : Palette.fill, in: tileShape)
         .overlay {
             if isTargeted {
@@ -1109,8 +1237,13 @@ struct ShakeShelfView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shelf.targeted)
         .overlay(ShelfTileMarker(target: target))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Stage Tray, build a custom chain on the spot")
-        .accessibilityHint("Drop files here to pick steps before running")
+        .accessibilityLabel("Stage Tray. \(trayNote)")
+    }
+
+    private var trayNote: String {
+        let held = StageTray.shared.entries.count
+        let these = files.count == 1 ? "this one" : files.isEmpty ? "more" : "these \(files.count)"
+        return held == 0 ? "Keeps files until you take them out." : "Holds \(StageTrayView.files(held)). Drop to add \(these)."
     }
 }
 
@@ -1238,7 +1371,15 @@ private final class StageTrayDropView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    func hold(_ content: NSView) {
+        content.frame = bounds
+        addSubview(content)
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        // The tray's own files are here already.
+        guard !(sender.draggingSource is StageTraySheetView) else { return [] }
+        ShakeToUpload.shared.trayDragCount = max(1, ShelfDrag(sender.draggingPasteboard).files.count)
         ShakeToUpload.shared.isDragOverTray = true
         return ShakeShelfDrop.dragOperation(overTile: true, sourceMask: sender.draggingSourceOperationMask)
     }
@@ -1280,7 +1421,7 @@ private struct ShakeShelfPipelineRunHost: View {
                     .frame(width: 368)
             }
         }
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
+        .floatingGlass(in: RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
         .padding(ShakeShelfView.margin)
     }
 }
@@ -1300,7 +1441,7 @@ private struct ShakeShelfOptions: View {
         ) { options in
             ShakeToUpload.shared.start(files, gallery: gallery, options: options)
         }
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
+        .floatingGlass(in: RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
         .padding(ShakeShelfView.margin)
     }
 }

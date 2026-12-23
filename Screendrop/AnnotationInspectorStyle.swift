@@ -597,7 +597,7 @@ struct InspectorSegmented<Option: Hashable, Label: View>: View {
                     }
                 }
                 .contentShape(Capsule())
-                .glassEffect(selected ? .regular.interactive() : .identity, in: Capsule())
+                .chosenGlass(selected)
         }
         .buttonStyle(.plain)
         .foregroundStyle(selected ? InspectorControlPalette.selectedForeground : Color.secondary)
@@ -610,6 +610,30 @@ struct InspectorSegmented<Option: Hashable, Label: View>: View {
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
         .modifier(SegmentName(name: name?(option)))
+    }
+}
+
+extension EnvironmentValues {
+    /// On a floating glass card in dark, glass over glass comes out darker than its row: a light fill marks the choice.
+    @Entry var lightensDarkChoices = false
+}
+
+extension View {
+    /// The glass under the chosen one of several options.
+    func chosenGlass(_ isChosen: Bool) -> some View { modifier(ChosenGlass(isChosen: isChosen)) }
+}
+
+private struct ChosenGlass: ViewModifier {
+    let isChosen: Bool
+
+    @Environment(\.lightensDarkChoices) private var lightensDarkChoices
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let isLightened = lightensDarkChoices && colorScheme == .dark
+        content
+            .background { if isChosen, isLightened { Capsule().fill(Color.white.opacity(0.15)) } }
+            .glassEffect(isChosen && !isLightened ? .regular.interactive() : .identity, in: Capsule())
     }
 }
 
