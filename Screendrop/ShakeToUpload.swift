@@ -202,8 +202,6 @@ final class ShakeToUpload {
     }
 
     private func showShelf() {
-        // The tile shows what the tray holds.
-        StageTray.shared.refresh()
         presentShelf(menuBarAnchor: nil)
     }
 
@@ -234,6 +232,8 @@ final class ShakeToUpload {
         let drag = ShelfDrag(NSPasteboard(name: .drag))
         let files = drag.files
         guard !files.isEmpty else { return }
+        // The tile shows what the tray holds, whether opened by shake or from the menu bar.
+        StageTray.shared.refresh()
         let offersCloud = offersCloud
         let tiles = Tile.allCases.filter { tile in
             switch tile {
