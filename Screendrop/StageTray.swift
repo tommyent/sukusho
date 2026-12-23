@@ -23,6 +23,8 @@ final class StageTray {
         /// The file's size when it was last looked at.
         var bytes: Int64?
         var url: URL { URL(fileURLWithPath: path, isDirectory: false) }
+        /// The folder a received file has to itself.
+        var receivedFolderName: String { url.deletingLastPathComponent().lastPathComponent }
     }
 
     /// Where an entry's file is now; nil when it is gone or in the Trash.
@@ -78,13 +80,24 @@ final class StageTray {
 
     private func load() {
         do {
-            entries = try JSONDecoder().decode([Entry].self, from: Data(contentsOf: listURL))
+            entries = try JSONDecoder().decode([Entry].self, from: Data(contentsOf: listURL)).map(inThisHome)
         } catch CocoaError.fileReadNoSuchFile {
             return
         } catch {
             isReadOnly = true
             NSLog("[Sukusho] Could not read the Stage Tray's list; leaving it as it is: %@", error.localizedDescription)
         }
+    }
+
+    /// The list keeps full paths, and a Mac with another account name has the tray's folder under a new one. A received
+    /// file is known by its folder's name, a UUID, and is read from where that folder is now.
+    private func inThisHome(_ entry: Entry) -> Entry {
+        let folder = receivedRoot.appending(path: entry.receivedFolderName, directoryHint: .isDirectory)
+        guard !ShelfReceivedFiles.contains(entry.url, in: receivedRoot), UUID(uuidString: entry.receivedFolderName) != nil,
+              FileManager.default.fileExists(atPath: folder.path) else { return entry }
+        var entry = entry
+        entry.path = folder.appending(path: entry.url.lastPathComponent, directoryHint: .notDirectory).path
+        return entry
     }
 
     private func save() {
@@ -271,10 +284,11 @@ final class StageTray {
     /// Deletes the received files no entry names: what the last session removed. Call it once, at launch.
     func deleteLeftovers() {
         guard !isReadOnly else { return }
-        let named = Set(entries.map { $0.url.deletingLastPathComponent().path })
+        // By name: a path spelled another way must not cost the file.
+        let named = Set(entries.map(\.receivedFolderName))
         Self.ownFiles.async { [receivedRoot] in
             for folder in (try? ScreendropStorage.folderContents(at: receivedRoot)) ?? []
-            where !named.contains(receivedRoot.appending(path: folder.lastPathComponent).path) {
+            where !named.contains(folder.lastPathComponent) {
                 try? FileManager.default.removeItem(at: folder)
             }
         }

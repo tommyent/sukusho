@@ -303,6 +303,29 @@ struct StageTrayTests {
         #expect(exists(own))
     }
 
+    /// Moving to a Mac with another account name brings the tray's folder under a new path, with the old ones in its list.
+    @Test func receivedFilesComeAlongToAHomeWithAnotherName() async throws {
+        let desk = try Desk()
+        defer { desk.remove() }
+        let own = try desk.file("own.png")
+        await add([own, try desk.receivedFile("quote.pdf", "one")], to: desk.tray())
+        let newHome = desk.outer.appending(path: "desk/new home", directoryHint: .isDirectory)
+        let folder = newHome.appending(path: "Stage Tray", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: newHome, withIntermediateDirectories: true)
+        // Copied, not moved: a bookmark would follow a move.
+        try FileManager.default.copyItem(at: desk.folder, to: folder)
+        try FileManager.default.removeItem(at: desk.folder)
+
+        let tray = StageTray(folder: folder, dropRoot: desk.drops)
+        tray.deleteLeftovers()
+        // A drop waits for the deletions queued before it.
+        #expect(await tray.add([]).isEmpty)
+        let kept = tray.entries[1].url
+        #expect(kept.path.hasPrefix(StageTray.receivedRoot(in: folder).path + "/"))
+        #expect(await tray.filesToRun() == [own, kept])
+        #expect(try String(contentsOf: kept, encoding: .utf8) == "one")
+    }
+
     /// As with library-saved.json: what this build can't read may be a newer one's.
     @Test func aListThatCannotBeReadIsNeverOverwritten() async throws {
         let desk = try Desk()
