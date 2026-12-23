@@ -78,6 +78,7 @@ struct ShakeShelfHolding: View {
         .frame(width: Self.width)
         .shelfCardGlass()
         .padding(DS.Space.l)
+        .fixedSize()
     }
 
     /// Four to a row; three rows, and then half of the next picture to say there are more.

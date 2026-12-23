@@ -55,6 +55,7 @@ import SwiftUI
         checkSizes()
         checkRemoveButton(tray.entries.map(\.id))
         checkDragOffers(files)
+        try await checkGallery(desk)
 
         print(failures == 0 ? "Stage Tray check passed" : "Stage Tray check FAILED: \(failures)")
         exit(failures == 0 ? 0 : 1)
@@ -114,6 +115,33 @@ import SwiftUI
         expect(behind, "they stand behind the pictures")
         coordinator.showAway([])
         expect(sheet.subviews.count == before.count, "and go when the drag is over")
+    }
+
+    /// On received files there is no Replace row. Gallery adds a whole row once the images are ready.
+    static func checkGallery(_ desk: URL) async throws {
+        let folder = try ShelfReceivedFiles.makeFolder(in: ShelfReceivedFiles.root.appending(path: "drop"))
+        let files = try ["one.png", "two.png"].map { name in
+            let file = folder.appending(path: name)
+            try Data("sample".utf8).write(to: file)
+            return file
+        }
+        let model = ShelfOptimization(files: files, format: .same, optimizer: ImageOptimizer(toolsDirectory: desk, outputDirectory: desk.appending(path: "out")), effort: .fast) { _ in .lossless }
+        let view = ShakeShelfHolding(model: model, offersCloud: true, workerSupportsGalleries: true) { _ in }
+        func measure() -> CGSize { NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 2000, height: 2000)) }
+        let size = measure()
+        let panel = NSPanel(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.contentView = ShakeToUpload.shared.fitting(view, in: panel)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        // Mark the rows settled without waiting for an encoder or contacting Cloud.
+        model.stop()
+        _ = model.noteSaved(model.rows.map { ($0.id, .saved($0.file)) })
+        expect(ShakeShelfFiles.canShareGallery(model.galleryCandidates, workerSupportsGalleries: true), "the two files qualify for Gallery")
+        await settle()
+        panel.contentView?.layoutSubtreeIfNeeded()
+        await settle()
+        let final = measure()
+        expect(panel.frame.height >= final.height, "Gallery fits when processing ends (initial \(size.height), panel \(panel.frame.height), required \(final.height))")
     }
 
     static func checkSizes() {

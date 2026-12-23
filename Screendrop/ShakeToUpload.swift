@@ -543,11 +543,15 @@ final class ShakeToUpload {
     }
 
     /// `view`, whose panel follows its size as files and choices come and go.
-    private func fitting(_ view: some View, in panel: NSPanel) -> NSView {
+    func fitting(_ view: some View, in panel: NSPanel) -> NSView {
         let host = Self.cardHost(view
             .onGeometryChange(for: CGSize.self, of: \.size) { [weak self, weak panel] size in
                 // A turn later, never inside the window's own layout pass, where AppKit throws.
-                DispatchQueue.main.async { if let panel { self?.fit(panel, to: size) } }
+                guard let content = panel?.contentView else { return }
+                DispatchQueue.main.async {
+                    // The same panel may already be showing another card.
+                    if let panel, panel.contentView === content { self?.fit(panel, to: size) }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
         host.frame = CGRect(origin: .zero, size: panel.frame.size)
@@ -557,7 +561,7 @@ final class ShakeToUpload {
 
     /// Gives a card's panel the size its content has now. Its top stays where it is while there is room below.
     private func fit(_ card: NSPanel, to size: CGSize) {
-        guard size.width > 0, size.height > 0, card === panel || card === stepsPanel, card.frame.size != size else { return }
+        guard size.width > 0, size.height > 0, card.frame.size != size else { return }
         let top = CGPoint(x: card.frame.midX, y: card.frame.maxY)
         card.setFrame(Self.onScreen(CGRect(x: top.x - size.width / 2, y: top.y - size.height, width: size.width, height: size.height),
                                     near: CGPoint(x: top.x, y: top.y - 1)), display: true)
@@ -704,11 +708,8 @@ final class ShakeToUpload {
         let view = ShakeShelfHolding(model: model, offersCloud: offersCloud, workerSupportsGalleries: workerSupportsGalleries) { [weak self] in
             self?.finishHolding($0)
         }
-        let size = NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 2000, height: 2000))
-        let top = CGPoint(x: panel.frame.midX, y: panel.frame.maxY)
-        install(view, in: panel)
-        panel.setFrame(Self.onScreen(CGRect(x: top.x - size.width / 2, y: top.y - size.height, width: size.width, height: size.height),
-                                     near: top), display: true)
+        panel.contentView = fitting(view, in: panel)
+        fit(panel, to: NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 2000, height: 2000)))
         // Key without activating Sukusho, so Esc and the buttons work while another app stays in front.
         panel.makeKey()
         AccessibilityNotification.Announcement("\(format == .same ? "Optimizing" : "Converting") "
