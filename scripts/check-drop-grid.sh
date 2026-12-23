@@ -14,7 +14,7 @@ WORK=$(mktemp -d /private/tmp/drop-grid-check.XXXXXX)
 trap 'trash "$WORK"' EXIT
 mkdir -p "$WORK/home"
 { find Screendrop -name '*.swift' ! -name AppEntry.swift; print -r -- scripts/check-drop-grid.swift; } >| "$WORK/sources"
-xcrun swiftc -parse-as-library -module-name Screendrop -target "$(uname -m)-apple-macos26.0" \
+xcrun swiftc -parse-as-library -wmo -Onone -module-name Screendrop -target "$(uname -m)-apple-macos26.0" \
     -default-isolation MainActor -enable-upcoming-feature MemberImportVisibility \
     -enable-upcoming-feature NonisolatedNonsendingByDefault -D DEBUG \
     -I "$PRODUCTS" -F "$SPARKLE" -framework Sparkle -Xlinker -rpath -Xlinker "$SPARKLE" \

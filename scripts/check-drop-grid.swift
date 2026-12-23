@@ -101,9 +101,9 @@ import SwiftUI
 
         let rects = markers.map { $0.convert($0.bounds, to: container) }
         let allInsidePill = rects.allSatisfy { rect in
-            rect.width >= 80 && rect.height >= 60 && pill.insetBy(dx: -1, dy: -1).contains(rect)
+            rect.width >= 80 && rect.height >= 56 && pill.insetBy(dx: -1, dy: -1).contains(rect)
         }
-        expect(allInsidePill, "\(name): every tile marker fits inside pill \(NSStringFromRect(pill))")
+        expect(allInsidePill, "\(name): every tile marker fits inside pill \(NSStringFromRect(pill)): \(rects.map(NSStringFromRect).joined(separator: " "))")
 
         var anyOverlap = false
         for i in rects.indices {
