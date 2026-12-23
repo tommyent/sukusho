@@ -157,10 +157,6 @@ final class QuickLookPreviewPresenter: NSObject, QLPreviewPanelDataSource, QLPre
         if origin.activates, !keepingFocus { NSApp.activate() }
 
         restoreLevel()
-        if origin == .stageTray {
-            usualLevel = panel.level
-            panel.level = NSWindow.Level(NSWindow.Level.statusBar.rawValue + 1)
-        }
 
         panel.dataSource = self
         panel.delegate = self
@@ -179,6 +175,11 @@ final class QuickLookPreviewPresenter: NSObject, QLPreviewPanelDataSource, QLPre
             panel.orderFront(nil)
         } else {
             panel.makeKeyAndOrderFront(nil)
+        }
+        if origin == .stageTray {
+            // Only now: the panel takes its own level when it is first shown.
+            usualLevel = panel.level
+            panel.level = NSWindow.Level(NSWindow.Level.statusBar.rawValue + 1)
         }
         guard !keepingFocus, origin.takesKey else { return }
 
